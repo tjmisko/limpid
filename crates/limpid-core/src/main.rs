@@ -1,3 +1,5 @@
+mod page_cmd;
+
 use limpid_core::{AGENT_INSTRUCTIONS, render};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,9 +56,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         Some("grammars") => grammars(&args[1..])?,
         Some("math") => math(&args[1..])?,
+        Some("page") => page_cmd::run(&args[1..])?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|review|deliver|send|export PAGE".into(),
             );
         }
     }

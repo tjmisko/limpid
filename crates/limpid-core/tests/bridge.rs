@@ -208,8 +208,18 @@ fn should_reassemble_frames_when_bytes_arrive_one_at_a_time() {
 
 #[test]
 fn should_split_back_to_back_frames_when_delivered_in_one_chunk() {
-    let f1 = Frame { id: 1, body: Body::Close { instance: "a".into() } };
-    let f2 = Frame { id: 2, body: Body::Close { instance: "b".into() } };
+    let f1 = Frame {
+        id: 1,
+        body: Body::Close {
+            instance: "a".into(),
+        },
+    };
+    let f2 = Frame {
+        id: 2,
+        body: Body::Close {
+            instance: "b".into(),
+        },
+    };
     let mut bytes = encode_frame(&f1).unwrap();
     bytes.extend(encode_frame(&f2).unwrap());
     let mut dec = Decoder::default();
@@ -223,9 +233,15 @@ fn should_split_back_to_back_frames_when_delivered_in_one_chunk() {
 fn should_accept_fragmented_open_over_socket_when_sender_writes_in_pieces() {
     let h = harness("fragsock");
     let mut s = raw_connect(&h);
-    s.write_all(&raw_frame(Body::Hello { version: 1, route: "r".into() }))
-        .unwrap();
-    assert!(matches!(read_one(&mut s).unwrap().body, Body::HelloAck { .. }));
+    s.write_all(&raw_frame(Body::Hello {
+        version: 1,
+        route: "r".into(),
+    }))
+    .unwrap();
+    assert!(matches!(
+        read_one(&mut s).unwrap().body,
+        Body::HelloAck { .. }
+    ));
     let bytes = raw_frame(Body::Open(page("r", "s", "p", "i", "héllo \u{1F600}")));
     for chunk in bytes.chunks(5) {
         s.write_all(chunk).unwrap();
@@ -246,14 +262,22 @@ fn should_reject_oversized_length_when_frame_exceeds_limit() {
 #[test]
 fn should_refuse_to_encode_when_page_exceeds_limit() {
     let big = "x".repeat(MAX_FRAME_BYTES + 1);
-    let f = Frame { id: 1, body: Body::Open(page("r", "s", "p", "i", &big)) };
-    assert!(matches!(encode_frame(&f), Err(BridgeError::FrameTooLarge(_))));
+    let f = Frame {
+        id: 1,
+        body: Body::Open(page("r", "s", "p", "i", &big)),
+    };
+    assert!(matches!(
+        encode_frame(&f),
+        Err(BridgeError::FrameTooLarge(_))
+    ));
 }
 
 #[test]
 fn should_transfer_large_page_when_just_under_limit() {
     let h = harness("large");
-    let relay = Relay::connect(&h.sock, "r").unwrap().with_timeout(Duration::from_secs(10));
+    let relay = Relay::connect(&h.sock, "r")
+        .unwrap()
+        .with_timeout(Duration::from_secs(10));
     let md = "y".repeat(MAX_FRAME_BYTES - 4096);
     relay.open(page("r", "s", "p", "i", &md)).unwrap();
     assert_eq!(h.sink.opened.lock().unwrap()[0].markdown.len(), md.len());
@@ -263,12 +287,21 @@ fn should_transfer_large_page_when_just_under_limit() {
 fn should_report_frame_too_large_and_close_when_peer_sends_oversized_length() {
     let h = harness("oversize");
     let mut s = raw_connect(&h);
-    s.write_all(&raw_frame(Body::Hello { version: 1, route: "r".into() }))
-        .unwrap();
+    s.write_all(&raw_frame(Body::Hello {
+        version: 1,
+        route: "r".into(),
+    }))
+    .unwrap();
     read_one(&mut s).unwrap();
     s.write_all(&0xFFFF_FFFFu32.to_be_bytes()).unwrap();
     let f = read_one(&mut s).unwrap();
-    assert!(matches!(f.body, Body::Error { code: ErrorCode::FrameTooLarge, .. }));
+    assert!(matches!(
+        f.body,
+        Body::Error {
+            code: ErrorCode::FrameTooLarge,
+            ..
+        }
+    ));
     assert!(read_one(&mut s).is_none());
 }
 
@@ -280,7 +313,10 @@ fn should_report_incompatible_version_when_handshake_versions_differ() {
         .unwrap();
     assert!(matches!(
         err,
-        BridgeError::Remote { code: ErrorCode::IncompatibleVersion, .. }
+        BridgeError::Remote {
+            code: ErrorCode::IncompatibleVersion,
+            ..
+        }
     ));
 }
 
@@ -291,7 +327,13 @@ fn should_require_hello_when_first_message_is_open() {
     s.write_all(&raw_frame(Body::Open(page("r", "s", "p", "i", "x"))))
         .unwrap();
     let f = read_one(&mut s).unwrap();
-    assert!(matches!(f.body, Body::Error { code: ErrorCode::HandshakeRequired, .. }));
+    assert!(matches!(
+        f.body,
+        Body::Error {
+            code: ErrorCode::HandshakeRequired,
+            ..
+        }
+    ));
     assert!(h.sink.opened.lock().unwrap().is_empty());
 }
 
@@ -299,14 +341,23 @@ fn should_require_hello_when_first_message_is_open() {
 fn should_answer_malformed_and_keep_connection_when_body_is_not_json() {
     let h = harness("badjson");
     let mut s = raw_connect(&h);
-    s.write_all(&raw_frame(Body::Hello { version: 1, route: "r".into() }))
-        .unwrap();
+    s.write_all(&raw_frame(Body::Hello {
+        version: 1,
+        route: "r".into(),
+    }))
+    .unwrap();
     read_one(&mut s).unwrap();
     let junk = b"{not json";
     s.write_all(&(junk.len() as u32).to_be_bytes()).unwrap();
     s.write_all(junk).unwrap();
     let f = read_one(&mut s).unwrap();
-    assert!(matches!(f.body, Body::Error { code: ErrorCode::Malformed, .. }));
+    assert!(matches!(
+        f.body,
+        Body::Error {
+            code: ErrorCode::Malformed,
+            ..
+        }
+    ));
     s.write_all(&raw_frame(Body::Open(page("r", "s", "p", "i", "x"))))
         .unwrap();
     assert!(matches!(read_one(&mut s).unwrap().body, Body::Ack { .. }));
@@ -319,7 +370,10 @@ fn should_reject_open_when_route_differs_from_handshake() {
     let err = relay.open(page("other", "s", "p", "i", "x")).unwrap_err();
     assert!(matches!(
         err,
-        BridgeError::Remote { code: ErrorCode::RouteMismatch, .. }
+        BridgeError::Remote {
+            code: ErrorCode::RouteMismatch,
+            ..
+        }
     ));
     assert!(h.hub.open_instances().is_empty());
 }
@@ -333,7 +387,10 @@ fn should_reject_open_when_instance_already_open() {
     let err = b.open(page("r", "s2", "p2", "i", "y")).unwrap_err();
     assert!(matches!(
         err,
-        BridgeError::Remote { code: ErrorCode::DuplicateInstance, .. }
+        BridgeError::Remote {
+            code: ErrorCode::DuplicateInstance,
+            ..
+        }
     ));
     assert_eq!(h.hub.session_of("i").as_deref(), Some("s"));
 }
@@ -351,7 +408,10 @@ fn should_report_real_failure_and_unbind_when_sink_rejects_open() {
     assert!(h.hub.open_instances().is_empty());
     assert!(matches!(
         h.hub.save("i", "p", 1, json!(null)),
-        Err(BridgeError::Remote { code: ErrorCode::DeliveryUnavailable, .. })
+        Err(BridgeError::Remote {
+            code: ErrorCode::DeliveryUnavailable,
+            ..
+        })
     ));
 }
 
@@ -366,7 +426,10 @@ fn should_refuse_operation_when_page_id_differs_from_accepted_page() {
     ] {
         assert!(matches!(
             res,
-            Err(BridgeError::Remote { code: ErrorCode::PageMismatch, .. })
+            Err(BridgeError::Remote {
+                code: ErrorCode::PageMismatch,
+                ..
+            })
         ));
     }
     assert!(matches!(
@@ -381,7 +444,10 @@ fn should_fail_delivery_without_fallback_when_instance_unknown() {
     let err = h.hub.submit("ghost", "p", 1).unwrap_err();
     assert!(matches!(
         err,
-        BridgeError::Remote { code: ErrorCode::DeliveryUnavailable, .. }
+        BridgeError::Remote {
+            code: ErrorCode::DeliveryUnavailable,
+            ..
+        }
     ));
 }
 
@@ -398,7 +464,10 @@ fn should_fail_delivery_and_notify_sink_when_relay_disconnects() {
     );
     assert!(matches!(
         h.hub.submit("i", "p", 1),
-        Err(BridgeError::Remote { code: ErrorCode::DeliveryUnavailable, .. })
+        Err(BridgeError::Remote {
+            code: ErrorCode::DeliveryUnavailable,
+            ..
+        })
     ));
 }
 
@@ -413,7 +482,10 @@ fn should_unblock_waiting_save_when_relay_disconnects_mid_request() {
         let _req = relay.next_request(WAIT).unwrap();
         relay.disconnect();
         let err = t.join().unwrap().unwrap_err();
-        assert!(matches!(err, BridgeError::Disconnected | BridgeError::Timeout));
+        assert!(matches!(
+            err,
+            BridgeError::Disconnected | BridgeError::Timeout
+        ));
     });
 }
 
@@ -437,7 +509,9 @@ fn should_surface_relay_failure_when_remote_refuses_save() {
     thread::scope(|s| {
         let t = s.spawn(|| hub.save("i", "p", 1, json!({})));
         let req = relay.next_request(WAIT).unwrap();
-        relay.fail(&req, ErrorCode::Rejected, "stale revision").unwrap();
+        relay
+            .fail(&req, ErrorCode::Rejected, "stale revision")
+            .unwrap();
         let err = t.join().unwrap().unwrap_err();
         assert!(matches!(
             err,
@@ -456,7 +530,10 @@ fn should_unbind_only_that_page_when_relay_closes_one_instance() {
     assert_eq!(h.hub.open_instances(), vec!["i2".to_string()]);
     assert!(matches!(
         relay.close_page("i1"),
-        Err(BridgeError::Remote { code: ErrorCode::UnknownInstance, .. })
+        Err(BridgeError::Remote {
+            code: ErrorCode::UnknownInstance,
+            ..
+        })
     ));
 }
 
@@ -478,7 +555,9 @@ fn should_keep_other_connections_pages_when_one_relay_disconnects() {
     a.open(page("ra", "sa", "pa", "ia", "A")).unwrap();
     b.open(page("rb", "sb", "pb", "ib", "B")).unwrap();
     drop(a);
-    assert!(wait_until(|| h.hub.open_instances() == vec!["ib".to_string()]));
+    assert!(wait_until(
+        || h.hub.open_instances() == vec!["ib".to_string()]
+    ));
     let hub = &h.hub;
     thread::scope(|s| {
         let t = s.spawn(|| hub.submit("ib", "pb", 1));
@@ -500,7 +579,13 @@ fn should_handle_concurrent_relays_when_many_open_in_parallel() {
                 for k in 0..5 {
                     let inst = format!("i{n}-{k}");
                     relay
-                        .open(page(&route, &format!("s{n}"), &format!("p{n}-{k}"), &inst, "md"))
+                        .open(page(
+                            &route,
+                            &format!("s{n}"),
+                            &format!("p{n}-{k}"),
+                            &inst,
+                            "md",
+                        ))
                         .unwrap();
                 }
                 thread::sleep(Duration::from_millis(100));
