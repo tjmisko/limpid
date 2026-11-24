@@ -504,6 +504,16 @@ impl Nav {
         }
     }
 
+    // The source span covered by the visual selection, if one is active.
+    pub fn selection_range(&self, layout: &Layout) -> Option<Range<usize>> {
+        let anchor = self.visual_anchor.as_ref()?;
+        let stops = collect_stops(layout);
+        let from = stops.iter().position(|stop| &stop.src == anchor)?;
+        let to = self.cursor.locate(&stops)?;
+        let (low, high) = (from.min(to), from.max(to));
+        Some(stops[low].src.start..stops[high].src.end)
+    }
+
     /// Handle one key press.
     pub fn handle(&mut self, input: &KeyInput, now_ms: u64, env: &mut Env, io: &mut Io) -> Outcome {
         let mut out = Outcome::default();

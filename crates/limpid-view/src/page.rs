@@ -223,6 +223,8 @@ pub struct DocPage {
     remote_page: bool,
     input_mode: InputMode,
     mouse: mouse::Mouse,
+    // The right-click menu, when one is open.
+    menu: Option<mouse::ContextMenu>,
     settings: Settings,
     path: Option<PathBuf>,
     fonts: SharedFonts,
@@ -482,6 +484,7 @@ impl DocPage {
             remote_page: false,
             input_mode: InputMode::default(),
             mouse: mouse::Mouse::default(),
+            menu: None,
             settings: settings.clone(),
             path: None,
             fonts,
@@ -1041,6 +1044,9 @@ impl DocPage {
     /// Handle one key press. Returns true when the page changed and needs a
     /// repaint.
     pub fn handle_input(&mut self, input: &KeyInput) -> bool {
+        if self.menu.is_some() {
+            return self.menu_key(input) || self.keyboard_mode();
+        }
         let switched = self.keyboard_mode();
         if self.box_open() {
             // Every key belongs to the editor; they arrive through
@@ -1321,6 +1327,7 @@ impl Page for DocPage {
             };
             help::paint(canvas, &mut fonts, &self.theme, scale, bar, &view);
         }
+        self.paint_menu(canvas, scale);
         status::paint(
             canvas,
             &mut self.fonts.borrow_mut(),

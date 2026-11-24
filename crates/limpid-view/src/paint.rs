@@ -2,9 +2,96 @@
 //! to the buffer, and every draw blends over what is already there.
 
 use crate::{
-    text::{Fonts, TextBlock},
-    theme::Color,
+    text::{Fonts, TextBlock, TextStyle},
+    theme::{Color, Theme},
 };
+
+// Where a context menu with `items` sits when opened at `origin`. `viewport`
+// is the area it must stay inside. Device pixels.
+pub fn menu_rect(
+    origin: (f32, f32),
+    items: &[&str],
+    theme: &Theme,
+    scale: f32,
+    viewport: (f32, f32),
+) -> Rect {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let size = (theme.font_size * 0.85 * scale).max(11.0 * scale);
+    let row = (size * 1.9).max(24.0 * scale);
+    let pad = 12.0 * scale;
+    let longest = items
+        .iter()
+        .map(|item| item.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = (longest as f32 * size * 0.62 + 2.0 * pad).max(96.0 * scale);
+    let height = items.len() as f32 * row + 2.0 * pad * 0.5;
+    let mut x = origin.0;
+    let mut y = origin.1;
+    if x + width > viewport.0 {
+        x -= width;
+    }
+    if y + height > viewport.1 {
+        y -= height;
+    }
+    x = x.clamp(0.0, (viewport.0 - width).max(0.0));
+    y = y.clamp(0.0, (viewport.1 - height).max(0.0));
+    Rect::new(x, y, width, height)
+}
+
+// Paint a context menu in `rect` with `items`; `active` gets a highlight.
+pub fn paint_menu(
+    canvas: &mut Canvas,
+    fonts: &mut Fonts,
+    theme: &Theme,
+    scale: f32,
+    rect: Rect,
+    items: &[&str],
+    active: Option<usize>,
+) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let radius = 6.0 * scale;
+    canvas.fill_rounded_rect(rect, radius, theme.raised);
+    canvas.stroke_rounded_rect(rect, radius, (1.0 * scale).round().max(1.0), theme.rule);
+    let size = (theme.font_size * 0.85 * scale).max(11.0 * scale);
+    let row = (size * 1.9).max(24.0 * scale);
+    let pad = 12.0 * scale;
+    let top = rect.y + 6.0 * scale;
+    for (at, label) in items.iter().enumerate() {
+        let item = Rect::new(
+            rect.x + 4.0 * scale,
+            top + at as f32 * row + 2.0 * scale,
+            rect.w - 8.0 * scale,
+            row - 4.0 * scale,
+        );
+        if active == Some(at) {
+            canvas.fill_rounded_rect(item, 4.0 * scale, theme.surface);
+        }
+        let color = if active == Some(at) {
+            theme.teal
+        } else {
+            theme.ink
+        };
+        let mut text = TextBlock::new(fonts, size, size * 1.3);
+        text.set_text(fonts, label, TextStyle::sans(color), &theme.families);
+        text.set_width(fonts, None);
+        canvas.draw_text(
+            fonts,
+            &text,
+            rect.x + pad,
+            item.y + (item.h - size * 1.3) / 2.0,
+            color,
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {

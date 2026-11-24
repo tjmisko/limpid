@@ -679,7 +679,10 @@ fn should_save_and_send_when_quitting_with_a_pending_reply() {
     world.command("q");
     assert_eq!(world.closed.get(), Some(CloseKind::Window));
     let message = std::fs::read_to_string(&delivered).unwrap();
-    assert!(message.contains("q1: SQLite, one file per workspace"), "{message}");
+    assert!(
+        message.contains("q1: SQLite, one file per workspace"),
+        "{message}"
+    );
     assert!(
         sidecar_path(&world.file).exists(),
         "saved before it was sent"
@@ -1204,5 +1207,44 @@ fn should_scroll_as_a_comment_box_grows_near_the_bottom_of_the_window() {
     assert_eq!(
         stop.rect.h, height,
         "a redraw cannot change the buffer height"
+    );
+}
+
+#[test]
+fn right_click_question_offers_answer_and_opens_the_reply_box() {
+    let mut world = world_from(
+        "menu-answer",
+        "# Plan\n\nIntro.\n\n## Questions\n\n1. Which?\n   - Yes\n   - No\n",
+        true,
+        "",
+        None,
+    );
+    let index = world
+        .page
+        .doc()
+        .blocks
+        .iter()
+        .position(|block| matches!(block.kind, BlockKind::Field { .. }))
+        .unwrap();
+    let layout = world.page.layout().unwrap();
+    let rect = layout.blocks[index].rect;
+    let position = (layout.column_x + 10.0, rect.y + rect.h / 2.0);
+    use limpid_view::window::PointerEvent;
+    use winit::event::{ElementState, MouseButton};
+    world.page.pointer(PointerEvent::Moved {
+        x: position.0,
+        y: position.1,
+    });
+    world.page.pointer(PointerEvent::Button {
+        button: MouseButton::Right,
+        state: ElementState::Pressed,
+    });
+    paint(&mut world.page);
+    assert!(!world.page.box_open());
+    world.press("enter");
+    assert!(world.page.box_open());
+    assert_eq!(
+        world.script.borrow().opened.last().map(|opened| &opened.1),
+        Some(&BoxKind::Reply)
     );
 }

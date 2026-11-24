@@ -1,6 +1,11 @@
 //! Pointer gestures use the same cursor and visual selection as the keys.
 
 use super::*;
+use crate::{
+    feedback::StopRef,
+    nav::FeedbackAction,
+    paint::{self, Rect},
+};
 use std::ops::Range;
 use winit::{event::MouseButton, window::CursorIcon};
 
@@ -8,6 +13,50 @@ const DOUBLE_CLICK_MS: u64 = 500;
 const DRAG_DISTANCE: f32 = 5.0;
 const RESIZE_REACH: f32 = 6.0;
 const MIN_RAIL_WIDTH: f32 = 100.0;
+
+// One row of the right-click menu. The labels are the actions the keys run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuAction {
+    Copy,
+    CopyMarkdown,
+    Comment,
+    EditBlock,
+    Answer,
+    Edit,
+    Delete,
+    CommentSelection,
+}
+
+impl MenuAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "Copy",
+            Self::CopyMarkdown => "Copy as Markdown",
+            Self::Comment => "Comment",
+            Self::EditBlock => "Edit block",
+            Self::Answer => "Answer",
+            Self::Edit => "Edit",
+            Self::Delete => "Delete",
+            Self::CommentSelection => "Comment on selection",
+        }
+    }
+}
+
+// A small menu at the pointer, acting on the stop or selection under it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ContextMenu {
+    items: Vec<MenuAction>,
+    target: Option<Range<usize>>,
+    selection: Option<Range<usize>>,
+    active: usize,
+    origin: (f32, f32),
+}
+
+impl ContextMenu {
+    fn labels(&self) -> Vec<&'static str> {
+        self.items.iter().map(|item| item.label()).collect()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Mouse {
@@ -41,6 +90,228 @@ impl Mouse {
 }
 
 impl DocPage {
+    fn menu_rect(&self) -> Option<Rect> {
+        let menu = self.menu.as_ref()?;
+        Some(paint::menu_rect(
+            menu.origin,
+            &menu.labels(),
+            &self.theme,
+            self.scale,
+            (self.viewport_width, self.viewport_height),
+        ))
+    }
+
+    fn menu_item_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+        let menu = self.menu.as_ref()?;
+        let rect = self.menu_rect()?;
+        if x < rect.x || x >= rect.right() || y < rect.y || y >= rect.bottom() {
+            return None;
+        }
+        let scale = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        let size = (self.theme.font_size * 0.85 * scale).max(11.0 * scale);
+        let row = (size * 1.9).max(24.0 * scale);
+        let at = ((y - rect.y - 6.0 * scale) / row).floor();
+        (at >= 0.0)
+            .then_some(at as usize)
+            .filter(|at| *at < menu.items.len())
+    }
+
+    fn menu_hover(&mut self, position: (f32, f32)) -> bool {
+        let Some(at) = self.menu_item_at(position) else {
+            return false;
+        };
+        let Some(menu) = self.menu.as_mut() else {
+            return false;
+        };
+        if menu.active == at {
+            return false;
+        }
+        menu.active = at;
+        true
+    }
+
+    fn open_menu(&mut self) -> bool {
+        let Some((x, y)) = self.mouse.position else {
+            return false;
+        };
+        let selection = self
+            .layout
+            .as_ref()
+            .and_then(|layout| self.nav.selection_range(layout));
+        let target = self.block_at_pointer(x, y);
+        let stop = target.as_ref().and_then(|src| {
+            self.feedback
+                .as_ref()
+                .map(|feedback| feedback.borrow().classify(src))
+        });
+        let items = if selection.is_some() && target.is_some() {
+            vec![MenuAction::Copy, MenuAction::CommentSelection]
+        } else if target.is_none() {
+            return false;
+        } else {
+            match stop {
+                Some(StopRef::Reply(_) | StopRef::Comment(_)) => {
+                    vec![MenuAction::Edit, MenuAction::Delete]
+                }
+                Some(StopRef::Field(_)) => vec![MenuAction::Answer],
+                Some(StopRef::Box) => return false,
+                Some(StopRef::Plain(_)) | None => vec![
+                    MenuAction::Copy,
+                    MenuAction::CopyMarkdown,
+                    MenuAction::Comment,
+                    MenuAction::EditBlock,
+                ],
+            }
+        };
+        self.mouse.gesture = None;
+        self.mouse.last_click = None;
+        self.menu = Some(ContextMenu {
+            items,
+            target,
+            selection,
+            active: 0,
+            origin: (x, y),
+        });
+        true
+    }
+
+    pub(super) fn menu_key(&mut self, input: &KeyInput) -> bool {
+        let Some(menu) = self.menu.as_ref() else {
+            return false;
+        };
+        let last = menu.items.len().saturating_sub(1);
+        let chord = &input.chord;
+        match (chord.key.as_str(), chord.ctrl, chord.alt) {
+            ("escape", false, false) => {
+                self.menu = None;
+                true
+            }
+            ("up" | "k", false, false) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.active = menu.active.saturating_sub(1);
+                }
+                true
+            }
+            ("down" | "j", false, false) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.active = (menu.active + 1).min(last);
+                }
+                true
+            }
+            ("home", false, false) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.active = 0;
+                }
+                true
+            }
+            ("end", false, false) => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.active = last;
+                }
+                true
+            }
+            ("enter" | " ", false, false) => {
+                let at = self.menu.as_ref().map_or(0, |menu| menu.active);
+                self.choose_menu(at);
+                true
+            }
+            _ => {
+                self.menu = None;
+                true
+            }
+        }
+    }
+
+    fn choose_menu(&mut self, at: usize) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        let Some(action) = menu.items.get(at).copied() else {
+            return;
+        };
+        match action {
+            MenuAction::Copy => self.copy_menu(menu.target, false),
+            MenuAction::CopyMarkdown => self.copy_menu(menu.target, true),
+            MenuAction::Comment => {
+                self.feedback_at(FeedbackAction::OpenComment, menu.target);
+            }
+            MenuAction::EditBlock => {
+                self.feedback_at(FeedbackAction::EditBlock, menu.target);
+            }
+            MenuAction::Answer => {
+                self.feedback_at(FeedbackAction::OpenReply, menu.target);
+            }
+            MenuAction::Edit => {
+                self.feedback_at(FeedbackAction::OpenReply, menu.target);
+            }
+            MenuAction::Delete => {
+                self.feedback_at(FeedbackAction::DeleteComment, menu.target);
+            }
+            MenuAction::CommentSelection => {
+                self.feedback_at(FeedbackAction::OpenComment, menu.selection);
+            }
+        }
+    }
+
+    fn copy_menu(&mut self, src: Option<Range<usize>>, markdown: bool) {
+        let now = self.now_ms();
+        let Some(layout) = self.layout.as_mut() else {
+            return;
+        };
+        let clipboard: &mut dyn Clipboard = if markdown {
+            &mut *self.clipboard
+        } else {
+            &mut *self.mouse_clipboard
+        };
+        let mut fonts = self.fonts.borrow_mut();
+        let mut env = Env {
+            doc: &self.doc,
+            layout,
+            fonts: &mut fonts,
+            scroll: &mut self.scroll,
+            viewport: self.viewport_height,
+        };
+        self.nav.copy_at(src, now, &mut env, clipboard);
+    }
+
+    fn feedback_at(&mut self, action: FeedbackAction, stop: Option<Range<usize>>) {
+        let now = self.now_ms();
+        let result = self.actions.feedback(action, stop.as_ref());
+        let message = match result {
+            ActionResult::Done(message)
+            | ActionResult::Nothing(message)
+            | ActionResult::Pending(message)
+            | ActionResult::Failed(message) => message,
+            ActionResult::Unsupported => "not available in this viewer yet".to_owned(),
+        };
+        self.nav.flash(message, now);
+        self.sync_feedback();
+    }
+
+    pub(super) fn paint_menu(&mut self, canvas: &mut Canvas, scale: f32) {
+        let Some(menu) = self.menu.as_ref() else {
+            return;
+        };
+        let labels = menu.labels();
+        let Some(rect) = self.menu_rect() else {
+            return;
+        };
+        let active = menu.active;
+        paint::paint_menu(
+            canvas,
+            &mut self.fonts.borrow_mut(),
+            &self.theme,
+            scale,
+            rect,
+            &labels,
+            Some(active),
+        );
+    }
+
     pub(super) fn keyboard_mode(&mut self) -> bool {
         let switched = self.input_mode != InputMode::Keyboard;
         self.input_mode = InputMode::Keyboard;
@@ -117,12 +388,50 @@ impl DocPage {
         if event == PointerEvent::Cancel {
             self.mouse.interrupt();
             self.mouse.position = None;
-            return false;
+            return self.menu.take().is_some();
         }
         let switched = self.input_mode != InputMode::Mouse;
         self.input_mode = InputMode::Mouse;
         if let PointerEvent::Moved { x, y } = event {
             self.mouse.position = Some((x, y));
+        }
+        if self.menu.is_some() {
+            match event {
+                PointerEvent::Moved { x, y } => {
+                    let changed = self.menu_hover((x, y));
+                    return changed || switched;
+                }
+                PointerEvent::Button {
+                    button: MouseButton::Left,
+                    state: ElementState::Pressed,
+                } => {
+                    if let Some(at) = self
+                        .mouse
+                        .position
+                        .and_then(|position| self.menu_item_at(position))
+                    {
+                        self.choose_menu(at);
+                    } else {
+                        self.menu = None;
+                    }
+                    return true;
+                }
+                PointerEvent::Button {
+                    button: MouseButton::Right,
+                    state: ElementState::Pressed,
+                } => {
+                    let opened = self.open_menu();
+                    return opened || switched;
+                }
+                PointerEvent::Button {
+                    state: ElementState::Released,
+                    ..
+                } => return switched,
+                PointerEvent::Wheel { .. } | PointerEvent::Scroll { .. } => {
+                    return switched;
+                }
+                _ => return switched,
+            }
         }
         if self.mouse_blocked() {
             self.mouse.interrupt();
@@ -163,6 +472,10 @@ impl DocPage {
                 }
                 changed
             }
+            PointerEvent::Button {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+            } => self.open_menu(),
             PointerEvent::Button { .. } => {
                 self.mouse.last_click = None;
                 false
@@ -764,5 +1077,187 @@ mod tests {
         page.replace_source("new\n");
         assert!(page.mouse.last_click.is_none());
         assert!(page.mouse.gesture.is_none());
+    }
+
+    fn right_click(page: &mut DocPage, position: (f32, f32), time: u64) {
+        move_to(page, position, time);
+        page.pointer_at(
+            PointerEvent::Button {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+            },
+            time + 1,
+        );
+    }
+
+    fn menu_labels(page: &DocPage) -> Vec<&'static str> {
+        page.menu.as_ref().unwrap().labels()
+    }
+
+    fn click_menu(page: &mut DocPage, at: usize, time: u64) {
+        let rect = page.menu_rect().unwrap();
+        let scale = page.scale;
+        let size = (page.theme.font_size * 0.85 * scale).max(11.0 * scale);
+        let row = (size * 1.9).max(24.0 * scale);
+        let position = (
+            rect.x + 8.0 * scale,
+            rect.y + 6.0 * scale + (at as f32 + 0.5) * row,
+        );
+        click(page, position, time);
+    }
+
+    type RecordedActions = Rc<RefCell<Vec<(FeedbackAction, Option<Range<usize>>)>>>;
+
+    #[derive(Default)]
+    struct Recorded(RecordedActions);
+
+    impl PageActions for Recorded {
+        fn feedback(
+            &mut self,
+            action: FeedbackAction,
+            stop: Option<&Range<usize>>,
+        ) -> ActionResult {
+            self.0.borrow_mut().push((action, stop.cloned()));
+            ActionResult::Done("ok".into())
+        }
+    }
+
+    #[test]
+    fn block_menu_copies_like_ctrl_c_and_y_and_closes_on_escape() {
+        let mut page = page("one\n\ntwo\n");
+        let desktop = Rc::new(RefCell::new(Vec::new()));
+        let markdown = Rc::new(RefCell::new(Vec::new()));
+        page.mouse_clipboard = Box::new(Copies(desktop.clone()));
+        page.clipboard = Box::new(Copies(markdown.clone()));
+        let second = point(&page, 1);
+        right_click(&mut page, second, 0);
+        assert_eq!(
+            menu_labels(&page),
+            vec!["Copy", "Copy as Markdown", "Comment", "Edit block"]
+        );
+        click_menu(&mut page, 0, 10);
+        assert_eq!(*desktop.borrow(), vec!["two\n"]);
+        assert!(markdown.borrow().is_empty());
+
+        right_click(&mut page, second, 20);
+        press(&mut page, "j");
+        press(&mut page, "enter");
+        assert_eq!(*markdown.borrow(), vec!["two\n"]);
+
+        right_click(&mut page, second, 30);
+        press(&mut page, "escape");
+        assert!(page.menu.is_none());
+        assert_eq!(focused(&page), "one");
+    }
+
+    #[test]
+    fn block_menu_comment_and_edit_block_run_the_same_actions_as_c_and_e() {
+        for (item, key, expected) in [
+            (2, "c", FeedbackAction::OpenComment),
+            (3, "e", FeedbackAction::EditBlock),
+        ] {
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let mut page = page("one\n\ntwo\n").with_actions(Box::new(Recorded(log.clone())));
+            paint(&mut page, 1400, 600, 1.0);
+            let second = point(&page, 1);
+            let target = page.doc.blocks[1].src.clone();
+            right_click(&mut page, second, 0);
+            click_menu(&mut page, item, 10);
+            assert_eq!(
+                *log.borrow(),
+                vec![(expected, Some(target.clone()))],
+                "{key}"
+            );
+            log.borrow_mut().clear();
+            click(&mut page, second, 20);
+            press(&mut page, key);
+            assert_eq!(*log.borrow(), vec![(expected, Some(target))], "{key}");
+        }
+    }
+
+    #[test]
+    fn selection_menu_copies_and_comments_on_the_whole_selection() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut page = page("one\n\ntwo\n\nthree\n").with_actions(Box::new(Recorded(log.clone())));
+        paint(&mut page, 1400, 600, 1.0);
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        page.mouse_clipboard = Box::new(Copies(copied.clone()));
+        press(&mut page, "v");
+        press(&mut page, "j");
+        let second = point(&page, 1);
+        right_click(&mut page, second, 0);
+        assert_eq!(menu_labels(&page), vec!["Copy", "Comment on selection"]);
+        click_menu(&mut page, 0, 10);
+        assert_eq!(*copied.borrow(), vec!["one\n\ntwo\n"]);
+        assert_eq!(page.nav.state(), StateName::Page);
+
+        press(&mut page, "g");
+        press(&mut page, "g");
+        press(&mut page, "v");
+        press(&mut page, "j");
+        right_click(&mut page, second, 20);
+        press(&mut page, "j");
+        press(&mut page, "enter");
+        let expected = page.doc.blocks[0].src.start..page.doc.blocks[1].src.end;
+        assert_eq!(
+            *log.borrow(),
+            vec![(FeedbackAction::OpenComment, Some(expected))]
+        );
+    }
+
+    #[test]
+    fn menu_arrows_cycle_items_and_a_click_outside_closes_it() {
+        let mut page = page("one\n\ntwo\n");
+        let first = point(&page, 0);
+        right_click(&mut page, first, 0);
+        press(&mut page, "j");
+        press(&mut page, "j");
+        press(&mut page, "k");
+        assert_eq!(page.menu.as_ref().unwrap().active, 1);
+        press(&mut page, "end");
+        assert_eq!(page.menu.as_ref().unwrap().active, 3);
+        press(&mut page, "home");
+        assert_eq!(page.menu.as_ref().unwrap().active, 0);
+        let outside = (page.viewport_width - 1.0, page.viewport_height - 1.0);
+        click(&mut page, outside, 20);
+        assert!(page.menu.is_none());
+    }
+
+    #[test]
+    fn question_and_annotation_menus_offer_answer_or_edit_and_delete() {
+        use crate::nav::FeedbackAction::*;
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut page = page("one\n\ntwo\n").with_actions(Box::new(Recorded(log.clone())));
+        paint(&mut page, 1400, 600, 1.0);
+        let target = page.doc.blocks[1].src.clone();
+        let second = point(&page, 1);
+        for (items, action) in [
+            (vec![MenuAction::Answer], OpenReply),
+            (vec![MenuAction::Edit, MenuAction::Delete], OpenReply),
+        ] {
+            page.menu = Some(ContextMenu {
+                items,
+                target: Some(target.clone()),
+                selection: None,
+                active: 0,
+                origin: second,
+            });
+            press(&mut page, "enter");
+            assert_eq!(*log.borrow(), vec![(action, Some(target.clone()))]);
+            log.borrow_mut().clear();
+        }
+        page.menu = Some(ContextMenu {
+            items: vec![MenuAction::Edit, MenuAction::Delete],
+            target: Some(target.clone()),
+            selection: None,
+            active: 1,
+            origin: second,
+        });
+        press(&mut page, "enter");
+        assert_eq!(
+            *log.borrow(),
+            vec![(DeleteComment, Some(target))],
+            "delete is the x action"
+        );
     }
 }
