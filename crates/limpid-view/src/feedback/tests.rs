@@ -359,6 +359,24 @@ fn should_undo_and_redo_an_edited_reply_as_one_box_step() {
 }
 
 #[test]
+fn should_attach_a_comment_to_the_block_before_when_opening_above() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.paragraph_src();
+    h.fb.act(FeedbackAction::OpenCommentAbove, Some(&src));
+    h.say(EditorEvent::Save("Above the intro.".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    let heading = h.doc.blocks[0].src.clone();
+    let key = Feedback::comment_key(&heading);
+    assert_eq!(h.fb.pending().comments[&key].text, "Above the intro.");
+    assert!(
+        !h.fb
+            .pending()
+            .comments
+            .contains_key(&Feedback::comment_key(&src))
+    );
+}
+
+#[test]
 fn should_undo_and_redo_creating_and_deleting_a_comment() {
     let mut h = harness(QUESTIONS, false);
     let src = h.paragraph_src();

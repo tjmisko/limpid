@@ -1015,6 +1015,46 @@ impl Feedback {
         self.begin_box(BoxTarget::Comment { key, target }, &text, BoxKind::Comment)
     }
 
+    fn open_comment_above(&mut self, stop: Option<&Range<usize>>) -> ActionResult {
+        let Some(stop) = stop else {
+            return ActionResult::Nothing("no block here".into());
+        };
+        let target = match self.classify(stop) {
+            StopRef::Box => return ActionResult::Nothing("editor open: :wq or :q!".into()),
+            StopRef::Field(_) | StopRef::Reply(_) => return self.open_reply(Some(stop)),
+            StopRef::Comment(key) => {
+                let target = self
+                    .pending
+                    .comments
+                    .get(&key)
+                    .map(|entry| entry.target.clone())
+                    .or_else(|| {
+                        self.index
+                            .notes
+                            .iter()
+                            .find(|note| file_key(&note.src) == key)
+                            .map(|note| note.target.clone())
+                    });
+                match target {
+                    Some(target) => target,
+                    None => return ActionResult::Nothing("no block here".into()),
+                }
+            }
+            StopRef::Plain(target) => target,
+        };
+        let (key, target, text) = self.comment_on(self.block_above(target));
+        self.begin_box(BoxTarget::Comment { key, target }, &text, BoxKind::Comment)
+    }
+
+    /// The block before `target`, where a comment sits to show above it.
+    fn block_above(&self, target: Range<usize>) -> Range<usize> {
+        self.index
+            .block_containing(&target)
+            .and_then(|at| at.checked_sub(1))
+            .and_then(|at| self.index.blocks.get(at).cloned())
+            .unwrap_or(target)
+    }
+
     /// The key, target and starting text for a comment on the block at `range`.
     fn comment_on(&self, range: Range<usize>) -> (String, Range<usize>, String) {
         let key = range_text(&range);
@@ -1153,11 +1193,7 @@ impl Feedback {
 
     fn paste_comment(&mut self, target: Range<usize>, text: &str, above: bool) -> ActionResult {
         let target = if above {
-            self.index
-                .block_containing(&target)
-                .and_then(|at| at.checked_sub(1))
-                .and_then(|at| self.index.blocks.get(at).cloned())
-                .unwrap_or(target)
+            self.block_above(target)
         } else {
             target
         };
@@ -1355,6 +1391,7 @@ impl Feedback {
             FeedbackAction::PickOption(number) => self.pick_option(number, stop),
             FeedbackAction::OpenReply => self.open_reply(stop),
             FeedbackAction::OpenComment => self.open_comment(stop),
+            FeedbackAction::OpenCommentAbove => self.open_comment_above(stop),
             FeedbackAction::EditBlock => self.open_block(stop),
             FeedbackAction::Edit(at) => self.edit_at(at, stop),
             FeedbackAction::DeleteComment | FeedbackAction::DeleteLine => self.cut(stop),

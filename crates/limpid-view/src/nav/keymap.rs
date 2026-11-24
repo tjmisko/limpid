@@ -35,6 +35,7 @@ pub enum Action {
     ScrollRight,
     OpenReply,
     OpenComment,
+    OpenCommentAbove,
     EditBlock,
     Insert,
     InsertStart,
@@ -88,6 +89,7 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::InsertStart, "insert_start", "shift+i"),
     (Action::InsertEnd, "insert_end", "shift+a"),
     (Action::OpenComment, "open_comment", "c, o"),
+    (Action::OpenCommentAbove, "open_comment_above", "shift+o"),
     (Action::EditBlock, "edit_block", "e"),
     (Action::DeleteComment, "delete_comment", "x"),
     (Action::DeleteLine, "delete_line", "d d"),
@@ -776,6 +778,10 @@ mod tests {
         assert_eq!(press(&mut map, "0", 0), action(Action::ZoomReset));
         assert_eq!(press(&mut map, "o", 0), action(Action::OpenComment));
         assert_eq!(press(&mut map, "c", 0), action(Action::OpenComment));
+        assert_eq!(
+            press(&mut map, "shift+o", 0),
+            action(Action::OpenCommentAbove)
+        );
         assert_eq!(press(&mut map, "nonsense", 0), Resolved::Unbound);
     }
 

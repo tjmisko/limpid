@@ -19,6 +19,7 @@ const KEYMAP = [
   ["Enter / i", "Edit the focused reply"],
   ["i / I / A", "Comment, cursor at the start / start / end"],
   ["c / o", "Comment, or edit the focused comment"],
+  ["O", "Comment above the focused block"],
   ["x", "Delete the focused comment"],
   ["S", "Review the composed reply (Ctrl-Enter sends)"],
   ["/", "Search"],
@@ -460,7 +461,7 @@ export default class Limpid extends View {
     if (stops.length) this.yankStops(stops[0], stops.at(-1) + 1, cx);
   }
 
-  startEdit(kind, cursor, cx) {
+  startEdit(kind, cursor, cx, above = false) {
     const r = this.row();
     if (!r) return;
     let edit;
@@ -468,11 +469,12 @@ export default class Limpid extends View {
     if (kind === "reply" && !field) return;
     if (field) {
       edit = { kind: "reply", field: r.block.field, value: this.reply(r.block.field) };
-    } else if (r.kind === "comment") {
+    } else if (r.kind === "comment" && !above) {
       edit = { kind: "comment", record: r.comment, value: r.comment.text };
     } else {
-      const b = r.block;
-      const quote = this.pick?.quote ?? quoted(this.page.source.slice(b.from, b.to));
+      // Above: on the block before, as limpid-view's P and O do.
+      const b = above ? this.page.stops[Math.max(0, r.stop - 1)] : r.block;
+      const quote = (!above && this.pick?.quote) || quoted(this.page.source.slice(b.from, b.to));
       const turn = "";
       const key = turn ? `${turn}:${b.src}` : b.src;
       const existing = this.allComments().get(key);
@@ -492,7 +494,8 @@ export default class Limpid extends View {
     const end = edit.value.length;
     if (cursor === "I") state.set_selected_range({ start: 0, end: 0 });
     else if (cursor === "A") state.set_selected_range({ start: end, end });
-    this.edit = { ...edit, state, row: this.at };
+    const row = above && !field ? this.rowOfStop(Math.max(0, r.stop - 1)) : this.at;
+    this.edit = { ...edit, state, row };
     state.focus();
     cx.notify();
   }
@@ -702,6 +705,7 @@ export default class Limpid extends View {
     if (key === "enter" && r?.kind === "comment") return this.startEdit("comment", null, cx);
     if (!field && (key === "i" || key === "I" || key === "A")) return this.startEdit("comment", key, cx);
     if (key === "c" || key === "o") return this.startEdit("comment", null, cx);
+    if (key === "O") return this.startEdit("comment", null, cx, true);
     if (key === "x") return this.remove(cx);
     if (key === "v") { this.visual = this.at; return; }
     if (key === "y") { this.pending = "y"; return; }
