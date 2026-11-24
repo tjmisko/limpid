@@ -1050,6 +1050,15 @@ impl DocPage {
         if self.review_open() {
             return self.review_input(input) || switched;
         }
+        if !self.nav.in_prompt()
+            && input.chord.ctrl
+            && !input.chord.alt
+            && !input.chord.shift
+            && input.chord.key == "c"
+        {
+            let copied = self.copy_under_pointer(self.now_ms());
+            return copied || switched;
+        }
         let now = self.now_ms();
         let Some(outcome) = self.with_nav(|nav, env, io| nav.handle(input, now, env, io)) else {
             return switched;

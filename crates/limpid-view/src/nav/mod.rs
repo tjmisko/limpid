@@ -304,6 +304,17 @@ impl Nav {
 
     /// Copy using the supplied clipboard, without invoking page actions.
     pub fn copy_focused(&mut self, now_ms: u64, env: &mut Env, clipboard: &mut dyn Clipboard) {
+        self.copy_at(None, now_ms, env, clipboard);
+    }
+
+    /// Copy `src`, or the focused stop when it is `None`.
+    pub fn copy_at(
+        &mut self,
+        src: Option<Range<usize>>,
+        now_ms: u64,
+        env: &mut Env,
+        clipboard: &mut dyn Clipboard,
+    ) {
         let mut actions = NoActions;
         let mut paste = NoClipboard;
         let mut io = Io {
@@ -313,6 +324,8 @@ impl Nav {
         };
         if self.visual_anchor.is_some() {
             self.yank_selection(now_ms, env, &mut io);
+        } else if let Some(src) = src {
+            self.yank_source(src, now_ms, env, &mut io);
         } else {
             self.yank_target(Target::Block, now_ms, env, &mut io);
         }
@@ -918,6 +931,12 @@ impl Nav {
             };
             self.flash(message, now_ms);
         }
+    }
+
+    fn yank_source(&mut self, src: Range<usize>, now_ms: u64, env: &mut Env, io: &mut Io) {
+        let ranges = [src];
+        let text = io.actions.yank_document(env.doc).blocks_text(&ranges);
+        self.copy_blocks(&text, &ranges, env, now_ms, io);
     }
 
     fn yank_target(&mut self, target: Target, now_ms: u64, env: &mut Env, io: &mut Io) {

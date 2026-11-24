@@ -89,6 +89,11 @@ impl DocPage {
         }
     }
 
+    pub(super) fn pointer_source(&self) -> Option<Range<usize>> {
+        let (x, y) = self.mouse.position?;
+        self.block_at_pointer(x, y)
+    }
+
     /// Exact hits include the full painted band; nested stops win over their
     /// containers. Hover only changes the input mode, never the block cursor.
     fn block_at_pointer(&self, x: f32, y: f32) -> Option<Range<usize>> {
@@ -220,6 +225,24 @@ impl DocPage {
         };
         self.nav
             .copy_focused(now_ms, &mut env, &mut *self.mouse_clipboard);
+    }
+
+    pub(super) fn copy_under_pointer(&mut self, now_ms: u64) -> bool {
+        let src = self.pointer_source();
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let mut fonts = self.fonts.borrow_mut();
+        let mut env = Env {
+            doc: &self.doc,
+            layout,
+            fonts: &mut fonts,
+            scroll: &mut self.scroll,
+            viewport: self.viewport_height,
+        };
+        self.nav
+            .copy_at(src, now_ms, &mut env, &mut *self.mouse_clipboard);
+        true
     }
 
     pub(super) fn move_mouse(&mut self) -> bool {
@@ -446,6 +469,48 @@ mod tests {
         press(&mut page, "y");
         press(&mut page, "y");
         assert_eq!(*replies.borrow(), vec!["let n = 1;\n"]);
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_block_under_the_pointer() {
+        let mut page = page("one\n\ntwo\n\nthree\n");
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        page.mouse_clipboard = Box::new(Copies(copied.clone()));
+        let second = point(&page, 1);
+        move_to(&mut page, second, 0);
+        press(&mut page, "ctrl+c");
+        assert_eq!(*copied.borrow(), vec!["two\n"]);
+        assert_eq!(focused(&page), "one", "copying does not move focus");
+        assert_eq!(page.nav.status_view(10).message, "Yanked 1 block");
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_focused_block_when_the_pointer_is_over_none() {
+        let mut page = page("one\n\ntwo\n\nthree\n");
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        page.mouse_clipboard = Box::new(Copies(copied.clone()));
+        press(&mut page, "j");
+        let status = (point(&page, 0).0, page.viewport_height + 1.0);
+        move_to(&mut page, status, 0);
+        assert!(page.pointer_source().is_none());
+        press(&mut page, "ctrl+c");
+        assert_eq!(*copied.borrow(), vec!["two\n"]);
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_selection_when_one_is_dragged() {
+        let mut page = page("one\n\ntwo\n\nthree\n\nfour\n");
+        let copied = Rc::new(RefCell::new(Vec::new()));
+        page.mouse_clipboard = Box::new(Copies(copied.clone()));
+        let start = point(&page, 0);
+        let end = point(&page, 2);
+        move_to(&mut page, start, 0);
+        button(&mut page, ElementState::Pressed, 10);
+        move_to(&mut page, end, 20);
+        button(&mut page, ElementState::Released, 30);
+        press(&mut page, "ctrl+c");
+        assert_eq!(*copied.borrow(), vec!["one\n\ntwo\n\nthree\n"]);
+        assert_eq!(page.nav.state(), StateName::Page);
     }
 
     #[test]
