@@ -88,7 +88,7 @@ export default class Limpid extends View {
     this.back = 0;
     this.gen = 0;
     this.tick = 0;
-    this.sent = false;
+    this.sent = true; // Nothing new to send until the reader changes something.
     this.clear();
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -187,7 +187,7 @@ export default class Limpid extends View {
   open(file, cx, fromHistory) {
     const send = this.sendLater();
     if (send) exec(...send);
-    this.sent = false;
+    this.sent = true;
     if (!fromHistory) {
       this.history = this.history.slice(0, this.history.length - this.back);
       this.history.push(file);
