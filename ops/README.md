@@ -14,6 +14,7 @@ Shared evals:
 3. [03-cut-paste](03-cut-paste.md): `x`/`dd` cut, `p`/`P` paste
 4. [04-copy-under-mouse](04-copy-under-mouse.md): `<C-c>` on the page
 5. [05-context-menu](05-context-menu.md): right-click menu
+6. [05b-page-contract](05b-page-contract.md): one save/send path for herdr
 
 ## Phase 2: native editor
 6. [06-textbox](06-textbox.md): the text buffer
@@ -32,3 +33,6 @@ Shared evals:
 17. [17-builtin-grammars](17-builtin-grammars.md)
 18. [18-windows-dist](18-windows-dist.md)
 19. [19-ci](19-ci.md)
+
+## Herdr
+20. [20-herdr-parity](20-herdr-parity.md)
