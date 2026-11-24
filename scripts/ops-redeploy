@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install the current limpid build. At a phase boundary, also restart the host.
+#
+#   scripts/ops-redeploy                   build and install
+#   scripts/ops-redeploy --restart-host    also stop the old limpid-host
+#
+# A running host keeps the old binary; save open pages with :wq first.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+restart=0
+for arg in "$@"; do
+  case "$arg" in
+    --restart-host) restart=1 ;;
+    *) echo "ops-redeploy: unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+"$root/install.sh"
+
+if [ "$restart" = 1 ]; then
+  pkill -x limpid-host || true
+fi
+
+"${PREFIX:-$HOME/.local}/bin/limpid" --version 2>/dev/null || true

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Evaluate the current working tree against the ops baseline.
+#
+#   scripts/ops-eval --task 03                 quick: changed crates only
+#   scripts/ops-eval --full                    full workspace tests
+#   scripts/ops-eval --baseline                record the current failures
+#
+# A test failure that is already in .pi/ops/baseline.txt does not fail the run.
+set -uo pipefail
+unset CDPATH
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+mode=quick
+task=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --full) mode=full; shift ;;
+    --baseline) mode=baseline; shift ;;
+    --task) task="$2"; shift 2 ;;
+    --task=*) task="${1#--task=}"; shift ;;
+    *) echo "ops-eval: unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+baseline="$root/.pi/ops/baseline.txt"
+logdir="$root/.pi/ops/logs"
+mkdir -p "$logdir"
+log="$logdir/eval-$(date +%Y%m%d-%H%M%S).log"
+: > "$log"
+
+changed=$(printf '%s\n%s\n' "$(git diff --name-only HEAD)" "$(git ls-files --others --exclude-standard)" | sed '/^$/d' | sort -u)
+changed_rs=$(printf '%s\n' "$changed" | grep -E '\.rs$' || true)
+changed_crates=$(printf '%s\n' "$changed" | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u)
+[ -z "$changed_crates" ] && changed_crates=limpid-view
+
+fail=0
+
+say() { printf '%s\n' "$*" | tee -a "$log"; }
+
+say "== ops-eval task=${task:-none} mode=$mode =="
+say "changed: $(printf '%s ' $changed_crates)"
+
+say "== fmt (changed files) =="
+fmt_out=$(cargo fmt --all --check 2>&1 || true)
+if [ -n "$changed_rs" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    if grep -qF "Diff in $root/$f" <<<"$fmt_out"; then
+      say "needs formatting: $f"
+      fail=1
+    fi
+  done <<<"$changed_rs"
+fi
+[ "$fail" = 0 ] && say "ok"
+
+say "== build =="
+if ! cargo build --workspace 2>&1 | tee -a "$log" | tail -40; then
+  fail=1
+fi
+
+if [ "$mode" = baseline ]; then
+  say "== baseline full test =="
+  test_output=$(timeout 1800 cargo test --workspace --no-fail-fast 2>&1)
+  printf '%s\n' "$test_output" >> "$log"
+  printf '%s\n' "$test_output" | grep -E '^test .* \.\.\. FAILED$' \
+    | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u > "$baseline"
+  say "baseline failures: $(wc -l < "$baseline")"
+  exit 0
+fi
+
+say "== test =="
+if [ "$mode" = full ]; then
+  test_cmd=(cargo test --workspace --no-fail-fast)
+else
+  test_cmd=(cargo test --no-fail-fast)
+  for c in $changed_crates; do test_cmd+=(-p "$c"); done
+fi
+test_output=$(timeout 1800 "${test_cmd[@]}" 2>&1)
+printf '%s\n' "$test_output" | tee -a "$log" | tail -60
+failed=$(printf '%s\n' "$test_output" | grep -E '^test .* \.\.\. FAILED$' \
+  | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u)
+if [ -f "$baseline" ]; then
+  new_fail=$(comm -23 <(printf '%s\n' "$failed") <(sort -u "$baseline"))
+else
+  new_fail="$failed"
+fi
+if [ -n "$new_fail" ]; then
+  say "new test failures:"
+  printf '%s\n' "$new_fail" | tee -a "$log"
+  fail=1
+else
+  say "no new test failures"
+fi
+
+say "== clippy =="
+for c in $changed_crates; do
+  say "-- $c"
+  if ! cargo clippy -p "$c" --all-targets --no-deps -- -D warnings 2>&1 | tee -a "$log" | tail -40; then
+    fail=1
+  fi
+done
+
+say "== result: $([ "$fail" = 0 ] && echo pass || echo fail) =="
+exit "$fail"

@@ -3,3 +3,7 @@ node_modules
 target/
 bench/
 lightweight-document-viewer-research.md
+.pi/ops/state.json
+.pi/ops/baseline.txt
+.pi/ops/logs/
+crates/limpid-view/tests/fixtures/snapshots/*.actual.*
