@@ -70,6 +70,11 @@ export default class Limpid extends View {
     });
     const page = props()?.page;
     if (page) this.open(page, cx);
+    // A new pane takes the keyboard once it has drawn.
+    cx.timer.after(50, (cx) => {
+      this.focusSelf();
+      cx.notify();
+    });
     if (props()?.agent) this.follow(cx);
   }
 

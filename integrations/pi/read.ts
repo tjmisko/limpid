@@ -121,7 +121,9 @@ async function openInHerdr(path: string): Promise<boolean> {
 	if (!pane) return false;
 	const args = { direction: "right", pane, mod: "limpid", props: { page: path, agent: terminal } };
 	const split = await command("herdr-app", ["do", "pane.split", JSON.stringify(args)]);
-	return split.code === 0;
+	if (split.code !== 0) return false;
+	await command("herdr-app", ["do", "pane.go", JSON.stringify({ direction: "right" })]);
+	return true;
 }
 
 async function openTurns(pi: ExtensionAPI, spec: string, ctx: ExtensionContext): Promise<void> {
