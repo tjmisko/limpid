@@ -2,9 +2,10 @@
 # Install the current limpid build. At a phase boundary, also restart the host.
 #
 #   scripts/ops-redeploy                   build and install
-#   scripts/ops-redeploy --restart-host    also stop the old limpid-host
+#   scripts/ops-redeploy --restart-host    also stop the old viewers
 #
-# A running host keeps the old binary; save open pages with :wq first.
+# A running limpid-view or limpid-host keeps the old binary; save open pages
+# with :wq first.
 set -euo pipefail
 unset CDPATH
 
@@ -21,6 +22,7 @@ done
 
 if [ "$restart" = 1 ]; then
   pkill -x limpid-host || true
+  pkill -x limpid-view || true
 fi
 
 "${PREFIX:-$HOME/.local}/bin/limpid" --version 2>/dev/null || true
