@@ -338,6 +338,10 @@ impl Pending {
         self.unsaved = true;
     }
 
+    pub fn remove_reply(&mut self, id: &str) {
+        self.unsaved |= self.replies.remove(id).is_some();
+    }
+
     /// Set a comment, or remove it when `entry.text` is empty.
     pub fn set_comment(&mut self, entry: CommentEntry) {
         if entry.text.trim().is_empty() {

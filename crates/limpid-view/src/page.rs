@@ -13,7 +13,8 @@ use crate::{
     },
     layout::{Layout, LayoutOptions, boxes::default_env, lay_out_in, rail::RailFollow},
     nav::{
-        ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request, ZoomStep,
+        ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request,
+        ZoomStep,
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
@@ -1840,7 +1841,6 @@ mod tests {
         let mut page = page("text");
         paint(&mut page, 200, 100, 1.0);
         assert!(!page.handle_key(&Key::Character("w".into()), false));
-        assert!(!page.handle_key(&Key::Character("d".into()), false));
         assert!(!page.handle_key(&Key::Named(NamedKey::Escape), false));
         assert!(!page.handle_key(&Key::Named(NamedKey::Shift), false));
     }

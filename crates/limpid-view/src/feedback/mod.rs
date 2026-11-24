@@ -15,6 +15,7 @@ pub mod host;
 pub mod review;
 
 use crate::{
+    clipboard::{ReadWrite, SystemClipboard},
     editor::{BoxKind, EditorConfig, EditorEvent},
     layout::{LaidBlock, Layout},
     nav::{ActionResult, EditAt, FeedbackAction, PageActions},
@@ -28,8 +29,8 @@ use fields::{
     BoxPlan, BoxTarget, CommentEntry, DocIndex, FILE_KEY_PREFIX, Pending, QUOTE_CHARS, Synthetic,
     file_key, line_of, quote_of, range_text,
 };
-use host::{BeginError, EditorHost, OwnerId, SharedEditor};
 use history::History;
+use host::{BeginError, EditorHost, OwnerId, SharedEditor};
 use limpid_core::{
     bridge_push::{PUSH_WAIT, PushReply, PushRequest, request_push},
     doc::Block,
@@ -169,6 +170,7 @@ pub struct Feedback {
     retry_block: Option<(String, String, bool)>,
     recorded_edits: usize,
     history: History,
+    clipboard: Box<dyn ReadWrite>,
     // A close is under way; a second request must not send again.
     closing: bool,
     // The page may close now.
@@ -262,6 +264,7 @@ impl Feedback {
             retry_block: None,
             recorded_edits,
             history: History::default(),
+            clipboard: Box::new(SystemClipboard),
             closing: false,
             closed: false,
             saving_box: false,
@@ -282,6 +285,11 @@ impl Feedback {
 
     pub fn with_options(mut self, options: FeedbackOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    pub fn with_clipboard(mut self, clipboard: Box<dyn ReadWrite>) -> Self {
+        self.clipboard = clipboard;
         self
     }
 
@@ -1019,31 +1027,168 @@ impl Feedback {
         (key, range, text)
     }
 
-    fn delete_comment(&mut self, stop: Option<&Range<usize>>) -> ActionResult {
-        let Some(StopRef::Comment(key)) = stop.map(|stop| self.classify(stop)) else {
+    fn cut(&mut self, stop: Option<&Range<usize>>) -> ActionResult {
+        let Some(stop) = stop else {
             return ActionResult::Nothing("no comment here".into());
         };
+        match self.classify(stop) {
+            StopRef::Comment(key) => {
+                let text = self
+                    .pending
+                    .comments
+                    .get(&key)
+                    .map(|entry| entry.text.clone())
+                    .or_else(|| {
+                        self.index
+                            .notes
+                            .iter()
+                            .find(|note| file_key(&note.src) == key)
+                            .map(|note| note.text.clone())
+                    });
+                let target = self
+                    .pending
+                    .comments
+                    .get(&key)
+                    .map(|entry| entry.target.clone())
+                    .or_else(|| {
+                        self.index
+                            .notes
+                            .iter()
+                            .find(|note| file_key(&note.src) == key)
+                            .map(|note| note.target.clone())
+                    });
+                let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+                    return ActionResult::Nothing("no comment here".into());
+                };
+                if let Err(error) = self.clipboard.copy(&text) {
+                    return ActionResult::Failed(format!("not cut: {error}"));
+                }
+                let before = self.pending.clone();
+                self.pending.remove_comment(&key);
+                let after = self.pending.clone();
+                self.history.record_pending(before, after);
+                self.stale = true;
+                if let Some(target) = target {
+                    self.focus = Some(Focus::Real(target));
+                }
+                ActionResult::Done("Comment cut".into())
+            }
+            StopRef::Reply(id) => {
+                let text = self
+                    .pending
+                    .reply(&id)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.saved_reply_text(&id));
+                if text.trim().is_empty() {
+                    return ActionResult::Nothing("no reply here".into());
+                }
+                if let Err(error) = self.clipboard.copy(&text) {
+                    return ActionResult::Failed(format!("not cut: {error}"));
+                }
+                let before = self.pending.clone();
+                let has_saved = self.index.saved_reply(&id).is_some();
+                if has_saved {
+                    self.pending.set_reply(&id, "", true);
+                } else {
+                    self.pending.remove_reply(&id);
+                }
+                let after = self.pending.clone();
+                self.history.record_pending(before, after);
+                self.stale = true;
+                if let Some(src) = self.index.field(&id).map(|field| field.src.clone()) {
+                    self.focus = Some(Focus::Real(src));
+                }
+                ActionResult::Done("Reply cut".into())
+            }
+            _ => ActionResult::Nothing("no comment here".into()),
+        }
+    }
+
+    fn paste(&mut self, stop: Option<&Range<usize>>, above: bool) -> ActionResult {
+        let Some(stop) = stop else {
+            return ActionResult::Nothing("no block here".into());
+        };
+        let text = match self.clipboard.paste() {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => return ActionResult::Nothing("clipboard is empty".into()),
+            Err(error) => return ActionResult::Failed(format!("not pasted: {error}")),
+        };
+        match self.classify(stop) {
+            StopRef::Box => ActionResult::Nothing("editor open: :wq or :q!".into()),
+            StopRef::Field(id) | StopRef::Reply(id) => self.paste_reply(&id, &text),
+            StopRef::Comment(key) => {
+                let target = self
+                    .pending
+                    .comments
+                    .get(&key)
+                    .map(|entry| entry.target.clone())
+                    .or_else(|| {
+                        self.index
+                            .notes
+                            .iter()
+                            .find(|note| file_key(&note.src) == key)
+                            .map(|note| note.target.clone())
+                    });
+                match target {
+                    Some(target) => self.paste_comment(target, &text, above),
+                    None => ActionResult::Nothing("no block here".into()),
+                }
+            }
+            StopRef::Plain(target) => self.paste_comment(target, &text, above),
+        }
+    }
+
+    fn paste_reply(&mut self, id: &str, text: &str) -> ActionResult {
         let before = self.pending.clone();
-        let target = self
-            .pending
-            .comments
-            .get(&key)
-            .map(|entry| entry.target.clone())
-            .or_else(|| {
-                self.index
-                    .notes
-                    .iter()
-                    .find(|note| file_key(&note.src) == key)
-                    .map(|note| note.target.clone())
-            });
-        self.pending.remove_comment(&key);
+        let has_saved = self.index.saved_reply(id).is_some();
+        self.pending.set_reply(id, text, has_saved);
         let after = self.pending.clone();
         self.history.record_pending(before, after);
         self.stale = true;
-        if let Some(target) = target {
-            self.focus = Some(Focus::Real(target));
+        if let Some(src) = self.index.field(id).map(|field| field.src.clone()) {
+            self.focus = Some(Focus::Real(src));
         }
-        ActionResult::Done("Comment removed, :w to save".into())
+        ActionResult::Done(format!("{id}: pasted"))
+    }
+
+    fn paste_comment(&mut self, target: Range<usize>, text: &str, above: bool) -> ActionResult {
+        let target = if above {
+            self.index
+                .block_containing(&target)
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| self.index.blocks.get(at).cloned())
+                .unwrap_or(target)
+        } else {
+            target
+        };
+        let key = range_text(&target);
+        let last = target.end.saturating_sub(1).max(target.start);
+        let quote = self
+            .source
+            .get(target.clone())
+            .map(|slice| quote_of(slice, self.options.quote_chars))
+            .unwrap_or_default();
+        let entry = CommentEntry {
+            key: key.clone(),
+            turn: self
+                .pending
+                .comments
+                .get(&key)
+                .map(|entry| entry.turn.clone())
+                .unwrap_or_default(),
+            text: text.to_owned(),
+            quote,
+            start_line: line_of(&self.source, target.start),
+            end_line: line_of(&self.source, last),
+            target,
+        };
+        let before = self.pending.clone();
+        self.pending.set_comment(entry);
+        let after = self.pending.clone();
+        self.history.record_pending(before, after);
+        self.stale = true;
+        self.focus = Some(Focus::Comment(key));
+        ActionResult::Done("Comment pasted".into())
     }
 
     fn pick_option(&mut self, number: u8, stop: Option<&Range<usize>>) -> ActionResult {
@@ -1161,7 +1306,9 @@ impl Feedback {
         self.closing = true;
         if self.open.is_some() {
             self.saving_box = true;
-            self.host.borrow_mut().input(self.owner, "<C-\\><C-n>:w<CR>");
+            self.host
+                .borrow_mut()
+                .input(self.owner, "<C-\\><C-n>:w<CR>");
             return ActionResult::Pending("Saving the open box".into());
         }
         self.finish_close(false)
@@ -1210,7 +1357,9 @@ impl Feedback {
             FeedbackAction::OpenComment => self.open_comment(stop),
             FeedbackAction::EditBlock => self.open_block(stop),
             FeedbackAction::Edit(at) => self.edit_at(at, stop),
-            FeedbackAction::DeleteComment => self.delete_comment(stop),
+            FeedbackAction::DeleteComment | FeedbackAction::DeleteLine => self.cut(stop),
+            FeedbackAction::PasteBelow => self.paste(stop, false),
+            FeedbackAction::PasteAbove => self.paste(stop, true),
             FeedbackAction::Review => self.open_review(),
             FeedbackAction::FirstUnanswered => self.first_unanswered(),
             FeedbackAction::Undo => self.undo(),

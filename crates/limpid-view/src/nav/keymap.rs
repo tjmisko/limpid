@@ -40,6 +40,9 @@ pub enum Action {
     InsertStart,
     InsertEnd,
     DeleteComment,
+    DeleteLine,
+    PasteBelow,
+    PasteAbove,
     Undo,
     Redo,
     Review,
@@ -87,6 +90,9 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::OpenComment, "open_comment", "c, o"),
     (Action::EditBlock, "edit_block", "e"),
     (Action::DeleteComment, "delete_comment", "x"),
+    (Action::DeleteLine, "delete_line", "d d"),
+    (Action::PasteBelow, "paste_below", "p"),
+    (Action::PasteAbove, "paste_above", "shift+p"),
     (Action::Undo, "undo", "u, ctrl+z"),
     (Action::Redo, "redo", "shift+u, ctrl+r, ctrl+shift+z"),
     (Action::Review, "review", "shift+s"),
@@ -814,6 +820,15 @@ mod tests {
         press(&mut map, "g", 40);
         assert_eq!(press(&mut map, "g", 41), action(Action::Top));
         assert_eq!(press(&mut map, "g", 42), Resolved::Pending);
+    }
+
+    #[test]
+    fn should_cut_with_dd_and_paste_with_p_and_shift_p() {
+        let mut map = map();
+        assert_eq!(press(&mut map, "d", 0), Resolved::Pending);
+        assert_eq!(press(&mut map, "d", 1), action(Action::DeleteLine));
+        assert_eq!(press(&mut map, "p", 2), action(Action::PasteBelow));
+        assert_eq!(press(&mut map, "shift+p", 3), action(Action::PasteAbove));
     }
 
     #[test]

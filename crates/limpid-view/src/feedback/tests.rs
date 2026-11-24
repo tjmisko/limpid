@@ -3,7 +3,10 @@
 
 use super::boxes::EditorPort;
 use super::*;
-use crate::editor::{EditorError, Grid};
+use crate::{
+    clipboard::{Clipboard, Paste},
+    editor::{EditorError, Grid},
+};
 use limpid_core::{
     doc::{BlockKind, Doc, Mode, parse},
     transport::Scheme,
@@ -67,11 +70,44 @@ impl EditorPort for Fake {
     }
 }
 
+#[derive(Default)]
+struct FakeClipboard {
+    text: String,
+}
+
+impl Clipboard for FakeClipboard {
+    fn copy(&mut self, text: &str) -> Result<(), String> {
+        self.text = text.to_owned();
+        Ok(())
+    }
+}
+
+impl Paste for FakeClipboard {
+    fn paste(&mut self) -> Result<String, String> {
+        Ok(self.text.clone())
+    }
+}
+
+struct ClipboardHandle(Rc<RefCell<FakeClipboard>>);
+
+impl Clipboard for ClipboardHandle {
+    fn copy(&mut self, text: &str) -> Result<(), String> {
+        self.0.borrow_mut().copy(text)
+    }
+}
+
+impl Paste for ClipboardHandle {
+    fn paste(&mut self) -> Result<String, String> {
+        self.0.borrow_mut().paste()
+    }
+}
+
 struct Harness {
     dir: PathBuf,
     page: PathBuf,
     fb: Feedback,
     script: Rc<RefCell<Script>>,
+    clipboard: Rc<RefCell<FakeClipboard>>,
     doc: Doc,
 }
 
@@ -125,7 +161,10 @@ fn harness_with(name: &str, source: &str, file_backed: bool, settings: &str) -> 
             grid: Grid::new(40, 6),
         }) as Box<dyn EditorPort>)
     });
-    let mut fb = Feedback::new(handoff, "Plan".into(), &settings).with_spawner(spawner);
+    let clipboard = Rc::new(RefCell::new(FakeClipboard::default()));
+    let mut fb = Feedback::new(handoff, "Plan".into(), &settings)
+        .with_spawner(spawner)
+        .with_clipboard(Box::new(ClipboardHandle(clipboard.clone())));
     let doc = parse(source, Mode::File, &settings);
     fb.index_document(&doc.blocks, &doc.source);
     fb.overlay(&doc.blocks);
@@ -134,6 +173,7 @@ fn harness_with(name: &str, source: &str, file_backed: bool, settings: &str) -> 
         page,
         fb,
         script,
+        clipboard,
         doc,
     }
 }
@@ -284,10 +324,16 @@ fn should_undo_and_redo_a_picked_reply() {
     let src = h.field_src("q1");
     h.fb.act(FeedbackAction::PickOption(1), Some(&src));
     assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
     assert_eq!(h.fb.pending().reply("q1"), None);
     assert!(!h.fb.has_unsaved());
-    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Done("Redone".into())
+    );
     assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
     assert!(h.fb.has_unsaved());
 }
@@ -300,9 +346,15 @@ fn should_undo_and_redo_an_edited_reply_as_one_box_step() {
     h.fb.act(FeedbackAction::OpenReply, Some(&src));
     h.say(EditorEvent::Save("Because we must.".into()));
     h.say(EditorEvent::Quit { discard: false });
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
     assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
-    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Done("Redone".into())
+    );
     assert_eq!(h.fb.pending().reply("q1"), Some("Because we must."));
 }
 
@@ -318,13 +370,103 @@ fn should_undo_and_redo_creating_and_deleting_a_comment() {
     let shown = h.fb.resolve_focus(&Focus::Comment(key.clone())).unwrap();
     h.fb.act(FeedbackAction::DeleteComment, Some(&shown));
     assert!(!h.fb.pending().comments.contains_key(&key));
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
     assert_eq!(h.fb.pending().comments[&key].text, "This is vague.");
-    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Done("Redone".into())
+    );
     assert!(!h.fb.pending().comments.contains_key(&key));
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
     assert!(h.fb.pending().comments.is_empty());
+}
+
+#[test]
+fn should_move_a_comment_when_it_is_cut_and_pasted_on_another_block() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.paragraph_src();
+    h.fb.act(FeedbackAction::OpenComment, Some(&src));
+    h.say(EditorEvent::Save("Move me.".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    h.rebuild();
+    let old_key = Feedback::comment_key(&src);
+    let shown =
+        h.fb.resolve_focus(&Focus::Comment(old_key.clone()))
+            .unwrap();
+    assert_eq!(
+        h.fb.act(FeedbackAction::DeleteComment, Some(&shown)),
+        ActionResult::Done("Comment cut".into())
+    );
+    assert_eq!(h.clipboard.borrow().text, "Move me.");
+    assert!(!h.fb.pending().comments.contains_key(&old_key));
+    let target = h.doc.blocks[0].src.clone();
+    assert_eq!(
+        h.fb.act(FeedbackAction::PasteBelow, Some(&target)),
+        ActionResult::Done("Comment pasted".into())
+    );
+    let new_key = Feedback::comment_key(&target);
+    assert!(!h.fb.pending().comments.contains_key(&old_key));
+    assert_eq!(h.fb.pending().comments[&new_key].text, "Move me.");
+}
+
+#[test]
+fn should_set_a_question_answer_when_pasting_on_it() {
+    let mut h = harness(QUESTIONS, false);
+    h.clipboard.borrow_mut().text = "Because we must.".into();
+    let src = h.field_src("q2");
+    assert_eq!(
+        h.fb.act(FeedbackAction::PasteBelow, Some(&src)),
+        ActionResult::Done("q2: pasted".into())
+    );
+    assert_eq!(h.fb.pending().reply("q2"), Some("Because we must."));
+    assert_eq!(
+        h.fb.act(FeedbackAction::PasteAbove, Some(&src)),
+        ActionResult::Done("q2: pasted".into())
+    );
+    assert_eq!(h.fb.pending().reply("q2"), Some("Because we must."));
+}
+
+#[test]
+fn should_refuse_to_cut_an_agent_block_with_x_or_dd() {
+    let mut h = harness(QUESTIONS, false);
+    for src in [h.paragraph_src(), h.field_src("q1")] {
+        for action in [FeedbackAction::DeleteComment, FeedbackAction::DeleteLine] {
+            assert_eq!(
+                h.fb.act(action, Some(&src)),
+                ActionResult::Nothing("no comment here".into())
+            );
+        }
+    }
+    assert_eq!(h.clipboard.borrow().text, "");
+}
+
+#[test]
+fn should_restore_a_cut_comment_when_undoing_it() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.paragraph_src();
+    h.fb.act(FeedbackAction::OpenComment, Some(&src));
+    h.say(EditorEvent::Save("Cut me.".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    h.rebuild();
+    let key = Feedback::comment_key(&src);
+    let shown = h.fb.resolve_focus(&Focus::Comment(key.clone())).unwrap();
+    h.fb.act(FeedbackAction::DeleteComment, Some(&shown));
+    assert!(!h.fb.pending().comments.contains_key(&key));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
+    assert_eq!(h.fb.pending().comments[&key].text, "Cut me.");
 }
 
 #[test]
@@ -334,14 +476,29 @@ fn should_undo_and_redo_a_block_edit_and_its_diff() {
     h.fb.act(FeedbackAction::EditBlock, Some(&src));
     h.say(EditorEvent::Save("revised".into()));
     h.say(EditorEvent::Quit { discard: false });
-    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "revised\n\nuntouched\n");
+    assert_eq!(
+        std::fs::read_to_string(&h.page).unwrap(),
+        "revised\n\nuntouched\n"
+    );
     assert_eq!(h.fb.saved().unwrap().edits.len(), 1);
-    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
-    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "original\n\nuntouched\n");
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&h.page).unwrap(),
+        "original\n\nuntouched\n"
+    );
     assert!(h.fb.saved().unwrap().edits.is_empty());
     assert!(!h.fb.has_edits());
-    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
-    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "revised\n\nuntouched\n");
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Done("Redone".into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&h.page).unwrap(),
+        "revised\n\nuntouched\n"
+    );
     assert_eq!(h.fb.saved().unwrap().edits.len(), 1);
 }
 
@@ -952,7 +1109,10 @@ fn should_not_wake_the_agent_when_closing_without_feedback() {
         h.fb.close(),
         ActionResult::Nothing("no feedback to send".into())
     );
-    assert!(!delivered.exists(), "closing with nothing to send is silent");
+    assert!(
+        !delivered.exists(),
+        "closing with nothing to send is silent"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -980,7 +1140,10 @@ fn should_write_the_open_box_before_closing() {
     h.say(EditorEvent::Save("Because the test says so.".into()));
     assert!(h.fb.take_close(), "the page closes once the box is saved");
     let message = std::fs::read_to_string(&delivered).unwrap();
-    assert!(message.contains("q2: Because the test says so."), "{message}");
+    assert!(
+        message.contains("q2: Because the test says so."),
+        "{message}"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
