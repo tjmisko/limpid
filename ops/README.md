@@ -14,7 +14,7 @@ Shared evals:
 3. [03-cut-paste](03-cut-paste.md): `x`/`dd` cut, `p`/`P` paste
 4. [04-copy-under-mouse](04-copy-under-mouse.md): `<C-c>` on the page
 5. [05-context-menu](05-context-menu.md): right-click menu
-6. [05b-page-contract](05b-page-contract.md): one save/send path for herdr
+5b. [05b-page-contract](05b-page-contract.md): one save/send path for herdr
 
 ## Phase 2: native editor
 6. [06-textbox](06-textbox.md): the text buffer

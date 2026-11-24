@@ -1,6 +1,6 @@
 # 09 Autosave
 
-Phase 2. Depends on: 02, 07.
+Phase 2. Depends on: 02, 05b, 07.
 
 ## Behaviour
 - No save step. The draft is written about 500 ms after typing stops, when

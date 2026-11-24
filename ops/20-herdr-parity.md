@@ -1,6 +1,6 @@
 # 20 Herdr parity
 
-Depends on: 05b.
+Depends on: 05, 05b, 13.
 
 Herdr keeps its own interaction model in `main.js`. Bring it level with
 `limpid-view`.
