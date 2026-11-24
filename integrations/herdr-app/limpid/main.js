@@ -31,6 +31,36 @@ const KEYMAP = [
   ["?", "Toggle this keymap"],
 ];
 
+// Native Limpid's dark palette (limpid-view/src/theme.rs); herdr's theme when light.
+function palette() {
+  const t = theme();
+  if (settings().dark === false) {
+    return { ...t, focus: t.hover, edge: t.accent, rule: t.border, code: t.raised };
+  }
+  return {
+    ...t,
+    background: "#0c1015", chrome: "#12181f", raised: "#18212a", border: "#27313d", rule: "#27313d",
+    foreground: "#e8eeed", muted: "#95a4b1", dim: "#627484", accent: "#7cdec7", blocked: "#f0bc72",
+    selection: "#7cdec71f", focus: "#7cdec70f", edge: "#7cdec780", hover: "#7cdec70a", code: "#0e1419",
+  };
+}
+
+const PASTE_IMAGE = `
+if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then
+  types=$(wl-paste --list-types) || exit 1; get() { wl-paste --no-newline --type "$1"; }
+elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then
+  types=$(xclip -selection clipboard -o -t TARGETS) || exit 1; get() { xclip -selection clipboard -o -t "$1"; }
+else exit 1; fi
+for pair in image/png:png image/jpeg:jpg image/webp:webp image/gif:gif image/bmp:bmp image/tiff:tiff; do
+  mime=\${pair%%:*}
+  printf '%s\\n' "$types" | grep -qx "$mime" || continue
+  dir=$(mktemp -d "\${TMPDIR:-/tmp}/limpid-clipboard-XXXXXX") || exit 1
+  file="$dir/screenshot.\${pair##*:}"
+  (umask 077; get "$mime" > "$file") && [ -s "$file" ] && { echo "$file"; exit 0; }
+  rm -rf "$dir"; exit 1
+done
+exit 1`;
+
 const quoted = (text) => text.trim().replace(/\s+/g, " ").slice(0, 200);
 
 export default class Limpid extends View {
@@ -454,6 +484,7 @@ export default class Limpid extends View {
     // The box takes Ctrl-Enter itself, as submit.
     state.on("change", (_e, cx) => this.changed(cx));
     state.on("submit", (_e, cx) => this.finishEdit(cx));
+    state.on("paste_other", (_e, cx) => this.pasteImage(state, cx));
     state.on("blur", (_e, cx) => {
       if (this.edit?.state === state) this.finishEdit(cx);
     });
@@ -464,6 +495,22 @@ export default class Limpid extends View {
     this.edit = { ...edit, state, row: this.at };
     state.focus();
     cx.notify();
+  }
+
+  // A clipboard image becomes a private file the comment links to, as in
+  // limpid-view's editor (init.lua).
+  pasteImage(state, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("sh", ["-c", PASTE_IMAGE]);
+      const path = r.stdout.trim();
+      if (r.code !== 0 || !path) {
+        this.say("could not read clipboard image", cx);
+      } else if (this.edit?.state === state) {
+        state.replace(`[Screenshot](<${path}>)`);
+        this.changed(cx);
+      }
+      cx.notify();
+    });
   }
 
   // Leaving the box keeps its text (ops/06) and saves it now.
@@ -688,16 +735,18 @@ export default class Limpid extends View {
 
   renderEditor(t) {
     const edit = this.edit;
-    return v_flex().p(8).gap(4).rounded(6).bg(t.raised).border_1().border_color(t.accent)
+    return v_flex().px(12).py(10).gap(6).rounded(12).bg(t.code).border_2().border_color(t.accent)
       .on_key_down((e, cx) => {
         if (e.key === "escape" || (e.key === "enter" && e.modifiers.control)) this.finishEdit(cx);
         else if (e.key === "s" && e.modifiers.control) this.changed(cx, 0);
         else return;
         cx.stop_propagation();
       })
-      .child(div().text_size(11).text_color(t.muted).child(edit.kind === "reply" ? `answer ${edit.field}` : "comment"))
+      .child(h_flex().justify_between().text_size(12).text_color(t.muted)
+        .child(edit.kind === "reply" ? `answer ${edit.field.replace(/^q/, "")}` : "comment")
+        .child("INSERT"))
       .child(Textarea.new(edit.state))
-      .child(div().text_size(11).text_color(t.dim).child("Saved as you type · Esc to leave"));
+      .child(div().text_size(12).text_color(t.dim).child("Saved as you type · Esc to leave · paste an image to attach it"));
   }
 
   renderField(b, t) {
@@ -706,8 +755,10 @@ export default class Limpid extends View {
     return v_flex().gap(4)
       .child(div().font_semibold().child(`${b.field.replace(/^q/, "")}. ${b.prompt}`))
       .children(b.options.map((o, i) =>
-        div().pl(16).text_color(o === answer ? t.accent : t.muted).child(`${i + 1}  ${o}`)))
-      .child(div().ml(16).mt(2).px(8).py(4).rounded(6).bg(t.raised)
+        h_flex().pl(16).gap(10).text_color(o === answer ? t.accent : t.muted)
+          .child(div().flex_none().text_color(o === answer ? t.accent : t.dim).child(`${i + 1}`))
+          .child(div().flex_1().child(o))))
+      .child(div().ml(16).mt(4).px(12).py(8).rounded(10).bg(t.raised)
         .text_color(answer ? t.foreground : t.dim)
         .child(answer ? `${answer}${pending ? "  •" : ""}` : "No answer yet (1–9, Enter)"));
   }
@@ -715,8 +766,10 @@ export default class Limpid extends View {
   renderRow(r, i, t) {
     const active = i === this.at;
     const [lo, hi] = this.visual === null ? [-1, -1] : [Math.min(this.visual, this.at), Math.max(this.visual, this.at)];
-    let frame = div().id(`r-${i}`).px(16).py(4).border_l(3)
-      .border_color(active ? t.accent : t.background)
+    const keyboard = !this.edit && !this.bar;
+    let frame = div().id(`r-${i}`).mx(8).px(16).py(6).rounded(10).border_1()
+      .border_color(active && keyboard ? t.edge : "#00000000")
+      .when(active, (el) => el.bg(t.focus))
       .when(i >= lo && i <= hi, (el) => el.bg(t.selection))
       .on_size_change((size, cx) => { this.heights[i] = size.height / (settings().zoom ?? 1); })
       .on_click((_e, cx) => {
@@ -731,13 +784,13 @@ export default class Limpid extends View {
       const c = r.comment;
       const pending = this.comments.has(c.key);
       return frame.child(
-        v_flex().ml(12).p(8).rounded(6).bg(t.raised).gap(2)
-          .child(div().text_size(11).text_color(t.muted).child(pending ? "comment •" : "comment"))
-          .child(div().child(c.text)),
+        v_flex().px(12).py(10).rounded(12).bg(t.raised).border_1().border_color(t.rule).gap(4)
+          .child(div().text_size(12).text_color(t.accent).child(pending ? "comment •" : "comment"))
+          .child(TextView.markdown(`c-${i}`, c.text).selectable(true)),
       );
     }
     const b = r.block;
-    frame = frame.pl(16 + Math.max(0, b.depth - 1) * 20);
+    frame = frame.pl(16 + Math.max(0, b.depth - 1) * 24);
     if (b.kind === "field") frame = frame.child(this.renderField(b, t));
     else {
       let view = TextView.markdown(`md-${i}-${b.start}`, b.md).selectable(true).raw_html(false);
@@ -795,12 +848,12 @@ export default class Limpid extends View {
   }
 
   render(cx) {
-    const t = theme();
+    const t = palette();
     const page = this.page;
     const list = page ? this.list() : [];
     const r = list[this.at];
     let status = r?.kind === "block" ? `L${r.block.lineStart}-${r.block.lineEnd} ${r.block.kind}` : r ? "comment" : "";
-    if (this.visual !== null) status = `-- VISUAL -- ${status}`;
+    const mode = this.edit ? "EDITOR" : this.review ? "REVIEW" : this.visual !== null ? "VISUAL" : this.bar ? "COMMAND" : "NORMAL";
     if (this.count || this.pending) status = `${this.count}${this.pending ?? ""}  ${status}`;
     let body;
     if (this.error) body = div().p(16).text_color(t.blocked).child(this.error);
@@ -828,15 +881,16 @@ export default class Limpid extends View {
       .size_full()
       .bg(t.background)
       .text_color(t.foreground)
-      .text_size(14 * this.zoom)
+      .text_size(18 * this.zoom)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.keys(e, cx))
-      .child(
-        h_flex().px(12).h(28).flex_none().gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
-          .child(div().flex_1().truncate().child(`${page?.title ?? "Limpid"}${this.dirty() ? " •" : ""}`))
-          .child(div().text_color(this.flash ? t.accent : t.muted).child(this.flash || status)),
-      )
       .child(body)
-      .when(!!bar, (el) => el.child(bar));
+      .when(!!bar, (el) => el.child(bar))
+      .child(
+        h_flex().px(16).h(30).flex_none().gap(12).items_center().bg(t.chrome).border_t(1).border_color(t.rule).text_size(13)
+          .child(div().flex_none().font_semibold().text_color(t.accent).child(mode))
+          .child(div().flex_1().truncate().text_color(t.muted).child(`${page?.title ?? "Limpid"}${this.dirty() ? " •" : ""}`))
+          .child(div().flex_none().text_color(this.flash ? t.accent : t.dim).child(this.flash || status)),
+      );
   }
 }
