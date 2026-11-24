@@ -102,6 +102,8 @@ pub enum FeedbackAction {
     EditBlock,
     Edit(EditAt),
     DeleteComment,
+    Undo,
+    Redo,
     Review,
     FirstUnanswered,
 }
@@ -139,6 +141,11 @@ pub trait PageActions {
     /// `:wq`. On [`ActionResult::Done`] the window closes.
     fn write_and_send(&mut self) -> ActionResult {
         ActionResult::Nothing("nothing to save".into())
+    }
+
+    // Closing: save and send what is left. `Done` and `Nothing` close now.
+    fn close(&mut self) -> ActionResult {
+        ActionResult::Nothing(String::new())
     }
 
     /// Whether `:q` must refuse.
@@ -599,6 +606,8 @@ impl Nav {
             Action::InsertStart => self.feedback(FeedbackAction::Edit(EditAt::Start), now_ms, io),
             Action::InsertEnd => self.feedback(FeedbackAction::Edit(EditAt::End), now_ms, io),
             Action::DeleteComment => self.feedback(FeedbackAction::DeleteComment, now_ms, io),
+            Action::Undo => self.feedback(FeedbackAction::Undo, now_ms, io),
+            Action::Redo => self.feedback(FeedbackAction::Redo, now_ms, io),
             Action::Review => self.feedback(FeedbackAction::Review, now_ms, io),
             Action::FirstUnanswered => self.feedback(FeedbackAction::FirstUnanswered, now_ms, io),
             Action::PickOption(number) => {
@@ -662,14 +671,12 @@ impl Nav {
     }
 
     fn quit(&mut self, now_ms: u64, io: &mut Io, out: &mut Outcome) {
-        if io.actions.has_unsaved() {
-            self.flash(
-                "unsaved changes — :wq to save and send, :q! to discard",
-                now_ms,
-            );
-            return;
+        let result = io.actions.close();
+        let done = matches!(result, ActionResult::Done(_) | ActionResult::Nothing(_));
+        self.report(result, now_ms, "not available in this viewer yet");
+        if done {
+            out.requests.push(Request::Close(CloseKind::Window));
         }
-        out.requests.push(Request::Close(CloseKind::Window));
     }
 
     fn open_prompt(&mut self, mode: Mode) {
@@ -1485,17 +1492,13 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_q_but_not_q_bang_when_there_are_unsaved_changes() {
+    fn should_close_on_q_with_unsaved_changes_but_not_wake_a_box() {
         let mut world = World::new("a\n", 600.0);
         world.actions.unsaved = true;
         world.press(":");
         world.typed("q");
         let outcome = world.press("enter");
-        assert!(outcome.requests.is_empty());
-        assert_eq!(
-            world.message(),
-            "unsaved changes — :wq to save and send, :q! to discard"
-        );
+        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
         world.press(":");
         world.typed("q!");
         let outcome = world.press("enter");
@@ -1593,15 +1596,11 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_plain_q_when_there_are_unsaved_changes() {
+    fn should_close_on_plain_q_when_there_are_unsaved_changes() {
         let mut world = World::new("a\n", 600.0);
         world.actions.unsaved = true;
         let outcome = world.press("q");
-        assert!(outcome.requests.is_empty());
-        assert_eq!(
-            world.message(),
-            "unsaved changes — :wq to save and send, :q! to discard"
-        );
+        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
     }
 
     #[test]
@@ -1843,6 +1842,22 @@ mod tests {
                 FeedbackAction::OpenReply,
                 FeedbackAction::Review,
                 FeedbackAction::FirstUnanswered,
+            ]
+        );
+    }
+
+    #[test]
+    fn should_hand_undo_and_redo_keys_to_the_page_actions_when_pressed() {
+        let mut world = World::new("a\n", 600.0);
+        world.keys(&["u", "ctrl+z", "shift+u", "ctrl+r", "ctrl+shift+z"]);
+        assert_eq!(
+            world.actions.picked,
+            vec![
+                FeedbackAction::Undo,
+                FeedbackAction::Undo,
+                FeedbackAction::Redo,
+                FeedbackAction::Redo,
+                FeedbackAction::Redo,
             ]
         );
     }

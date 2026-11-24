@@ -61,6 +61,8 @@ fn describe(action: Action) -> &'static str {
         Action::InsertStart => "Edit at the start",
         Action::InsertEnd => "Edit at the end",
         Action::DeleteComment => "Delete the focused comment",
+        Action::Undo => "Undo the last edit",
+        Action::Redo => "Redo the last undone edit",
         Action::Review => "Review the composed reply",
         Action::FirstUnanswered => "First unanswered question",
         Action::ToggleRail => "Toggle the rail",

@@ -272,6 +272,36 @@ fn edit_only_pages_review_export_and_submit_the_diff_as_an_edit() {
 }
 
 #[test]
+fn undoing_a_block_edit_removes_its_diff_before_sending() {
+    let dir = scratch("undo-block");
+    let output = dir.join("submitted.txt");
+    let config = format!("[reply]\ncommand = \"cat > '{}'\"\n", output.display());
+    let mut world = world_from(
+        "undo-block-page",
+        "original wording\n\nuntouched\n",
+        true,
+        &config,
+        None,
+    );
+    world.press("e");
+    world.say(EditorEvent::Save("revised wording".into()));
+    world.say(EditorEvent::Quit { discard: false });
+    assert_eq!(
+        std::fs::read_to_string(&world.file).unwrap(),
+        "revised wording\n\nuntouched\n"
+    );
+    world.press("u");
+    assert_eq!(
+        std::fs::read_to_string(&world.file).unwrap(),
+        "original wording\n\nuntouched\n"
+    );
+    world.command("wq");
+    assert_eq!(world.closed.get(), Some(CloseKind::Window));
+    assert!(!output.exists(), "the undone diff must not be sent");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn comment_saves_preserve_the_edit_journal() {
     for file_backed in [false, true] {
         let mut world = world_from(
@@ -640,17 +670,66 @@ fn should_treat_a_digit_as_a_count_when_the_question_has_no_options() {
 }
 
 #[test]
-fn should_refuse_quitting_with_the_unsaved_line_when_a_reply_is_pending() {
-    let mut world = world("guard", false, "", None);
+fn should_save_and_send_when_quitting_with_a_pending_reply() {
+    let delivered = scratch("quit-send").join("message.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut world = world("quit-send", false, &settings, None);
     world.field(1);
     world.press("1");
     world.command("q");
-    assert_eq!(world.closed.get(), None);
+    assert_eq!(world.closed.get(), Some(CloseKind::Window));
+    let message = std::fs::read_to_string(&delivered).unwrap();
+    assert!(message.contains("q1: SQLite, one file per workspace"), "{message}");
     assert!(
-        world.flash().contains("unsaved changes"),
-        "{}",
-        world.flash()
+        sidecar_path(&world.file).exists(),
+        "saved before it was sent"
     );
+    let _ = std::fs::remove_dir_all(delivered.parent().unwrap());
+}
+
+#[test]
+fn should_save_and_send_when_the_window_close_button_is_used() {
+    let delivered = scratch("close-send").join("message.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut world = world("close-send", false, &settings, None);
+    world.field(1);
+    world.press("2");
+    world.page.close_requested();
+    assert_eq!(world.closed.get(), Some(CloseKind::Window));
+    let message = std::fs::read_to_string(&delivered).unwrap();
+    assert!(message.contains("q1: Postgres, shared"), "{message}");
+    assert!(sidecar_path(&world.file).exists());
+    let _ = std::fs::remove_dir_all(delivered.parent().unwrap());
+}
+
+#[test]
+fn should_write_the_open_box_before_sending_on_window_close() {
+    let delivered = scratch("close-box").join("message.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut world = world("close-box", false, &settings, None);
+    world.field(1);
+    world.press("enter");
+    world.page.close_requested();
+    assert!(world.page.box_open());
+    assert_eq!(world.closed.get(), None, "the box is written first");
+    assert!(
+        world
+            .script
+            .borrow()
+            .inputs
+            .iter()
+            .any(|keys| keys.contains(":w<CR>"))
+    );
+    world.say(EditorEvent::Save("Files, because they are simple.".into()));
+    world.say(EditorEvent::Quit { discard: false });
+    assert!(!world.page.box_open());
+    assert_eq!(world.closed.get(), Some(CloseKind::Window));
+    let message = std::fs::read_to_string(&delivered).unwrap();
+    assert!(
+        message.contains("q1: Files, because they are simple."),
+        "{message}"
+    );
+    let _ = std::fs::remove_dir_all(delivered.parent().unwrap());
 }
 
 #[test]
@@ -866,8 +945,9 @@ fn should_show_the_saved_text_and_return_to_the_page_when_the_editor_saves_and_q
     );
     world.press("j");
     world.press("k");
-    world.command("q");
-    assert_eq!(world.closed.get(), None, "the reply is unsaved");
+    world.command("w");
+    let saved = AgentReplies::load(&sidecar_path(&world.file)).unwrap();
+    assert_eq!(saved.replies["q1"], "Neither: plain files.");
 }
 
 #[test]

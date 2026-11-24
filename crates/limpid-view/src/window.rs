@@ -36,6 +36,8 @@ pub trait Page {
     fn ime(&mut self, _event: &Ime) -> bool {
         false
     }
+    // The window was asked to close; save and send what is left first.
+    fn close_requested(&mut self) {}
     /// Whether the page asked for its window to close.
     fn closing(&self) -> bool {
         false
@@ -99,6 +101,8 @@ pub type PageFactory = Box<dyn FnMut(&Handoff) -> Result<Box<dyn Page>, String>>
 pub enum UserEvent {
     Open(Handoff),
     CloseAll,
+    // SIGINT or SIGTERM: close every window as if its close button was used.
+    Terminate,
     /// A worker thread has a result for a page. Handling the event is enough:
     /// the loop then ticks every page that asks for it.
     Wake,
@@ -274,6 +278,14 @@ impl ApplicationHandler<UserEvent> for App {
                 self.windows.clear();
                 event_loop.exit();
             }
+            UserEvent::Terminate => {
+                for open in self.windows.values_mut() {
+                    open.page.close_requested();
+                }
+                if self.windows.is_empty() {
+                    event_loop.exit();
+                }
+            }
             UserEvent::Wake => {}
         }
         self.reap_closing(event_loop);
@@ -306,8 +318,8 @@ impl ApplicationHandler<UserEvent> for App {
         };
         match event {
             WindowEvent::CloseRequested => {
-                self.windows.remove(&id);
-                self.exit_if_finished(event_loop);
+                open.page.close_requested();
+                self.reap_closing(event_loop);
             }
             WindowEvent::RedrawRequested => open.redraw(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {

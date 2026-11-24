@@ -13,6 +13,10 @@ use limpid_view::{
     watch::WatchedPage,
     window::{App, Page, PageFactory, UserEvent, WindowConfig},
 };
+use signal_hook::{
+    consts::{SIGINT, SIGTERM},
+    iterator::Signals,
+};
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -129,6 +133,17 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         .build()
         .map_err(|error| error.to_string())?;
     let proxy = event_loop.create_proxy();
+    // Closing the terminal, `kill`, or Ctrl-C asks every window to close the
+    // same way its close button does: save locally, then send.
+    let mut signals = Signals::new([SIGINT, SIGTERM]).map_err(|error| error.to_string())?;
+    let signal_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            if signal_proxy.send_event(UserEvent::Terminate).is_err() {
+                break;
+            }
+        }
+    });
     // Each active window gets its own editor; idle processes are reused.
     let editor_host = EditorHost::shared_nvim();
     let factory_proxy = proxy.clone();

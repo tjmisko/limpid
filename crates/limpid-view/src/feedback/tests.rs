@@ -279,6 +279,99 @@ impl Harness {
 }
 
 #[test]
+fn should_undo_and_redo_a_picked_reply() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.field_src("q1");
+    h.fb.act(FeedbackAction::PickOption(1), Some(&src));
+    assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(h.fb.pending().reply("q1"), None);
+    assert!(!h.fb.has_unsaved());
+    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
+    assert!(h.fb.has_unsaved());
+}
+
+#[test]
+fn should_undo_and_redo_an_edited_reply_as_one_box_step() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.field_src("q1");
+    h.fb.act(FeedbackAction::PickOption(1), Some(&src));
+    h.fb.act(FeedbackAction::OpenReply, Some(&src));
+    h.say(EditorEvent::Save("Because we must.".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(h.fb.pending().reply("q1"), Some("SQLite"));
+    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(h.fb.pending().reply("q1"), Some("Because we must."));
+}
+
+#[test]
+fn should_undo_and_redo_creating_and_deleting_a_comment() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.paragraph_src();
+    h.fb.act(FeedbackAction::OpenComment, Some(&src));
+    h.say(EditorEvent::Save("This is vague.".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    h.rebuild();
+    let key = Feedback::comment_key(&src);
+    let shown = h.fb.resolve_focus(&Focus::Comment(key.clone())).unwrap();
+    h.fb.act(FeedbackAction::DeleteComment, Some(&shown));
+    assert!(!h.fb.pending().comments.contains_key(&key));
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(h.fb.pending().comments[&key].text, "This is vague.");
+    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert!(!h.fb.pending().comments.contains_key(&key));
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert!(h.fb.pending().comments.is_empty());
+}
+
+#[test]
+fn should_undo_and_redo_a_block_edit_and_its_diff() {
+    let mut h = harness("original\n\nuntouched\n", true);
+    let src = h.doc.blocks[0].src.clone();
+    h.fb.act(FeedbackAction::EditBlock, Some(&src));
+    h.say(EditorEvent::Save("revised".into()));
+    h.say(EditorEvent::Quit { discard: false });
+    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "revised\n\nuntouched\n");
+    assert_eq!(h.fb.saved().unwrap().edits.len(), 1);
+    assert_eq!(h.fb.act(FeedbackAction::Undo, None), ActionResult::Done("Undone".into()));
+    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "original\n\nuntouched\n");
+    assert!(h.fb.saved().unwrap().edits.is_empty());
+    assert!(!h.fb.has_edits());
+    assert_eq!(h.fb.act(FeedbackAction::Redo, None), ActionResult::Done("Redone".into()));
+    assert_eq!(std::fs::read_to_string(&h.page).unwrap(), "revised\n\nuntouched\n");
+    assert_eq!(h.fb.saved().unwrap().edits.len(), 1);
+}
+
+#[test]
+fn should_clear_the_redo_stack_when_a_new_edit_arrives() {
+    let mut h = harness(QUESTIONS, false);
+    let src = h.field_src("q1");
+    h.fb.act(FeedbackAction::PickOption(1), Some(&src));
+    h.fb.act(FeedbackAction::Undo, None);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&src));
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Nothing("nothing to redo".into())
+    );
+}
+
+#[test]
+fn should_do_nothing_when_there_is_no_history_to_move_through() {
+    let mut h = harness(QUESTIONS, false);
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Nothing("nothing to undo".into())
+    );
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Nothing("nothing to redo".into())
+    );
+}
+
+#[test]
 fn should_pick_the_numbered_option_when_a_digit_is_pressed_on_a_field() {
     let mut h = harness(QUESTIONS, false);
     let src = h.field_src("q1");
@@ -822,6 +915,76 @@ fn should_save_and_deliver_when_writing_and_sending() {
 }
 
 #[test]
+fn should_not_wake_the_agent_when_saving_only() {
+    let dir = scratch("save-quiet");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
+    let mut h = harness_with("save-quiet-page", QUESTIONS, false, &settings);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+    assert_eq!(h.fb.write(), ActionResult::Done("Saved".into()));
+    assert!(!delivered.exists(), "saving alone must not wake the agent");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_save_and_send_once_when_the_page_closes() {
+    let dir = scratch("close-send");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
+    let mut h = harness_with("close-send-page", QUESTIONS, false, &settings);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+    assert_eq!(h.fb.close(), ActionResult::Done("Sent".into()));
+    assert!(matches!(h.fb.close(), ActionResult::Pending(_)));
+    let message = std::fs::read_to_string(&delivered).unwrap();
+    assert_eq!(message.matches("re: Plan").count(), 1);
+    assert!(message.contains("q1: Postgres"));
+    assert!(limpid_core::replies::sidecar_path(&h.page).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_not_wake_the_agent_when_closing_without_feedback() {
+    let dir = scratch("close-quiet");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
+    let mut h = harness_with("close-quiet-page", QUESTIONS, false, &settings);
+    assert_eq!(
+        h.fb.close(),
+        ActionResult::Nothing("no feedback to send".into())
+    );
+    assert!(!delivered.exists(), "closing with nothing to send is silent");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_write_the_open_box_before_closing() {
+    let dir = scratch("close-box");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
+    let mut h = harness_with("close-box-page", QUESTIONS, false, &settings);
+    let src = h.field_src("q2");
+    h.fb.act(FeedbackAction::OpenReply, Some(&src));
+    assert_eq!(
+        h.fb.close(),
+        ActionResult::Pending("Saving the open box".into())
+    );
+    assert!(
+        h.script
+            .borrow()
+            .inputs
+            .last()
+            .is_some_and(|keys| keys.contains(":w<CR>")),
+        "the box must be written first"
+    );
+    assert!(!delivered.exists(), "nothing is sent before the save");
+    h.say(EditorEvent::Save("Because the test says so.".into()));
+    assert!(h.fb.take_close(), "the page closes once the box is saved");
+    let message = std::fs::read_to_string(&delivered).unwrap();
+    assert!(message.contains("q2: Because the test says so."), "{message}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn should_keep_the_feedback_saved_when_delivery_fails() {
     let mut h = harness_with("fail", QUESTIONS, false, "[reply]\ncommand = \"exit 3\"\n");
     h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
@@ -848,6 +1011,7 @@ fn should_send_nothing_when_every_reply_is_blank() {
     let mut h = harness(QUESTIONS, false);
     h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
     h.say(EditorEvent::Save("   \n".into()));
+    h.say(EditorEvent::Quit { discard: false });
     assert_eq!(
         h.fb.write_and_send(),
         ActionResult::Nothing("no feedback to send".into())

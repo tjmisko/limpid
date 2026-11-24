@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::Arc;
+use super::history::SourceEdit;
 
 // A list item's first marker sits before its source span. Present its content
 // without the continuation indent and restore that indent when saving.
@@ -93,9 +94,59 @@ impl Feedback {
         source: &str,
         text: &str,
     ) -> Result<(), String> {
+        let before = self.pending.clone();
+        let original = source
+            .get(target.clone())
+            .ok_or_else(|| "block source range is invalid".to_owned())?
+            .to_owned();
         let text = replacement(source, &target, text);
+        let new_target = self.replace_source_from(source, target.clone(), &text)?;
+        if original != text {
+            self.history.record_block(
+                before,
+                self.pending.clone(),
+                SourceEdit {
+                    target,
+                    before: original,
+                    after: text,
+                },
+            );
+        }
+        if let Some(open) = self.open.as_mut() {
+            open.plan.target = BoxTarget::Block {
+                target: new_target.clone(),
+                source: Arc::from(self.source.as_str()),
+            };
+        }
+        self.focus = Some(Focus::Real(new_target));
+        self.flashes.push(
+            if self.recorded_edits > 0 {
+                "Block saved; edit recorded for submission"
+            } else {
+                "Block unchanged"
+            }
+            .into(),
+        );
+        Ok(())
+    }
+
+    pub(super) fn replace_source(
+        &mut self,
+        target: Range<usize>,
+        text: &str,
+    ) -> Result<Range<usize>, String> {
+        let source = self.source.clone();
+        self.replace_source_from(&source, target, text)
+    }
+
+    pub(super) fn replace_source_from(
+        &mut self,
+        source: &str,
+        target: Range<usize>,
+        text: &str,
+    ) -> Result<Range<usize>, String> {
         let (updated, edit_count) =
-            replies::replace_block_with_feedback(&self.handoff, source, target.clone(), &text)
+            replies::replace_block_with_feedback(&self.handoff, source, target.clone(), text)
                 .map_err(|error| error.to_string())?;
         self.recorded_edits = edit_count;
         self.pending
@@ -104,24 +155,9 @@ impl Feedback {
             self.handoff.source_hash = Some(replies::source_hash(updated.as_bytes()));
         }
         let new_target = target.start..target.start + text.len();
-        if let Some(open) = self.open.as_mut() {
-            open.plan.target = BoxTarget::Block {
-                target: new_target.clone(),
-                source: Arc::from(updated.as_str()),
-            };
-        }
         self.source = updated;
         self.reload = true;
-        self.focus = Some(Focus::Real(new_target));
-        self.flashes.push(
-            if edit_count > 0 {
-                "Block saved; edit recorded for submission"
-            } else {
-                "Block unchanged"
-            }
-            .into(),
-        );
-        Ok(())
+        Ok(new_target)
     }
 
     pub(super) fn reopen_block(&mut self, text: &str, error: &str) {

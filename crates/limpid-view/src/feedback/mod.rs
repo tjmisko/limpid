@@ -10,6 +10,7 @@
 mod block_edit;
 pub mod boxes;
 pub mod fields;
+mod history;
 pub mod host;
 pub mod review;
 
@@ -28,6 +29,7 @@ use fields::{
     file_key, line_of, quote_of, range_text,
 };
 use host::{BeginError, EditorHost, OwnerId, SharedEditor};
+use history::History;
 use limpid_core::{
     bridge_push::{PUSH_WAIT, PushReply, PushRequest, request_push},
     doc::Block,
@@ -166,6 +168,13 @@ pub struct Feedback {
     /// quit event, so an error never throws away the user's wording.
     retry_block: Option<(String, String, bool)>,
     recorded_edits: usize,
+    history: History,
+    // A close is under way; a second request must not send again.
+    closing: bool,
+    // The page may close now.
+    closed: bool,
+    // The open box must be written before the close can finish.
+    saving_box: bool,
 }
 
 impl Drop for Feedback {
@@ -252,6 +261,10 @@ impl Feedback {
             },
             retry_block: None,
             recorded_edits,
+            history: History::default(),
+            closing: false,
+            closed: false,
+            saving_box: false,
         }
     }
 
@@ -425,7 +438,7 @@ impl Feedback {
         if self.open.is_some() {
             return TICK_INTERVAL;
         }
-        if self.pushes.inflight > 0 {
+        if self.closing || self.pushes.inflight > 0 {
             return PUSH_POLL_PERIOD;
         }
         let host = self.host.borrow();
@@ -580,6 +593,9 @@ impl Feedback {
             self.finish_box(plan);
             self.host.borrow_mut().discard(self.owner);
             self.flashes.push("the editor exited".into());
+            if std::mem::take(&mut self.saving_box) {
+                self.finish_close(true);
+            }
             return true;
         }
         handled
@@ -599,13 +615,27 @@ impl Feedback {
                     open.mode = mode;
                 }
             }
-            EditorEvent::Save(text) => self.apply_buffer(&text),
+            EditorEvent::Save(text) => {
+                let closing = self.saving_box;
+                self.apply_buffer(&text);
+                if closing {
+                    self.saving_box = false;
+                    if self.retry_block.is_some() {
+                        self.closing = false;
+                    } else {
+                        self.finish_close(true);
+                    }
+                }
+            }
             EditorEvent::Quit { .. } => {
                 if let Some((_, _, closed)) = self.retry_block.as_mut() {
                     *closed = true;
                 } else if let Some(open) = self.open.as_ref() {
                     let plan = open.plan.clone();
                     self.finish_box(plan);
+                    if std::mem::take(&mut self.saving_box) {
+                        self.finish_close(true);
+                    }
                 }
             }
             // Shown in the box's footer, not as a page flash.
@@ -653,10 +683,14 @@ impl Feedback {
         };
         match open.plan.target.clone() {
             BoxTarget::Reply { field } => {
+                let before = self.pending.clone();
                 let has_saved = self.index.saved_reply(&field).is_some();
                 self.pending.set_reply(&field, text, has_saved);
+                let after = self.pending.clone();
+                self.history.record_pending(before, after);
             }
             BoxTarget::Comment { key, target } => {
+                let before = self.pending.clone();
                 let turn = self
                     .pending
                     .comments
@@ -678,6 +712,8 @@ impl Feedback {
                     end_line: line_of(&self.source, last),
                     target,
                 });
+                let after = self.pending.clone();
+                self.history.record_pending(before, after);
             }
             BoxTarget::Block { target, source } => {
                 if let Err(error) = self.save_block(target, &source, text) {
@@ -852,7 +888,7 @@ impl Feedback {
 
     /// Whether the agent session accepted the feedback, so the page is done.
     pub fn take_close(&mut self) -> bool {
-        std::mem::take(&mut self.pushes.close)
+        std::mem::take(&mut self.pushes.close) || std::mem::take(&mut self.closed)
     }
 
     /// `:wq` on a page opened from another machine: the local copy is saved
@@ -987,6 +1023,7 @@ impl Feedback {
         let Some(StopRef::Comment(key)) = stop.map(|stop| self.classify(stop)) else {
             return ActionResult::Nothing("no comment here".into());
         };
+        let before = self.pending.clone();
         let target = self
             .pending
             .comments
@@ -1000,6 +1037,8 @@ impl Feedback {
                     .map(|note| note.target.clone())
             });
         self.pending.remove_comment(&key);
+        let after = self.pending.clone();
+        self.history.record_pending(before, after);
         self.stale = true;
         if let Some(target) = target {
             self.focus = Some(Focus::Real(target));
@@ -1022,8 +1061,11 @@ impl Feedback {
             return ActionResult::Nothing(format!("{id} has no option {number}"));
         };
         let src = field.src.clone();
+        let before = self.pending.clone();
         let has_saved = self.index.saved_reply(&id).is_some();
         self.pending.set_reply(&id, &option, has_saved);
+        let after = self.pending.clone();
+        self.history.record_pending(before, after);
         self.stale = true;
         self.focus = Some(Focus::Real(src));
         ActionResult::Done(format!("{id}: {option}"))
@@ -1102,21 +1144,59 @@ impl Feedback {
         }
     }
 
-    pub fn write_and_send(&mut self) -> ActionResult {
-        if self.remote.is_some() {
+    // Save what is pending locally, then send it. An open box is written
+    // first; `Pending` means the page closes itself when that is done.
+    pub fn close(&mut self) -> ActionResult {
+        if self.closed {
+            return ActionResult::Done(String::new());
+        }
+        if self.closing {
+            let message = if self.pushes.submitting {
+                "already sending to the remote session"
+            } else {
+                "already closing"
+            };
+            return ActionResult::Pending(message.into());
+        }
+        self.closing = true;
+        if self.open.is_some() {
+            self.saving_box = true;
+            self.host.borrow_mut().input(self.owner, "<C-\\><C-n>:w<CR>");
+            return ActionResult::Pending("Saving the open box".into());
+        }
+        self.finish_close(false)
+    }
+
+    // `notify` is true when no caller waits for the answer (the box was
+    // written first), so the page closes when it checks `take_close`.
+    fn finish_close(&mut self, notify: bool) -> ActionResult {
+        let result = if self.remote.is_some() {
             if self.pending.has_unsaved()
                 && let Err(error) = self.save_locally()
             {
+                self.closing = false;
                 return ActionResult::Failed(format!("not saved: {error}"));
             }
-            return self.send_remote();
+            self.send_remote()
+        } else {
+            if self.pending.has_unsaved()
+                && let Err(error) = self.save()
+            {
+                self.closing = false;
+                return ActionResult::Failed(format!("not saved: {error}"));
+            }
+            self.send()
+        };
+        match &result {
+            ActionResult::Done(_) | ActionResult::Nothing(_) if notify => self.closed = true,
+            ActionResult::Failed(_) => self.closing = false,
+            _ => {}
         }
-        if self.pending.has_unsaved()
-            && let Err(error) = self.save()
-        {
-            return ActionResult::Failed(format!("not saved: {error}"));
-        }
-        self.send()
+        result
+    }
+
+    pub fn write_and_send(&mut self) -> ActionResult {
+        self.close()
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -1133,7 +1213,71 @@ impl Feedback {
             FeedbackAction::DeleteComment => self.delete_comment(stop),
             FeedbackAction::Review => self.open_review(),
             FeedbackAction::FirstUnanswered => self.first_unanswered(),
+            FeedbackAction::Undo => self.undo(),
+            FeedbackAction::Redo => self.redo(),
         }
+    }
+
+    fn undo(&mut self) -> ActionResult {
+        if self.open.is_some() {
+            return ActionResult::Nothing("editor open: :wq or :q!".into());
+        }
+        let Some(edit) = self.history.take_undo() else {
+            return ActionResult::Nothing("nothing to undo".into());
+        };
+        match self.restore(&edit, true) {
+            Ok(()) => {
+                self.history.finish_undo(edit);
+                ActionResult::Done("Undone".into())
+            }
+            Err(error) => {
+                self.history.abort_undo(edit);
+                ActionResult::Failed(format!("not undone: {error}"))
+            }
+        }
+    }
+
+    fn redo(&mut self) -> ActionResult {
+        if self.open.is_some() {
+            return ActionResult::Nothing("editor open: :wq or :q!".into());
+        }
+        let Some(edit) = self.history.take_redo() else {
+            return ActionResult::Nothing("nothing to redo".into());
+        };
+        match self.restore(&edit, false) {
+            Ok(()) => {
+                self.history.finish_redo(edit);
+                ActionResult::Done("Redone".into())
+            }
+            Err(error) => {
+                self.history.abort_redo(edit);
+                ActionResult::Failed(format!("not redone: {error}"))
+            }
+        }
+    }
+
+    fn restore(&mut self, edit: &history::Edit, undo: bool) -> Result<(), String> {
+        if let Some(source) = &edit.source {
+            let (range, text, expected) = if undo {
+                let range = source.target.start..source.target.start + source.after.len();
+                (range, source.before.as_str(), source.after.as_str())
+            } else {
+                let range = source.target.start..source.target.start + source.before.len();
+                (range, source.after.as_str(), source.before.as_str())
+            };
+            if self.source.get(range.clone()) != Some(expected) {
+                return Err("the block changed since this edit".into());
+            }
+            let target = self.replace_source(range, text)?;
+            self.focus = Some(Focus::Real(target));
+        }
+        self.pending = if undo {
+            edit.before.clone()
+        } else {
+            edit.after.clone()
+        };
+        self.stale = true;
+        Ok(())
     }
 
     /// The saved replies and comments as `limpid-core` has them on disk.
@@ -1181,6 +1325,10 @@ impl PageActions for FeedbackHandle {
 
     fn write_and_send(&mut self) -> ActionResult {
         self.0.borrow_mut().write_and_send()
+    }
+
+    fn close(&mut self) -> ActionResult {
+        self.0.borrow_mut().close()
     }
 
     fn has_unsaved(&self) -> bool {

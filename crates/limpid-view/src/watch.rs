@@ -246,6 +246,10 @@ impl Page for WatchedPage {
         self.page.ime(event)
     }
 
+    fn close_requested(&mut self) {
+        self.page.close_requested();
+    }
+
     fn closing(&self) -> bool {
         self.page.closing()
     }

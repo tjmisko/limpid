@@ -13,7 +13,7 @@ use crate::{
     },
     layout::{Layout, LayoutOptions, boxes::default_env, lay_out_in, rail::RailFollow},
     nav::{
-        Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request, ZoomStep,
+        ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request, ZoomStep,
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
@@ -1366,6 +1366,29 @@ impl Page for DocPage {
             Ime::Enabled => false,
             Ime::Disabled => feedback.ime_preedit(None),
         }
+    }
+
+    fn close_requested(&mut self) {
+        let Some(feedback) = self.feedback.clone() else {
+            self.perform(Request::Close(CloseKind::Window));
+            return;
+        };
+        let result = feedback.borrow_mut().close();
+        let done = matches!(result, ActionResult::Done(_) | ActionResult::Nothing(_));
+        let message = match result {
+            ActionResult::Done(message)
+            | ActionResult::Nothing(message)
+            | ActionResult::Pending(message)
+            | ActionResult::Failed(message) => message,
+            ActionResult::Unsupported => "cannot close this page".to_owned(),
+        };
+        if !message.is_empty() {
+            self.flash(message);
+        }
+        if done {
+            self.perform(Request::Close(CloseKind::Window));
+        }
+        self.sync_feedback();
     }
 
     fn closing(&self) -> bool {
