@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: limpid-core page blocks|save|review|deliver PAGE";
+const USAGE: &str = "usage: limpid-core page blocks|save|review|deliver|send|export PAGE";
 
 pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let (Some(op), Some(page), 2) = (
@@ -20,15 +20,13 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     ) else {
         return Err(USAGE.into());
     };
-    let page = Page::open(Path::new(page))?;
+    let mut page = Page::open(Path::new(page))?;
     match op {
         "blocks" => println!("{}", serde_json::to_string(&page.blocks()?)?),
+        // Pending edits, as page.js sends them: {replies, comments, deletions}.
         "save" => {
-            let mut input = String::new();
-            std::io::stdin().read_to_string(&mut input)?;
-            let value: Value = serde_json::from_str(&input)?;
-            let mut request = page.request;
-            replies::save_pending(&mut request, &value)?;
+            let value: Value = serde_json::from_str(&stdin()?)?;
+            replies::save_pending(&mut page.request, &value)?;
         }
         "review" => println!("{}", replies::compose_review(&page.request, &page.title)?),
         "deliver" => {
@@ -38,9 +36,26 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
             let message = replies::compose_review(&page.request, &page.title)?;
             replies::deliver_or_wake(&page.request, &message)?;
         }
+        // A reviewed message, sent as written.
+        "send" => replies::deliver_or_wake(&page.request, stdin()?.trim_end())?,
+        "export" => {
+            let settings = limpid_core::settings::Settings::load_default()?;
+            let path = replies::export_feedback(
+                &page.request,
+                &page.title,
+                &settings.feedback.export_hook,
+            )?;
+            println!("{}", path.display());
+        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+fn stdin() -> Result<String, Box<dyn Error>> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    Ok(input)
 }
 
 struct Page {
@@ -48,10 +63,12 @@ struct Page {
     markdown: PathBuf,
     mode: doc::Mode,
     title: String,
+    agent: bool,
 }
 
 impl Page {
     /// An agent page (`X.md` or `X.html` beside `X.meta.json`) or a Markdown file.
+    /// Agent pages keep feedback in `X.replies.json`, as the native viewer does.
     fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
         let meta_path = path.with_extension("meta.json");
         if meta_path.exists() {
@@ -62,11 +79,13 @@ impl Page {
                 .filter(|title| !title.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| stem(path));
+            let markdown = path.with_extension("md");
             return Ok(Self {
-                request: handoff(path.with_extension("html"), None),
-                markdown: path.with_extension("md"),
+                request: handoff(markdown.clone(), None),
+                markdown,
                 mode: doc::Mode::Agent,
                 title,
+                agent: true,
             });
         }
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -80,6 +99,7 @@ impl Page {
             markdown: source.clone(),
             mode: doc::Mode::File,
             title: stem(&source),
+            agent: false,
         })
     }
 
@@ -89,11 +109,18 @@ impl Page {
         let parsed = doc::parse(&source, self.mode, &settings);
         let mut out = Vec::new();
         flatten(&parsed.blocks, &source, 0, &mut out);
+        let saved = if self.agent {
+            replies::saved_replies(&self.request)?
+        } else {
+            replies::AgentReplies::default()
+        };
         Ok(json!({
             "markdown": self.markdown,
             "title": self.title,
+            "agent": self.agent,
             "source": source,
             "blocks": out,
+            "saved": saved,
         }))
     }
 }
@@ -130,7 +157,10 @@ fn line_of(source: &str, byte: usize) -> usize {
 fn flatten(blocks: &[Block], source: &str, depth: usize, out: &mut Vec<Value>) {
     for block in blocks {
         let (kind, extra) = match &block.kind {
-            BlockKind::Heading { level, id, .. } => ("heading", json!({"level": level, "id": id})),
+            BlockKind::Heading { level, id, inlines } => (
+                "heading",
+                json!({"level": level, "id": id, "text": doc::plain_text(inlines)}),
+            ),
             BlockKind::Paragraph(_) => ("paragraph", Value::Null),
             BlockKind::Code { lang, .. } => ("code", json!({"lang": lang})),
             BlockKind::Math { .. } => ("math", Value::Null),
@@ -141,7 +171,18 @@ fn flatten(blocks: &[Block], source: &str, depth: usize, out: &mut Vec<Value>) {
             BlockKind::Rule => ("rule", Value::Null),
             BlockKind::Image { .. } => ("image", Value::Null),
             BlockKind::Html(_) => ("html", Value::Null),
-            BlockKind::Field { id, .. } => ("field", json!({"field": id})),
+            BlockKind::Field {
+                id,
+                prompt,
+                options,
+            } => (
+                "field",
+                json!({
+                    "field": id,
+                    "prompt": doc::plain_text(prompt),
+                    "options": options.iter().map(|o| doc::plain_text(o)).collect::<Vec<_>>(),
+                }),
+            ),
             BlockKind::Annotation {
                 target,
                 text,

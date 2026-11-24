@@ -925,7 +925,7 @@ fn safe_href(url: &str) -> String {
 }
 
 /// The text of `inlines` the way heading ids see it.
-fn plain_text(inlines: &[Inline]) -> String {
+pub fn plain_text(inlines: &[Inline]) -> String {
     let mut text = String::new();
     for inline in inlines {
         match inline {

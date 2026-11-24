@@ -1,7 +1,7 @@
 /** /read and Ctrl-R: pass the current branch to the Rust reader. */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +95,35 @@ async function command(name: string, args: string[], input = ""): Promise<Result
 	return result;
 }
 
+// Inside herdr-app, open the page in the limpid mod beside this terminal's
+// pane, or hand it to the one already open there.
+async function openInHerdr(path: string): Promise<boolean> {
+	const terminal = process.env.HC_TERMINAL_ID;
+	if (!terminal || process.env.LIMPID_HERDR === "0") return false;
+	const directory = join(homedir(), ".cache", "limpid", "herdr");
+	mkdirSync(directory, { recursive: true });
+	writeFileSync(join(directory, `${terminal}.json`), JSON.stringify({ page: path }));
+	try {
+		if (Date.now() - statSync(join(directory, `${terminal}.alive`)).mtimeMs < 25_000) return true;
+	} catch { /* no pane yet */ }
+	const listed = await command("herdr-app", ["ls"]);
+	if (listed.code !== 0) return false;
+	let pane: string | undefined;
+	try {
+		for (const space of JSON.parse(listed.stdout).spaces ?? []) {
+			for (const tab of space.tabs ?? []) {
+				for (const entry of tab.terminals ?? []) {
+					if (entry.terminal === terminal) pane = entry.pane;
+				}
+			}
+		}
+	} catch { return false; }
+	if (!pane) return false;
+	const args = { direction: "right", pane, mod: "limpid", props: { page: path, agent: terminal } };
+	const split = await command("herdr-app", ["do", "pane.split", JSON.stringify(args)]);
+	return split.code === 0;
+}
+
 async function openTurns(pi: ExtensionAPI, spec: string, ctx: ExtensionContext): Promise<void> {
 	const model = ctx.model?.name ?? ctx.model?.id;
 	const input = JSON.stringify({
@@ -109,7 +138,8 @@ async function openTurns(pi: ExtensionAPI, spec: string, ctx: ExtensionContext):
 		return;
 	}
 	const path = page.stdout.trim();
-	const opened = await command("limpid", ["--source-backed", path]);
+	const inHerdr = await openInHerdr(path.replace(/\.html$/, ".md"));
+	const opened = inHerdr ? { code: 0, stdout: "", stderr: "" } : await command("limpid", ["--source-backed", path]);
 	if (opened.code !== 0) {
 		process.stderr.write(`limpid: ${opened.stderr.trim().split("\n")[0] || "could not open the page"}\n`);
 		return;
