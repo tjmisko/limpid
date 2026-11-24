@@ -24,7 +24,7 @@ const KEYMAP = [
   ["/", "Search"],
   ["n / N", "Next / previous match"],
   ["t / F1", "Toggle the rail"],
-  ["q  :w  :wq  :export  :q!  :qa", "Quit / save / save and send / export / discard / close"],
+  ["q  :w  :export  :q!", "Close and send / save now (also Ctrl-s) / export / close without sending"],
   ["r", "Reload"],
   ["+ / - / 0", "Zoom in / out / reset"],
   ["[ / ]", "Previous / next page"],
@@ -57,6 +57,8 @@ export default class Limpid extends View {
     this.history = [];
     this.back = 0;
     this.gen = 0;
+    this.tick = 0;
+    this.sent = false;
     this.clear();
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -71,8 +73,22 @@ export default class Limpid extends View {
     if (props()?.agent) this.follow(cx);
   }
 
+  // Closing the pane sends the page's feedback once (ops/02).
   async close() {
-    if (this.alive) await exec("rm", ["-f", this.alive]);
+    const work = [];
+    if (this.alive) work.push(exec("rm", ["-f", this.alive]));
+    const send = this.sendLater();
+    if (send) work.push(exec(...send));
+    await Promise.all(work);
+  }
+
+  // Save what is pending, then deliver, in one process that outlives the pane.
+  sendLater() {
+    this.commitEdit();
+    if (this.sent || !this.file) return null;
+    this.sent = true;
+    const script = 'printf %s "$1" | "$0" page save "$2" && "$0" page deliver "$2" 2>/dev/null; true';
+    return ["sh", ["-c", script, this.core(), JSON.stringify(this.payload()), this.file], { timeout: 60000 }];
   }
 
   core() {
@@ -134,6 +150,9 @@ export default class Limpid extends View {
   }
 
   open(file, cx, fromHistory) {
+    const send = this.sendLater();
+    if (send) exec(...send);
+    this.sent = false;
     if (!fromHistory) {
       this.history = this.history.slice(0, this.history.length - this.back);
       this.history.push(file);
@@ -207,11 +226,68 @@ export default class Limpid extends View {
     return r.stdout;
   }
 
+  // The open box's text, into the pending replies and comments.
+  commitEdit() {
+    const edit = this.edit;
+    if (!edit) return;
+    const text = edit.state.value().trim();
+    if (text === edit.last) return;
+    edit.last = text;
+    this.sent = false;
+    if (edit.kind === "reply") this.replies.set(edit.field, text);
+    else if (text) {
+      edit.record = { ...edit.record, text };
+      this.deletions.delete(edit.record.key);
+      this.comments.set(edit.record.key, edit.record);
+    } else if (!edit.fresh) {
+      this.comments.delete(edit.record.key);
+      if (this.page.comments.has(edit.record.key)) this.deletions.add(edit.record.key);
+    }
+  }
+
+  // Autosave (ops/09): about 500 ms after the last change. Never wakes the agent.
+  changed(cx, ms = 500) {
+    this.sent = false;
+    const tick = ++this.tick;
+    cx.timer.after(ms, (cx) => {
+      if (tick !== this.tick) return;
+      cx.spawn(async (cx) => {
+        try {
+          await this.save();
+        } catch (error) {
+          this.say(`Could not save: ${error.message ?? error}`, cx);
+        }
+        cx.notify();
+      });
+    });
+  }
+
   async save() {
+    this.commitEdit();
     if (!this.dirty()) return;
-    await this.call("save", JSON.stringify(this.payload()));
+    const payload = this.payload();
+    const before = new Set(this.page.comments.keys());
+    const pending = [this.replies, this.comments, this.deletions];
     this.clear();
+    try {
+      await this.call("save", JSON.stringify(payload));
+    } catch (error) {
+      // Keep what failed, under anything typed since.
+      for (const [k, v] of pending[0]) if (!this.replies.has(k)) this.replies.set(k, v);
+      for (const [k, v] of pending[1]) if (!this.comments.has(k)) this.comments.set(k, v);
+      for (const k of pending[2]) this.deletions.add(k);
+      throw error;
+    }
     await this.load();
+    // A new comment in a Markdown file gets its key from where it was written.
+    const edit = this.edit;
+    if (edit?.fresh && !this.page.agent && edit.last) {
+      const saved = [...this.page.comments.values()].find((c) => !before.has(c.key) && c.text === edit.last);
+      if (saved) {
+        edit.record = saved;
+        edit.fresh = false;
+      }
+    } else if (edit?.fresh && this.page.comments.has(edit.record.key)) edit.fresh = false;
   }
 
   command(name, cx) {
@@ -225,22 +301,21 @@ export default class Limpid extends View {
       }
       cx.notify();
     });
-    if (name === "q") {
-      if (this.dirty()) this.say("unsaved changes — :wq to save and send, :q! to discard", cx);
-      else close();
-    } else if (name === "q!" || name === "qa") close();
-    else if (name === "w") task(async (cx) => { await this.save(); this.say("Saved", cx); });
+    if (name === "q" || name === "wq" || name === "x" || name === "qa") {
+      task(async () => {
+        await this.save();
+        if (!this.sent && (this.page.replies.size || this.page.comments.size)) await this.call("deliver");
+        this.sent = true;
+        close();
+      });
+    } else if (name === "q!") {
+      this.sent = true;
+      close();
+    } else if (name === "w") task(async (cx) => { await this.save(); this.say("Saved", cx); });
     else if (name === "export") {
       task(async (cx) => {
         await this.save();
         this.say(`Exported to ${(await this.call("export")).trim()}`, cx);
-      });
-    } else if (name === "wq") {
-      task(async () => {
-        await this.save();
-        const feedback = this.page.replies.size + this.page.comments.size > 0;
-        if (feedback) await this.call("deliver");
-        close();
       });
     } else if (name) this.say(`Not a command: :${name}`, cx);
   }
@@ -371,6 +446,13 @@ export default class Limpid extends View {
     }
     const state = TextareaState.new({ value: edit.value, placeholder: edit.kind === "reply" ? "Answer" : "Comment" });
     state.set_auto_grow(2, 14);
+    // The box takes Ctrl-Enter itself, as submit.
+    state.on("change", (_e, cx) => this.changed(cx));
+    state.on("submit", (_e, cx) => this.finishEdit(cx));
+    state.on("blur", (_e, cx) => {
+      if (this.edit?.state === state) this.finishEdit(cx);
+    });
+    edit.last = edit.value.trim();
     const end = edit.value.length;
     if (cursor === "I") state.set_selected_range({ start: 0, end: 0 });
     else if (cursor === "A") state.set_selected_range({ start: end, end });
@@ -379,21 +461,19 @@ export default class Limpid extends View {
     cx.notify();
   }
 
-  finishEdit(keep, cx) {
+  // Leaving the box keeps its text (ops/06) and saves it now.
+  finishEdit(cx) {
     const edit = this.edit;
     if (!edit) return;
-    const text = edit.state.value().trim();
-    if (keep && edit.kind === "reply") this.replies.set(edit.field, text);
-    if (keep && edit.kind === "comment" && text) {
-      const record = { ...edit.record, text };
-      this.deletions.delete(record.key);
-      this.comments.set(record.key, record);
-      const i = this.list().findIndex((r) => r.kind === "comment" && r.comment.key === record.key);
+    this.commitEdit();
+    this.edit = null;
+    if (edit.kind === "comment") {
+      const i = this.list().findIndex((r) => r.kind === "comment" && r.comment.key === edit.record.key);
       if (i >= 0) this.at = i;
     }
-    edit.state.release();
-    this.edit = null;
+    cx.timer.after(0, () => edit.state.release());
     this.handle.focus();
+    this.changed(cx, 0);
     cx.notify();
   }
 
@@ -404,6 +484,7 @@ export default class Limpid extends View {
     this.comments.delete(key);
     if (this.page.comments.has(key)) this.deletions.add(key);
     this.go(this.at - 1);
+    this.changed(cx, 0);
     cx.notify();
   }
 
@@ -458,6 +539,7 @@ export default class Limpid extends View {
         const message = await this.call("review");
         const state = TextareaState.new({ value: message.trimEnd() });
         state.set_rows(18);
+        state.on("submit", (_e, cx) => this.closeReview(true, cx));
         this.review = { state };
         state.focus();
       } catch (error) {
@@ -471,13 +553,14 @@ export default class Limpid extends View {
     const review = this.review;
     if (!review) return;
     const text = review.state.value();
-    review.state.release();
     this.review = null;
+    cx.timer.after(0, () => review.state.release());
     this.handle.focus();
     if (send) {
       cx.spawn(async (cx) => {
         try {
           await this.call("send", text);
+          this.sent = true;
           this.say("Sent", cx);
         } catch (error) {
           this.say(String(error.message ?? error), cx);
@@ -532,6 +615,10 @@ export default class Limpid extends View {
     }
     if (ctrl && (key === "down" || key === "up")) return this.section(key === "down" ? 1 : -1, n);
     if (ctrl && (key === "d" || key === "u")) return this.halfPage(key === "d" ? 1 : -1, n);
+    if (ctrl && key === "s") {
+      this.changed(cx, 0);
+      return;
+    }
     if (ctrl) return false;
     if (key === "g") {
       if (pending === "g") this.go(0);
@@ -553,7 +640,10 @@ export default class Limpid extends View {
     const field = r?.kind === "block" && r.block.kind === "field" ? r.block : null;
     if (field && /^[1-9]$/.test(key)) {
       const option = field.options[Number(key) - 1];
-      if (option !== undefined) this.replies.set(field.field, option);
+      if (option !== undefined) {
+        this.replies.set(field.field, option);
+        this.changed(cx, 0);
+      }
       return;
     }
     if (field && (key === "enter" || key === "i")) return this.startEdit("reply", null, cx);
@@ -595,14 +685,14 @@ export default class Limpid extends View {
     const edit = this.edit;
     return v_flex().p(8).gap(4).rounded(6).bg(t.raised).border_1().border_color(t.accent)
       .on_key_down((e, cx) => {
-        if (e.key === "escape") this.finishEdit(false, cx);
-        else if (e.key === "enter" && e.modifiers.control) this.finishEdit(true, cx);
+        if (e.key === "escape" || (e.key === "enter" && e.modifiers.control)) this.finishEdit(cx);
+        else if (e.key === "s" && e.modifiers.control) this.changed(cx, 0);
         else return;
         cx.stop_propagation();
       })
       .child(div().text_size(11).text_color(t.muted).child(edit.kind === "reply" ? `answer ${edit.field}` : "comment"))
       .child(Textarea.new(edit.state))
-      .child(div().text_size(11).text_color(t.dim).child("Ctrl-Enter to keep · Esc to cancel"));
+      .child(div().text_size(11).text_color(t.dim).child("Saved as you type · Esc to leave"));
   }
 
   renderField(b, t) {
@@ -630,7 +720,8 @@ export default class Limpid extends View {
         this.handle.focus();
         cx.notify();
       });
-    if (this.edit && this.edit.row === i && r.kind === "comment") return frame.child(this.renderEditor(t));
+    const editing = this.edit?.kind === "comment" ? this.edit.record.key : null;
+    if (r.kind === "comment" && r.comment.key === editing) return frame.child(this.renderEditor(t));
     if (r.kind === "comment") {
       const c = r.comment;
       const pending = this.comments.has(c.key);
@@ -654,7 +745,8 @@ export default class Limpid extends View {
       });
       frame = frame.child(view);
     }
-    if (this.edit && this.edit.row === i) frame = frame.child(div().mt(4).child(this.renderEditor(t)));
+    const boxHere = this.edit?.row === i && (this.edit.kind === "reply" || !this.list().some((x) => x.kind === "comment" && x.comment.key === editing));
+    if (boxHere) frame = frame.child(div().mt(4).child(this.renderEditor(t)));
     return frame;
   }
 
@@ -736,7 +828,7 @@ export default class Limpid extends View {
       .on_key_down((e, cx) => this.keys(e, cx))
       .child(
         h_flex().px(12).h(28).flex_none().gap(8).items_center().bg(t.chrome).border_b(1).border_color(t.border).text_size(12)
-          .child(div().flex_1().truncate().child(`${page?.title ?? "Limpid"}${this.dirty() ? " [+]" : ""}`))
+          .child(div().flex_1().truncate().child(`${page?.title ?? "Limpid"}${this.dirty() ? " •" : ""}`))
           .child(div().text_color(this.flash ? t.accent : t.muted).child(this.flash || status)),
       )
       .child(body)
