@@ -745,18 +745,9 @@ export default class Limpid extends View {
       .child(Textarea.new(edit.state));
   }
 
-  renderField(b, t) {
-    const answer = this.reply(b.field);
-    const pending = this.replies.has(b.field);
-    return v_flex().gap(4)
-      .child(div().font_semibold().child(`${b.field.replace(/^q/, "")}. ${b.prompt}`))
-      .children(b.options.map((o, i) =>
-        h_flex().pl(16).gap(10).text_color(o === answer ? t.accent : t.muted)
-          .child(div().flex_none().text_color(o === answer ? t.accent : t.dim).child(`${i + 1}`))
-          .child(div().flex_1().child(o))))
-      .child(div().ml(16).mt(4).px(12).py(8).rounded(10).bg(t.raised)
-        .text_color(answer ? t.foreground : t.dim)
-        .child(answer ? `${answer}${pending ? "  •" : ""}` : "No answer yet (1–9, Enter)"));
+  card(id, text, t) {
+    return v_flex().px(12).py(10).rounded(12).bg(t.raised).border_1().border_color(t.rule)
+      .child(TextView.markdown(id, text).selectable(true));
   }
 
   renderRow(r, i, t) {
@@ -778,15 +769,11 @@ export default class Limpid extends View {
     if (r.kind === "comment" && r.comment.key === editing) return frame.child(this.renderEditor(t));
     if (r.kind === "comment") {
       const c = r.comment;
-      return frame.child(
-        v_flex().px(12).py(10).rounded(12).bg(t.raised).border_1().border_color(t.rule).gap(4)
-          .child(TextView.markdown(`c-${i}`, c.text).selectable(true)),
-      );
+      return frame.child(this.card(`c-${i}`, c.text, t));
     }
     const b = r.block;
     frame = frame.pl(16 + Math.max(0, b.depth - 1) * 24);
-    if (b.kind === "field") frame = frame.child(this.renderField(b, t));
-    else {
+    {
       let view = TextView.markdown(`md-${i}-${b.start}`, b.md).selectable(true).raw_html(false);
       if (this.match?.row === i) view = view.highlight_range(this.match.from, this.match.to, t.selection);
       view = view.on_selection_change((sel, cx) => {
@@ -797,6 +784,10 @@ export default class Limpid extends View {
       });
       frame = frame.child(view);
     }
+    // An answer reads like a comment under its question.
+    const answer = b.kind === "field" ? this.reply(b.field) : "";
+    const answering = this.edit?.kind === "reply" && this.edit.field === b.field;
+    if (answer && !answering) frame = frame.child(div().mt(6).child(this.card(`a-${i}`, answer, t)));
     const boxHere = this.edit?.row === i && (this.edit.kind === "reply" || !this.list().some((x) => x.kind === "comment" && x.comment.key === editing));
     if (boxHere) frame = frame.child(div().mt(4).child(this.renderEditor(t)));
     return frame;
