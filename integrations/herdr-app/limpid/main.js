@@ -479,7 +479,7 @@ export default class Limpid extends View {
       const record = existing ?? { key, src: b.src, turn, lineStart: b.lineStart, lineEnd: b.lineEnd, quote, text: "" };
       edit = { kind: "comment", record, value: record.text, fresh: !existing };
     }
-    const state = TextareaState.new({ value: edit.value, placeholder: edit.kind === "reply" ? "Answer" : "Comment" });
+    const state = TextareaState.new({ value: edit.value });
     state.set_auto_grow(2, 14);
     // The box takes Ctrl-Enter itself, as submit.
     state.on("change", (_e, cx) => this.changed(cx));
@@ -735,18 +735,14 @@ export default class Limpid extends View {
 
   renderEditor(t) {
     const edit = this.edit;
-    return v_flex().px(12).py(10).gap(6).rounded(12).bg(t.code).border_2().border_color(t.accent)
+    return v_flex().px(12).py(8).rounded(12).bg(t.code).border_2().border_color(t.accent)
       .on_key_down((e, cx) => {
         if (e.key === "escape" || (e.key === "enter" && e.modifiers.control)) this.finishEdit(cx);
         else if (e.key === "s" && e.modifiers.control) this.changed(cx, 0);
         else return;
         cx.stop_propagation();
       })
-      .child(h_flex().justify_between().text_size(12).text_color(t.muted)
-        .child(edit.kind === "reply" ? `answer ${edit.field.replace(/^q/, "")}` : "comment")
-        .child("INSERT"))
-      .child(Textarea.new(edit.state))
-      .child(div().text_size(12).text_color(t.dim).child("Saved as you type · Esc to leave · paste an image to attach it"));
+      .child(Textarea.new(edit.state));
   }
 
   renderField(b, t) {
@@ -782,10 +778,8 @@ export default class Limpid extends View {
     if (r.kind === "comment" && r.comment.key === editing) return frame.child(this.renderEditor(t));
     if (r.kind === "comment") {
       const c = r.comment;
-      const pending = this.comments.has(c.key);
       return frame.child(
         v_flex().px(12).py(10).rounded(12).bg(t.raised).border_1().border_color(t.rule).gap(4)
-          .child(div().text_size(12).text_color(t.accent).child(pending ? "comment •" : "comment"))
           .child(TextView.markdown(`c-${i}`, c.text).selectable(true)),
       );
     }
