@@ -23,6 +23,8 @@ can actually be run.
 - [ ] Block edit with `e` and undo.
 - [ ] Right-click menu.
 - [ ] Clipboard image paste.
+- [ ] Option picks `1`–`9` undo.
+- [ ] Block edit after non-ASCII text lands on the right bytes.
 
 ## Phase 2 manual smoke
 - [ ] 07: reply, comment and block edit with nvim off `PATH`.

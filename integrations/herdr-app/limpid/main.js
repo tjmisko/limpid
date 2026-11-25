@@ -20,7 +20,10 @@ const KEYMAP = [
   ["i / I / A", "Comment, cursor at the start / start / end"],
   ["c / o", "Comment, or edit the focused comment"],
   ["O", "Comment above the focused block"],
-  ["x", "Delete the focused comment"],
+  ["e", "Edit the focused block's Markdown"],
+  ["x / dd", "Cut the focused comment or reply"],
+  ["p / P", "Paste as a comment below / above (on a question: its answer)"],
+  ["u / Ctrl-r", "Undo / redo"],
   ["S", "Review the composed reply (Ctrl-Enter sends)"],
   ["/", "Search"],
   ["n / N", "Next / previous match"],
@@ -46,21 +49,18 @@ function palette() {
   };
 }
 
-const PASTE_IMAGE = `
-if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null; then
-  types=$(wl-paste --list-types) || exit 1; get() { wl-paste --no-newline --type "$1"; }
-elif [ -n "$DISPLAY" ] && command -v xclip >/dev/null; then
-  types=$(xclip -selection clipboard -o -t TARGETS) || exit 1; get() { xclip -selection clipboard -o -t "$1"; }
-else exit 1; fi
-for pair in image/png:png image/jpeg:jpg image/webp:webp image/gif:gif image/bmp:bmp image/tiff:tiff; do
-  mime=\${pair%%:*}
-  printf '%s\\n' "$types" | grep -qx "$mime" || continue
-  dir=$(mktemp -d "\${TMPDIR:-/tmp}/limpid-clipboard-XXXXXX") || exit 1
-  file="$dir/screenshot.\${pair##*:}"
-  (umask 077; get "$mime" > "$file") && [ -s "$file" ] && { echo "$file"; exit 0; }
-  rm -rf "$dir"; exit 1
-done
-exit 1`;
+// UTF-8 length, for limpid-core's byte offsets.
+function bytes(text) {
+  let n = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    n += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+// Rough plain text of a block's Markdown, for Copy.
+const plain = (md) => md.replace(/^\s*(#+|>|[-*+]|\d+\.)\s+/gm, "").replace(/[*_`~]/g, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
 
 const quoted = (text) => text.trim().replace(/\s+/g, " ").slice(0, 200);
 
@@ -87,6 +87,9 @@ export default class Limpid extends View {
     this.flash = "";
     this.history = [];
     this.back = 0;
+    this.undo = [];
+    this.redo = [];
+    this.menu = null; // { x, y, row, items, at }
     this.gen = 0;
     this.tick = 0;
     this.clear();
@@ -193,6 +196,9 @@ export default class Limpid extends View {
     this.page = null;
     this.at = 0;
     this.clear();
+    this.undo = [];
+    this.redo = [];
+    this.menu = null;
     this.match = null;
     this.visual = null;
     const gen = ++this.gen;
@@ -265,7 +271,7 @@ export default class Limpid extends View {
   // The open box's text, into the pending replies and comments.
   commitEdit() {
     const edit = this.edit;
-    if (!edit) return;
+    if (!edit || edit.kind === "block") return;
     const text = edit.state.value().trim();
     if (text === edit.last) return;
     edit.last = text;
@@ -313,6 +319,14 @@ export default class Limpid extends View {
       throw error;
     }
     await this.load();
+    const moved = result.comments ?? {};
+    const remap = (c) => (c && moved[c.key] && moved[c.key] !== c.key ? { ...(this.page.comments.get(moved[c.key]) ?? c), key: moved[c.key] } : c);
+    for (const e of [...this.undo, ...this.redo]) {
+      if (e.kind !== "comment") continue;
+      if (moved[e.key]) e.key = moved[e.key];
+      e.before = remap(e.before);
+      e.after = remap(e.after);
+    }
     // A new comment in a Markdown file gets its key from where it was written.
     const edit = this.edit;
     if (edit?.kind === "comment") {
@@ -465,7 +479,13 @@ export default class Limpid extends View {
     let edit;
     const field = r.kind === "block" && r.block.kind === "field";
     if (kind === "reply" && !field) return;
-    if (field) {
+    if (kind === "block") {
+      if (r.kind !== "block") return;
+      const b = r.block;
+      const old = this.page.source.slice(b.from, b.to);
+      const body = old.trimEnd();
+      edit = { kind: "block", start: b.start, old, tail: old.slice(body.length), value: body };
+    } else if (field) {
       edit = { kind: "reply", field: r.block.field, value: this.reply(r.block.field) };
     } else if (r.kind === "comment" && !above) {
       edit = { kind: "comment", record: r.comment, value: r.comment.text };
@@ -483,13 +503,14 @@ export default class Limpid extends View {
     const state = TextareaState.new({ value: edit.value });
     state.set_auto_grow(2, 14);
     // The box takes Ctrl-Enter itself, as submit.
-    state.on("change", (_e, cx) => this.changed(cx));
+    if (edit.kind !== "block") state.on("change", (_e, cx) => this.changed(cx));
     state.on("submit", (_e, cx) => this.finishEdit(cx));
     state.on("paste_other", (_e, cx) => this.pasteImage(state, cx));
     state.on("blur", (_e, cx) => {
       if (this.edit?.state === state) this.finishEdit(cx);
     });
     edit.last = edit.value.trim();
+    edit.before = edit.kind === "reply" ? this.reply(edit.field) : edit.kind === "comment" && !edit.fresh ? edit.record : null;
     const end = edit.value.length;
     if (cursor === "I") state.set_selected_range({ start: 0, end: 0 });
     else if (cursor === "A") state.set_selected_range({ start: end, end });
@@ -503,7 +524,7 @@ export default class Limpid extends View {
   // limpid-view's editor (init.lua).
   pasteImage(state, cx) {
     cx.spawn(async (cx) => {
-      const r = await exec("sh", ["-c", PASTE_IMAGE]);
+      const r = await exec(this.core(), ["clipboard", "image"]);
       const path = r.stdout.trim();
       if (r.code !== 0 || !path) {
         this.say("could not read clipboard image", cx);
@@ -521,6 +542,26 @@ export default class Limpid extends View {
     if (!edit) return;
     this.commitEdit();
     this.edit = null;
+    if (edit.kind === "block") {
+      const text = edit.state.value().trimEnd() + edit.tail;
+      cx.timer.after(0, () => edit.state.release());
+      this.handle.focus();
+      if (text !== edit.old) {
+        const entry = { kind: "block", start: edit.start, before: edit.old, after: text };
+        this.task(cx, async () => {
+          await this.editBlock(entry.start, edit.old, text);
+          this.record(entry);
+        });
+      }
+      cx.notify();
+      return;
+    }
+    if (edit.kind === "reply" && edit.before !== this.reply(edit.field)) {
+      this.record({ kind: "reply", field: edit.field, before: edit.before, after: this.reply(edit.field) });
+    } else if (edit.kind === "comment") {
+      const after = this.allComments().get(edit.record.key) ?? null;
+      if (after?.text !== edit.before?.text) this.record({ kind: "comment", key: edit.record.key, before: edit.before, after });
+    }
     if (edit.kind === "comment") {
       const i = this.list().findIndex((r) => r.kind === "comment" && r.comment.key === edit.record.key);
       if (i >= 0) this.at = i;
@@ -531,14 +572,138 @@ export default class Limpid extends View {
     cx.notify();
   }
 
+  task(cx, work) {
+    cx.spawn(async (cx) => {
+      try {
+        await work(cx);
+      } catch (error) {
+        this.say(String(error.message ?? error), cx);
+      }
+      cx.notify();
+    });
+  }
+
+  record(entry) {
+    this.undo.push(entry);
+    this.redo = [];
+  }
+
+  setComment(key, record) {
+    if (record) {
+      this.deletions.delete(record.key);
+      this.comments.set(record.key, record);
+    } else {
+      this.comments.delete(key);
+      if (this.page.comments.has(key)) this.deletions.add(key);
+    }
+  }
+
+  async editBlock(start, old, text) {
+    await this.call("edit-block", JSON.stringify({ start, end: start + bytes(old), old, text }));
+    await this.load();
+    const i = this.list().findIndex((r) => r.kind === "block" && r.block.start === start);
+    if (i >= 0) this.at = i;
+  }
+
+  // Undo (back) or redo one step of this pane's history.
+  travel(back, cx) {
+    const from = back ? this.undo : this.redo;
+    const entry = from.pop();
+    if (!entry) return this.say(back ? "Already at oldest change" : "Already at newest change", cx);
+    const to = back ? entry.before : entry.after;
+    const other = () => (back ? this.redo : this.undo).push(entry);
+    if (entry.kind === "block") {
+      this.task(cx, async () => {
+        try {
+          await this.editBlock(entry.start, back ? entry.after : entry.before, to);
+          other();
+        } catch (error) {
+          from.push(entry);
+          throw error;
+        }
+      });
+      return;
+    }
+    if (entry.kind === "reply") this.replies.set(entry.field, to ?? "");
+    else this.setComment(entry.key, to);
+    other();
+    this.changed(cx, 0);
+  }
+
+  // x / dd: a comment or reply leaves the page and lands on the clipboard.
   remove(cx) {
     const r = this.row();
-    if (r?.kind !== "comment") return;
-    const key = r.comment.key;
-    this.comments.delete(key);
-    if (this.page.comments.has(key)) this.deletions.add(key);
-    this.go(this.at - 1);
+    const field = r?.kind === "block" && r.block.kind === "field" ? r.block.field : null;
+    if (field) {
+      const before = this.reply(field);
+      if (!before) return this.say("No answer to cut", cx);
+      cx.write_to_clipboard(before);
+      this.replies.set(field, "");
+      this.record({ kind: "reply", field, before, after: "" });
+    } else if (r?.kind === "comment") {
+      const key = r.comment.key;
+      cx.write_to_clipboard(r.comment.text);
+      this.setComment(key, null);
+      this.record({ kind: "comment", key, before: r.comment, after: null });
+      this.go(this.at - 1);
+    } else return this.say("Only comments and replies can be cut", cx);
     this.changed(cx, 0);
+    cx.notify();
+  }
+
+  // p / P: the clipboard as a fresh comment below / above, or a question's answer.
+  paste(above, cx) {
+    const text = cx.read_from_clipboard()?.trim();
+    if (!text) return this.say("Clipboard is empty", cx);
+    const r = this.row();
+    if (!r) return;
+    if (r.kind === "block" && r.block.kind === "field") {
+      const field = r.block.field;
+      const before = this.reply(field);
+      this.replies.set(field, text);
+      this.record({ kind: "reply", field, before, after: text });
+    } else {
+      const stop = above ? Math.max(0, r.stop - 1) : r.stop;
+      const b = this.page.stops[stop];
+      if (this.allComments().has(b.src)) return this.say("That block already has a comment", cx);
+      const record = { key: b.src, src: b.src, turn: "", anchor: stop, lineStart: b.lineStart, lineEnd: b.lineEnd, quote: quoted(this.page.source.slice(b.from, b.to)), text };
+      this.setComment(record.key, record);
+      this.record({ kind: "comment", key: record.key, before: null, after: record });
+      const i = this.list().findIndex((x) => x.kind === "comment" && x.comment.key === record.key);
+      if (i >= 0) this.at = i;
+    }
+    this.changed(cx, 0);
+  }
+
+  // The right-click menu's items for row i, as in limpid-view (ops/05).
+  menuItems(i, cx, answer) {
+    const r = this.list()[i];
+    if (!r) return [];
+    if (r.kind === "comment" || (answer && r.block?.kind === "field")) {
+      return [["Edit", () => this.startEdit(r.kind === "comment" ? "comment" : "reply", null, cx)], ["Delete", () => this.remove(cx)]];
+    }
+    const pick = this.at === i ? this.pick : null;
+    if (pick?.text) {
+      return [["Copy", () => cx.write_to_clipboard(pick.text)], ["Comment on selection", () => this.startEdit("comment", null, cx)]];
+    }
+    const b = r.block;
+    const items = [
+      ["Copy", () => cx.write_to_clipboard(plain(b.md))],
+      ["Copy as Markdown", () => cx.write_to_clipboard(`${this.page.source.slice(b.from, b.to).trim()}\n`)],
+    ];
+    if (b.kind === "field") items.push(["Answer", () => this.startEdit("reply", null, cx)]);
+    items.push(["Comment", () => this.startEdit("comment", null, cx)]);
+    items.push(["Edit block", () => this.startEdit("block", null, cx)]);
+    return items;
+  }
+
+  runMenu(k, cx) {
+    const menu = this.menu;
+    this.menu = null;
+    const item = menu?.items[k];
+    if (!item) return;
+    this.at = menu.row;
+    item[1]();
     cx.notify();
   }
 
@@ -636,6 +801,14 @@ export default class Limpid extends View {
   }
 
   key(key, ctrl, cx) {
+    if (this.menu) {
+      const n = this.menu.items.length;
+      if (key === "escape") this.menu = null;
+      else if (key === "down" || key === "j") this.menu.at = (this.menu.at + 1) % n;
+      else if (key === "up" || key === "k") this.menu.at = (this.menu.at + n - 1) % n;
+      else if (key === "enter") this.runMenu(this.menu.at, cx);
+      return;
+    }
     if (this.help) {
       if (key === "escape" || key === "?") this.help = false;
       return;
@@ -668,6 +841,7 @@ export default class Limpid extends View {
     }
     if (ctrl && (key === "down" || key === "up")) return this.section(key === "down" ? 1 : -1, n);
     if (ctrl && (key === "d" || key === "u")) return this.halfPage(key === "d" ? 1 : -1, n);
+    if (ctrl && key === "r") return this.travel(false, cx);
     if (ctrl && key === "s") {
       this.changed(cx, 0);
       return;
@@ -694,8 +868,12 @@ export default class Limpid extends View {
     if (field && /^[1-9]$/.test(key)) {
       const option = field.options[Number(key) - 1];
       if (option !== undefined) {
-        this.replies.set(field.field, option);
-        this.changed(cx, 0);
+        const before = this.reply(field.field);
+        if (before !== option) {
+          this.replies.set(field.field, option);
+          this.record({ kind: "reply", field: field.field, before, after: option });
+          this.changed(cx, 0);
+        }
       }
       return;
     }
@@ -705,6 +883,14 @@ export default class Limpid extends View {
     if (key === "c" || key === "o") return this.startEdit("comment", null, cx);
     if (key === "O") return this.startEdit("comment", null, cx, true);
     if (key === "x") return this.remove(cx);
+    if (key === "d") {
+      if (pending === "d") this.remove(cx);
+      else this.pending = "d";
+      return;
+    }
+    if (key === "p" || key === "P") return this.paste(key === "P", cx);
+    if (key === "u") return this.travel(true, cx);
+    if (key === "e") return this.startEdit("block", null, cx);
     if (key === "v") { this.visual = this.at; return; }
     if (key === "y") { this.pending = "y"; return; }
     if (key === "Y") return this.yankStops(0, this.page.stops.length, cx);
@@ -761,6 +947,7 @@ export default class Limpid extends View {
       .when(active, (el) => el.bg(t.focus))
       .when(i >= lo && i <= hi, (el) => el.bg(t.selection))
       .on_size_change((size, cx) => { this.heights[i] = size.height / (settings().zoom ?? 1); })
+      .on_mouse_down("right", () => { this.menuRow = i; })
       .on_click((_e, cx) => {
         if (this.at !== i) this.pick = null;
         this.at = i;
@@ -781,7 +968,7 @@ export default class Limpid extends View {
       view = view.on_selection_change((sel, cx) => {
         if (!sel) return;
         this.at = i;
-        this.pick = { quote: quoted(sel.text) };
+        this.pick = { quote: quoted(sel.text), text: sel.text };
         cx.notify();
       });
       frame = frame.child(view);
@@ -789,8 +976,8 @@ export default class Limpid extends View {
     // An answer reads like a comment under its question.
     const answer = b.kind === "field" ? this.reply(b.field) : "";
     const answering = this.edit?.kind === "reply" && this.edit.field === b.field;
-    if (answer && !answering) frame = frame.child(div().mt(6).child(this.card(`a-${i}`, answer, t)));
-    const boxHere = this.edit?.row === i && (this.edit.kind === "reply" || !this.list().some((x) => x.kind === "comment" && x.comment.key === editing));
+    if (answer && !answering) frame = frame.child(div().mt(6).on_mouse_down("right", () => { this.menuAnswer = true; }).child(this.card(`a-${i}`, answer, t)));
+    const boxHere = this.edit?.row === i && (this.edit.kind !== "comment" || !this.list().some((x) => x.kind === "comment" && x.comment.key === editing));
     if (boxHere) frame = frame.child(div().mt(4).child(this.renderEditor(t)));
     return frame;
   }
@@ -840,6 +1027,16 @@ export default class Limpid extends View {
     const list = page ? this.list() : [];
     const r = list[this.at];
     let status = r?.kind === "block" ? `L${r.block.lineStart}-${r.block.lineEnd} ${r.block.kind}` : r ? "comment" : "";
+    const menu = this.menu
+      ? v_flex().absolute().left(this.menu.x).top(this.menu.y).min_w(180).py(4).rounded(8).bg(t.raised).border_1().border_color(t.border).shadow_md()
+          .on_mouse_down_out((_e, cx) => { this.menu = null; cx.notify(); })
+          .children(this.menu.items.map(([label], k) =>
+            div().id(`m-${k}`).px(12).py(4).cursor_pointer()
+              .when(k === this.menu.at, (el) => el.bg(t.focus).text_color(t.accent))
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => { cx.stop_propagation(); this.runMenu(k, cx); })
+              .child(label)))
+      : null;
     const mode = this.edit ? "EDITOR" : this.review ? "REVIEW" : this.visual !== null ? "VISUAL" : this.bar ? "COMMAND" : "NORMAL";
     if (this.count || this.pending) status = `${this.count}${this.pending ?? ""}  ${status}`;
     let body;
@@ -870,8 +1067,23 @@ export default class Limpid extends View {
       .text_color(t.foreground)
       .text_size(18 * this.zoom)
       .track_focus(this.handle)
+      .relative()
       .on_key_down((e, cx) => this.keys(e, cx))
+      .on_mouse_down("right", (e, cx) => {
+        const i = this.menuRow;
+        const answer = this.menuAnswer;
+        this.menuRow = null;
+        this.menuAnswer = false;
+        if (i === undefined || i === null || this.edit || this.bar || this.review) return;
+        const items = this.menuItems(i, cx, answer);
+        if (!items.length) return;
+        const p = e.local_position ?? e.position;
+        this.menu = { x: p.x, y: p.y, row: i, items, at: 0 };
+        this.handle.focus();
+        cx.notify();
+      })
       .child(body)
+      .when(!!menu, (el) => el.child(menu))
       .when(!!bar, (el) => el.child(bar))
       .child(
         h_flex().px(16).h(30).flex_none().gap(12).items_center().bg(t.chrome).border_t(1).border_color(t.rule).text_size(13)

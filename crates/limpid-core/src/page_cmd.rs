@@ -16,7 +16,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: limpid-core page blocks|save|review|deliver|send|close|export PAGE [FILE]";
+    "usage: limpid-core page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE]";
 
 pub fn run(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     let (Some(op), Some(page)) = (args.first().and_then(|a| a.to_str()), args.get(1)) else {
@@ -33,6 +33,11 @@ pub fn run(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Err
         "save" => {
             let value: Value = serde_json::from_str(&read_file(rest)?)?;
             println!("{}", serde_json::to_string(&save(&mut page, &value)?)?);
+        }
+        // {start, end, old, text}: replace the block's bytes when they still read `old`.
+        "edit-block" => {
+            let value: Value = serde_json::from_str(&read_file(rest)?)?;
+            println!("{}", serde_json::to_string(&edit_block(&page, &value)?)?);
         }
         "review" => {
             no_file(rest)?;
@@ -136,6 +141,35 @@ fn save(page: &mut Page, value: &Value) -> Result<Value, Box<dyn Error>> {
         "new": new.keys().cloned().collect::<Vec<_>>(),
         "comments": mapping,
     }))
+}
+
+fn edit_block(page: &Page, value: &Value) -> Result<Value, Box<dyn Error>> {
+    let number = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .ok_or_else(|| format!("edit-block needs {key}"))
+    };
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("edit-block needs {key}"))
+    };
+    let (start, end, old, text) = (
+        number("start")?,
+        number("end")?,
+        text("old")?,
+        text("text")?,
+    );
+    let source = std::fs::read_to_string(&page.markdown)?;
+    if source.get(start..end) != Some(old) {
+        return Err("the block changed on disk; reload and try again".into());
+    }
+    let (_, edits) =
+        replies::replace_block_with_feedback(&page.request, &source, start..end, text)?;
+    Ok(json!({"start": start, "end": start + text.len(), "edits": edits}))
 }
 
 fn pending_key(item: &Value) -> Option<String> {
@@ -608,6 +642,48 @@ mod tests {
         assert_eq!(result["old"], json!([]));
         assert_eq!(result["new"], json!(["0-7"]));
         assert_eq!(result["comments"]["0-7"], "0-7");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_block_replaces_the_block_and_undo_writes_it_back() {
+        let dir = scratch("edit-block");
+        let (page, markdown, _) = page(&dir, "p");
+        let result = edit_block(
+            &page,
+            &json!({"start": 8, "end": 13, "old": "Body.", "text": "New body."}),
+        )
+        .unwrap();
+        assert_eq!(result["end"], 17);
+        assert_eq!(result["edits"], 1);
+        assert_eq!(
+            std::fs::read_to_string(&markdown).unwrap(),
+            "# Page\n\nNew body.\n"
+        );
+        assert!(replies::has_feedback(&page.request).unwrap());
+        let undone = edit_block(
+            &page,
+            &json!({"start": 8, "end": 17, "old": "New body.", "text": "Body."}),
+        )
+        .unwrap();
+        assert_eq!(undone["edits"], 0);
+        assert_eq!(
+            std::fs::read_to_string(&markdown).unwrap(),
+            "# Page\n\nBody.\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_block_refuses_a_stale_block() {
+        let dir = scratch("edit-block-stale");
+        let (page, markdown, _) = page(&dir, "p");
+        let stale = json!({"start": 8, "end": 13, "old": "Other", "text": "New."});
+        assert!(edit_block(&page, &stale).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&markdown).unwrap(),
+            "# Page\n\nBody.\n"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
