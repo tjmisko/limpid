@@ -1,6 +1,6 @@
 mod page_cmd;
 
-use limpid_core::{AGENT_INSTRUCTIONS, render};
+use limpid_core::{AGENT_INSTRUCTIONS, paths::Paths, render};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -19,45 +19,75 @@ fn main() {
     }
 }
 
+#[cfg(unix)]
+fn paths() -> Paths {
+    Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
+#[cfg(not(unix))]
+fn paths() -> Paths {
+    Paths::default()
+}
+
+fn load_settings(paths: &Paths) -> Result<limpid_core::settings::Settings, Box<dyn Error>> {
+    match paths.config_dir() {
+        Some(dir) => limpid_core::settings::Settings::load_from(&dir),
+        None => Ok(Default::default()),
+    }
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let paths = paths();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("instructions") if args.len() == 1 => println!("{AGENT_INSTRUCTIONS}"),
         Some("render") if args.len() == 2 => {
             let path = Path::new(&args[1]);
             let source = std::fs::read_to_string(path)?;
-            let settings = limpid_core::settings::Settings::load_default()?;
-            let rendered = render::render_with_questions(
+            let settings = load_settings(&paths)?;
+            let rendered = render::render_with_paths(
                 &source,
                 render::RenderMode::File,
                 &settings.questions.headings,
+                &paths,
             );
-            let html = render::page(&rendered);
-            let cache = cache_dir()?;
+            let html = render::page_with_paths(&rendered, "", &paths);
+            let cache = cache_dir(&paths)?;
             std::fs::create_dir_all(&cache)?;
             let name = path
                 .file_stem()
                 .and_then(|name| name.to_str())
                 .unwrap_or("page");
             let destination = cache.join(format!("{name}-{}.html", std::process::id()));
-            std::fs::write(&destination, render::externalize_assets(&html, &cache)?)?;
+            std::fs::write(
+                &destination,
+                render::externalize_assets(&html, &cache, &paths)?,
+            )?;
             println!("{}", destination.display());
         }
         Some("send") if args.len() == 1 => send()?,
-        Some("feedback") => feedback(&args[1..])?,
-        Some("codex") => codex(&args[1..])?,
+        Some("feedback") => feedback(&args[1..], &paths)?,
+        Some("codex") => codex(&args[1..], &paths)?,
         Some("codex-hook") if args.len() == 1 => codex_hook()?,
         Some("claude") if args.len() <= 2 => stdin_agent(
             "claude",
             args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
+            &paths,
         )?,
-        Some("pi") if args.len() <= 2 => {
-            stdin_agent("pi", args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""))?
-        }
-        Some("transcript") => transcript(&args[1..])?,
-        Some("grammars") => grammars(&args[1..])?,
-        Some("math") => math(&args[1..])?,
-        Some("page") => page_cmd::run(&args[1..])?,
+        Some("pi") if args.len() <= 2 => stdin_agent(
+            "pi",
+            args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
+            &paths,
+        )?,
+        Some("transcript") => transcript(&args[1..], &paths)?,
+        Some("grammars") => grammars(&args[1..], &paths)?,
+        Some("math") => math(&args[1..], &paths)?,
+        Some("page") => page_cmd::run(&args[1..], &paths)?,
         _ => {
             return Err(
                 "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|review|deliver|send|close|export PAGE [FILE]".into(),
@@ -67,7 +97,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn math(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn math(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     let mut json = false;
     let mut file = None;
     for arg in args {
@@ -82,10 +112,10 @@ fn math(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     }
     let file = file.ok_or("usage: limpid-core math FILE.md [--json]")?;
     let source = std::fs::read_to_string(&file)?;
-    let settings = load_math_settings()?;
+    let settings = load_math_settings(paths)?;
     settings.validate()?;
     let formulas = limpid_core::math::collect(&source);
-    let report = limpid_core::math::render_missing(&formulas, &settings);
+    let report = limpid_core::math::render_missing(paths, &formulas, &settings);
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
@@ -106,9 +136,8 @@ fn math(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     std::process::exit(2);
 }
 
-fn load_math_settings() -> Result<limpid_core::math::MathSettings, Box<dyn Error>> {
-    let dir = limpid_core::settings::Settings::config_dir()
-        .ok_or("HOME or XDG_CONFIG_HOME is required")?;
+fn load_math_settings(paths: &Paths) -> Result<limpid_core::math::MathSettings, Box<dyn Error>> {
+    let dir = paths.config_dir().ok_or("a config directory is required")?;
     match std::fs::read_to_string(dir.join("config.toml")) {
         Ok(source) => Ok(limpid_core::math::MathSettings::from_config_source(
             &source,
@@ -118,18 +147,16 @@ fn load_math_settings() -> Result<limpid_core::math::MathSettings, Box<dyn Error
     }
 }
 
-fn grammars(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn grammars(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
+    let data = paths.data_dir().ok_or("a data directory is required")?;
+    let directory = limpid_core::grammars::grammar_dir(&data);
     match args.first().and_then(|arg| arg.to_str()) {
-        Some("list") if args.len() == 1 => print!(
-            "{}",
-            limpid_core::grammars::list(&limpid_core::grammars::grammar_dir()?)?
-        ),
+        Some("list") if args.len() == 1 => {
+            print!("{}", limpid_core::grammars::list(&directory)?)
+        }
         Some("sync") if args.len() == 1 => {
-            let settings = limpid_core::settings::Settings::load_default()?;
-            limpid_core::grammars::sync(
-                &settings.highlight.grammars,
-                &limpid_core::grammars::grammar_dir()?,
-            )?;
+            let settings = load_settings(paths)?;
+            limpid_core::grammars::sync(&settings.highlight.grammars, &directory)?;
         }
         Some("generate") if args.len() == 3 => {
             let source = std::fs::read_to_string(&args[1])?;
@@ -158,7 +185,7 @@ struct PageMeta {
     feedback_sock: Option<String>,
 }
 
-fn codex(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     let mut spec = None;
     let mut transcript = None;
     let mut thread = std::env::var("CODEX_THREAD_ID")
@@ -193,7 +220,7 @@ fn codex(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
         }
     }
     let spec = spec.as_deref().unwrap_or("0");
-    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is required")?);
+    let home = paths.home.as_ref().ok_or("HOME is required")?;
     let root = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".codex"))
@@ -229,6 +256,7 @@ fn codex(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
         Some(identity),
         Some(source),
         None,
+        paths,
     )
 }
 
@@ -308,7 +336,7 @@ fn codex_hook() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn stdin_agent(agent: &'static str, spec: &str) -> Result<(), Box<dyn Error>> {
+fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box<dyn Error>> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input)?;
     let value: Value = serde_json::from_str(&input)?;
@@ -363,12 +391,21 @@ fn stdin_agent(agent: &'static str, spec: &str) -> Result<(), Box<dyn Error>> {
         }
         _ => return Err("unsupported agent".into()),
     };
-    write_agent_page(agent, &turns, model, spec, session, source, feedback_sock)
+    write_agent_page(
+        agent,
+        &turns,
+        model,
+        spec,
+        session,
+        source,
+        feedback_sock,
+        paths,
+    )
 }
 
 /// Render from a transcript on disk, for readers outside the agent (herdr).
 /// `-` reads it from stdin.
-fn transcript(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn transcript(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     const USAGE: &str = "usage: limpid-core transcript pi|claude|codex|opencode PATH|- [spec] [--feedback-sock PATH]";
     let mut positional = Vec::new();
     let mut feedback_sock = None;
@@ -421,9 +458,11 @@ fn transcript(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
         session,
         source,
         feedback_sock,
+        paths,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_agent_page(
     agent: &'static str,
     turns: &[limpid_core::codex::Turn],
@@ -432,16 +471,23 @@ fn write_agent_page(
     session_id: Option<String>,
     source: Option<PathBuf>,
     feedback_sock: Option<String>,
+    paths: &Paths,
 ) -> Result<(), Box<dyn Error>> {
-    let settings = limpid_core::settings::Settings::load_default()?;
-    let page = limpid_core::agent_page::build(turns, spec, model, &settings.questions.headings)?;
-    let cache = cache_dir()?;
+    let settings = load_settings(paths)?;
+    let page = limpid_core::agent_page::build_with_paths(
+        turns,
+        spec,
+        model,
+        &settings.questions.headings,
+        paths,
+    )?;
+    let cache = cache_dir(paths)?;
     std::fs::create_dir_all(&cache)?;
     let filename = page_filename(agent, session_id.as_deref(), spec, &page.content_hash);
     let destination = cache.join(filename);
     std::fs::write(
         &destination,
-        render::externalize_assets(&page.html, &cache)?,
+        render::externalize_assets(&page.html, &cache, paths)?,
     )?;
     // The native viewer opens this; its replies sidecar is keyed by the same
     // page stem as the HTML page's.
@@ -639,10 +685,10 @@ fn parse_feedback_args(args: &[std::ffi::OsString]) -> Result<FeedbackArgs, Stri
     Ok(parsed)
 }
 
-fn feedback(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+fn feedback(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     let parsed = parse_feedback_args(args)?;
     let page = if let Some(session) = &parsed.session {
-        resolve_session_page(session, parsed.spec.as_deref())?
+        resolve_session_page(session, parsed.spec.as_deref(), paths)?
     } else {
         parsed.page.ok_or("feedback requires a page or --session")?
     };
@@ -715,8 +761,12 @@ fn page_for_meta(meta: &Path) -> PathBuf {
     meta.with_file_name(format!("{stem}.html"))
 }
 
-fn resolve_session_page(session: &str, spec: Option<&str>) -> Result<PathBuf, Box<dyn Error>> {
-    let cache = cache_dir()?;
+fn resolve_session_page(
+    session: &str,
+    spec: Option<&str>,
+    paths: &Paths,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let cache = cache_dir(paths)?;
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in std::fs::read_dir(&cache)?.flatten() {
         let meta_path = entry.path();
@@ -752,11 +802,10 @@ fn resolve_session_page(session: &str, spec: Option<&str>) -> Result<PathBuf, Bo
         .ok_or_else(|| format!("no page found for session {session}").into())
 }
 
-fn cache_dir() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(base) = std::env::var_os("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(base).join("limpid"));
-    }
-    Ok(PathBuf::from(std::env::var_os("HOME").ok_or("HOME is required")?).join(".cache/limpid"))
+fn cache_dir(paths: &Paths) -> Result<PathBuf, Box<dyn Error>> {
+    paths
+        .cache_dir()
+        .ok_or_else(|| "a cache directory is required".into())
 }
 
 #[cfg(test)]
@@ -889,9 +938,9 @@ mod tests {
         );
         assert!(page_has_feedback(&page));
         let args = vec![page.with_extension("md").into_os_string(), "--json".into()];
-        feedback(&args).unwrap();
+        feedback(&args, &Paths::default()).unwrap();
         let args = vec![page.clone().into_os_string(), "--json".into()];
-        feedback(&args).unwrap();
+        feedback(&args, &Paths::default()).unwrap();
         std::fs::remove_dir_all(&cache).unwrap();
     }
 

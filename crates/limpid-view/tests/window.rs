@@ -32,7 +32,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn link_wayland(runtime: &Path) {
     let (Some(display), Some(real)) = (
         std::env::var_os("WAYLAND_DISPLAY"),
-        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os(limpid_platform::dirs::RUNTIME_DIR),
     ) else {
         return;
     };
@@ -78,8 +78,8 @@ fn should_serve_a_handoff_and_exit_when_a_close_request_arrives() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-view"))
         .arg("--socket")
         .arg(&socket)
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .env("XDG_CONFIG_HOME", &runtime)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &runtime)
+        .env(limpid_platform::dirs::CONFIG_HOME, &runtime)
         .env("LIMPID_WINDOW_CLASS", "limpid-test")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -136,8 +136,8 @@ fn should_ignore_a_close_request_when_no_window_class_is_set() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-view"))
         .arg("--socket")
         .arg(&socket)
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .env("XDG_CONFIG_HOME", &runtime)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &runtime)
+        .env(limpid_platform::dirs::CONFIG_HOME, &runtime)
         .env_remove("LIMPID_WINDOW_CLASS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -35,7 +35,11 @@ fn main() {
 fn run() -> Result<(), String> {
     let args =
         cli::parse(std::env::args().skip(1)).map_err(|error| format!("{error}\n{}", cli::USAGE))?;
-    let settings = Settings::load_default().map_err(|error| error.to_string())?;
+    let paths = limpid_view::paths::paths();
+    let settings = match paths.config_dir() {
+        Some(dir) => Settings::load_from(&dir).map_err(|error| error.to_string())?,
+        None => Settings::default(),
+    };
     let fonts: SharedFonts = Rc::new(RefCell::new(Fonts::new()));
     if let Some(snapshot) = &args.snapshot {
         return run_snapshot(&args, snapshot, &settings, &fonts);
@@ -217,9 +221,9 @@ fn socket_path(args: &Args) -> Result<PathBuf, String> {
     if let Some(socket) = &args.socket {
         return Ok(socket.clone());
     }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or("XDG_RUNTIME_DIR is required (or pass --socket)")?;
-    Ok(default_socket(Path::new(&runtime), args.scheme))
+    let runtime = limpid_platform::dirs::runtime()
+        .ok_or("a runtime directory is required (or pass --socket)")?;
+    Ok(default_socket(&runtime, args.scheme))
 }
 
 fn default_socket(runtime: &Path, scheme: Scheme) -> PathBuf {

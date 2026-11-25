@@ -230,9 +230,9 @@ impl Serve {
         let child = spawn_retry(
             Command::new(launcher)
                 .args(["bridge", "serve"])
-                .env("XDG_RUNTIME_DIR", dir)
-                .env("XDG_CACHE_HOME", dir)
-                .env("XDG_CONFIG_HOME", dir)
+                .env(limpid_platform::dirs::RUNTIME_DIR, dir)
+                .env(limpid_platform::dirs::CACHE_HOME, dir)
+                .env(limpid_platform::dirs::CONFIG_HOME, dir)
                 .env("PATH", "/usr/bin:/bin")
                 .env_remove("LISTEN_PID")
                 .env_remove("LISTEN_FDS")
@@ -789,7 +789,7 @@ impl Client {
             Command::new(&self.launcher)
                 .arg("recover")
                 .args(args)
-                .env("XDG_CACHE_HOME", &self.dir)
+                .env(limpid_platform::dirs::CACHE_HOME, &self.dir)
                 .env("PATH", "/usr/bin:/bin")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),

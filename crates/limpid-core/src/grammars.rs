@@ -121,12 +121,8 @@ pub fn generate(helix_source: &str) -> Result<Catalog, Box<dyn Error>> {
     })
 }
 
-pub fn grammar_dir() -> Result<PathBuf, Box<dyn Error>> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or("HOME or XDG_DATA_HOME is required")?;
-    Ok(base.join("limpid/grammars"))
+pub fn grammar_dir(data: &Path) -> PathBuf {
+    crate::paths::grammar_dir(data)
 }
 
 pub fn list(install_dir: &Path) -> Result<String, Box<dyn Error>> {

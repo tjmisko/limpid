@@ -9,6 +9,15 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+fn paths() -> limpid_core::paths::Paths {
+    limpid_core::paths::Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
 struct Harness {
     root: PathBuf,
 }
@@ -37,8 +46,8 @@ impl Harness {
     }
     fn command(&self) -> Command {
         let mut cmd = Command::new(self.root.join("bin/limpid-core"));
-        cmd.env("XDG_CACHE_HOME", &self.root)
-            .env("XDG_CONFIG_HOME", &self.root)
+        cmd.env(limpid_platform::dirs::CACHE_HOME, &self.root)
+            .env(limpid_platform::dirs::CONFIG_HOME, &self.root)
             .env("CODEX_HOME", &self.root)
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CODEX_SESSION_ID")
@@ -210,7 +219,7 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
             source_hash: None,
             source_backed: true,
         };
-        let result = limpid_core::replies::deliver_or_wake(&request, MESSAGE);
+        let result = limpid_core::replies::deliver_or_wake(&paths(), &request, MESSAGE);
         if std::env::var_os("LIMPID_TEST_DELIVERY_ERROR").is_some() {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("do not resend"), "{error}");

@@ -65,9 +65,9 @@ fn markdown_open_hands_the_file_to_the_view() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg("--light")
         .arg(&source)
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .env("WEZTERM_PANE", "4242")
         .output()
         .unwrap();
@@ -109,9 +109,9 @@ fn markdown_open_with_the_host_forced_renders_html_and_uses_the_host_socket() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .args(["--viewer", "host"])
         .arg(&source)
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(
@@ -146,9 +146,9 @@ fn agent_page_with_a_markdown_sidecar_opens_the_sidecar_in_the_view() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg("--source-backed")
         .arg(&page)
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(
@@ -177,9 +177,9 @@ fn standard_input_opens_as_cached_markdown_in_the_view() {
     let receiver = receive_view_handoff(&directory, Scheme::Dark);
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg("-")
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -218,7 +218,7 @@ fn forcing_the_view_on_plain_html_fails_before_starting_anything() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .args(["--viewer", "view"])
         .arg(&page)
-        .env("XDG_RUNTIME_DIR", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -249,9 +249,9 @@ fn html_source_backed_is_explicit() {
         let output = command
             .arg("--dark")
             .arg(&page)
-            .env("XDG_RUNTIME_DIR", &directory)
-            .env("XDG_CACHE_HOME", &directory)
-            .env("XDG_CONFIG_HOME", &directory)
+            .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+            .env(limpid_platform::dirs::CACHE_HOME, &directory)
+            .env(limpid_platform::dirs::CONFIG_HOME, &directory)
             .output()
             .unwrap();
         assert!(
@@ -280,7 +280,7 @@ fn export_writes_self_contained_page_without_a_display() {
         .arg("--out")
         .arg(&output_path)
         .arg(&source)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(
@@ -301,7 +301,7 @@ fn export_writes_self_contained_page_without_a_display() {
         .arg("--out")
         .arg(&copied)
         .arg(&existing)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(copy.status.success());
@@ -312,7 +312,7 @@ fn export_writes_self_contained_page_without_a_display() {
         .arg("--out")
         .arg(&piped)
         .arg("-")
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -336,8 +336,8 @@ fn missing_markdown_fails_fast() {
         .arg("--out")
         .arg(directory.join("out.html"))
         .arg(directory.join("nope.md"))
-        .env("XDG_CONFIG_HOME", &directory)
-        .env("XDG_CACHE_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -396,7 +396,7 @@ fn opening_markdown_starts_the_view_and_its_socket_when_a_display_exists() {
     fs::create_dir_all(&runtime).unwrap();
     if let (Some(display), Some(real)) = (
         std::env::var_os("WAYLAND_DISPLAY"),
-        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os(limpid_platform::dirs::RUNTIME_DIR),
     ) {
         let _ = std::os::unix::fs::symlink(Path::new(&real).join(&display), runtime.join(display));
     }
@@ -405,9 +405,9 @@ fn opening_markdown_starts_the_view_and_its_socket_when_a_display_exists() {
     let _guard = CloseViewOnDrop(view_socket_path(&runtime, Scheme::Dark));
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg(&source)
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .env("XDG_CACHE_HOME", &runtime)
-        .env("XDG_CONFIG_HOME", &runtime)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &runtime)
+        .env(limpid_platform::dirs::CACHE_HOME, &runtime)
+        .env(limpid_platform::dirs::CONFIG_HOME, &runtime)
         .env("LIMPID_WINDOW_CLASS", "limpid-test")
         .output()
         .unwrap();
@@ -459,7 +459,7 @@ fn should_export_when_the_environment_viewer_is_bogus() {
         .arg(&out)
         .arg(&source)
         .env("LIMPID_VIEWER", "bogus")
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -501,7 +501,7 @@ fn should_export_an_htm_page_untouched_when_given_one() {
         .arg("--out")
         .arg(&out)
         .arg(&page)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -528,9 +528,9 @@ fn should_prune_old_stdin_pages_when_more_than_fifty_exist() {
     let receiver = receive_view_handoff(&directory, Scheme::Dark);
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg("-")
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();

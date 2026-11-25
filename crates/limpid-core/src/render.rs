@@ -1,3 +1,4 @@
+use crate::paths::Paths;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use std::collections::HashMap;
 use std::{fs, path::Path};
@@ -106,14 +107,10 @@ fn mathml(source: &str, display: bool) -> String {
     }
 }
 
-fn cached_mermaid(source: &str) -> Option<String> {
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
-        })?;
+fn cached_mermaid(paths: &Paths, source: &str) -> Option<String> {
+    let root = paths.mermaid_dir()?;
     let hash = crate::replies::source_hash(source.as_bytes());
-    let svg = fs::read_to_string(root.join("limpid/mermaid").join(format!("{hash}.svg"))).ok()?;
+    let svg = fs::read_to_string(root.join(format!("{hash}.svg"))).ok()?;
     svg.trim_start().starts_with("<svg").then_some(svg)
 }
 
@@ -196,14 +193,24 @@ pub fn render_with_questions(
     mode: RenderMode,
     question_headings: &[String],
 ) -> Rendered {
+    render_with_paths(source, mode, question_headings, &Paths::default())
+}
+
+pub fn render_with_paths(
+    source: &str,
+    mode: RenderMode,
+    question_headings: &[String],
+    paths: &Paths,
+) -> Rendered {
     let mut used = HashMap::<String, usize>::new();
     let mut question_number = 0usize;
-    render_with_state(
+    render_with_state_paths(
         source,
         mode,
         question_headings,
         &mut used,
         &mut question_number,
+        paths,
     )
 }
 
@@ -297,6 +304,7 @@ pub(crate) fn protect_prose(source: &str, options: Options) -> (String, Vec<usiz
     (text, second_map.into_iter().map(|i| first_map[i]).collect())
 }
 
+#[allow(dead_code)]
 pub(crate) fn render_with_state(
     source: &str,
     mode: RenderMode,
@@ -304,8 +312,32 @@ pub(crate) fn render_with_state(
     used: &mut HashMap<String, usize>,
     question_number: &mut usize,
 ) -> Rendered {
-    let mut rendered =
-        render_raw_with_state(source, mode, question_headings, used, question_number);
+    render_with_state_paths(
+        source,
+        mode,
+        question_headings,
+        used,
+        question_number,
+        &Paths::default(),
+    )
+}
+
+pub(crate) fn render_with_state_paths(
+    source: &str,
+    mode: RenderMode,
+    question_headings: &[String],
+    used: &mut HashMap<String, usize>,
+    question_number: &mut usize,
+    paths: &Paths,
+) -> Rendered {
+    let mut rendered = render_raw_with_state(
+        source,
+        mode,
+        question_headings,
+        used,
+        question_number,
+        paths,
+    );
     rendered.body = add_source_lines(&rendered.body, source);
     rendered
 }
@@ -317,13 +349,14 @@ pub(crate) fn render_raw_with_state(
     question_headings: &[String],
     used: &mut HashMap<String, usize>,
     question_number: &mut usize,
+    paths: &Paths,
 ) -> Rendered {
     let saved_replies = if mode == RenderMode::File {
         crate::replies::from_file_annotations(source).replies
     } else {
         Default::default()
     };
-    let mut highlighter = crate::highlight::Highlighter::new();
+    let mut highlighter = crate::highlight::Highlighter::with_paths(paths);
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
@@ -528,7 +561,7 @@ pub(crate) fn render_raw_with_state(
                 }
                 if safe_lang == "mermaid" {
                     let hash = crate::replies::source_hash(source_code.as_bytes());
-                    let diagram = if let Some(svg) = cached_mermaid(&source_code) {
+                    let diagram = if let Some(svg) = cached_mermaid(paths, &source_code) {
                         format!("<div class=\"mermaid-cached\">{svg}</div>")
                     } else {
                         format!(
@@ -624,14 +657,16 @@ pub fn client_editor_asset(cache: &Path) -> std::io::Result<std::path::PathBuf> 
     Ok(path)
 }
 
-fn page_css() -> String {
+fn page_css(paths: &Paths) -> String {
     let mut css = format!("{}{}", include_str!("page.css"), include_str!("client.css"));
-    if let Ok(settings) = crate::settings::Settings::load_default() {
+    if let Some(dir) = paths.config_dir()
+        && let Ok(settings) = crate::settings::Settings::load_from(&dir)
+    {
         css.push_str(&format!(
             ":root{{--page-font-size:{}px}}",
             settings.style.font_size
         ));
-        if let Some(custom) = settings.custom_css() {
+        if let Some(custom) = settings.custom_css(&dir) {
             css.push_str(&custom);
         }
     }
@@ -639,6 +674,10 @@ fn page_css() -> String {
 }
 
 pub fn page_with_meta(rendered: &Rendered, meta: &str) -> String {
+    page_with_paths(rendered, meta, &Paths::default())
+}
+
+pub fn page_with_paths(rendered: &Rendered, meta: &str, paths: &Paths) -> String {
     let items = rendered.toc.iter().enumerate().map(|(index, item)| {
         format!("<li class=\"depth-{}\"><a href=\"#{}\"><span class=\"num\">{:02}</span>{}</a></li>", item.depth, escape_html(&item.id), index + 1, escape_html(&item.text))
     }).collect::<String>();
@@ -673,14 +712,14 @@ pub fn page_with_meta(rendered: &Rendered, meta: &str) -> String {
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>{}</style></head><body><div class=\"{shell}\">{rail}<main class=\"content\"><article class=\"page\">{meta}{compact}{}</article></main></div><script type=\"application/json\" id=\"limpid-sources\">{}</script><script>{}</script></body></html>",
         escape_html(&rendered.title),
-        page_css(),
+        page_css(paths),
         rendered.body,
         sources,
         include_str!("page.js")
     )
 }
 
-pub fn externalize_assets(html: &str, cache: &Path) -> std::io::Result<String> {
+pub fn externalize_assets(html: &str, cache: &Path, paths: &Paths) -> std::io::Result<String> {
     let assets = cache.join("assets");
     fs::create_dir_all(&assets)?;
     let editor_name = client_editor_asset(cache)?
@@ -702,7 +741,7 @@ pub fn externalize_assets(html: &str, cache: &Path) -> std::io::Result<String> {
         None
     };
     let mut page = html.to_owned();
-    let css = page_css();
+    let css = page_css(paths);
     for (name, source, inline, reference) in [
         (
             "css",
@@ -761,7 +800,7 @@ mod tests {
     fn cached_pages_reference_shared_assets_and_exported_pages_remain_inline() {
         let page = page(&render_markdown("# Assets"));
         let cache = std::env::temp_dir().join(format!("limpid-assets-{}", std::process::id()));
-        let cached = externalize_assets(&page, &cache).unwrap();
+        let cached = externalize_assets(&page, &cache, &Paths::default()).unwrap();
         assert!(page.contains("<style>"));
         assert!(page.contains("<script>"));
         assert!(!cached.contains("<style>"));
@@ -791,7 +830,7 @@ mod tests {
         assert!(page.contains("graph TD; A--&gt;B"));
         let cache =
             std::env::temp_dir().join(format!("limpid-mermaid-assets-{}", std::process::id()));
-        let cached = externalize_assets(&page, &cache).unwrap();
+        let cached = externalize_assets(&page, &cache, &Paths::default()).unwrap();
         assert!(cached.contains("data-mermaid=\"assets/"));
         assert_eq!(std::fs::read_dir(cache.join("assets")).unwrap().count(), 4);
         std::fs::remove_dir_all(cache).unwrap();

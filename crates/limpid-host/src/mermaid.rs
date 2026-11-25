@@ -144,7 +144,7 @@ impl HelperSettings {
 
     /// Load from the user's `config.toml`; a missing file means defaults.
     pub fn load_default() -> Result<Self, Box<dyn Error>> {
-        let Some(directory) = limpid_core::settings::Settings::config_dir() else {
+        let Some(directory) = crate::paths().config_dir() else {
             return Ok(Self::default());
         };
         match fs::read_to_string(directory.join("config.toml")) {

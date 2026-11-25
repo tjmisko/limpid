@@ -15,6 +15,7 @@ pub mod highlight;
 pub mod html;
 pub mod math;
 pub mod opencode;
+pub mod paths;
 pub mod pi;
 pub mod render;
 pub mod replies;

@@ -184,8 +184,8 @@ fn cli_feedback(html: &Path) -> AgentReplies {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
         .args(["feedback", "--json"])
         .arg(html)
-        .env("XDG_CACHE_HOME", &cache)
-        .env("XDG_CONFIG_HOME", &cache)
+        .env(limpid_platform::dirs::CACHE_HOME, &cache)
+        .env(limpid_platform::dirs::CONFIG_HOME, &cache)
         .output()
         .unwrap();
     assert!(

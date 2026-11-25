@@ -26,6 +26,7 @@ name = "mermaid"
 required-features = ["webkit"]
 
 [dependencies]
+limpid-platform = { path = "../limpid-platform" }
 gtk4 = { version = "0.11.5", features = ["v4_20"], optional = true }
 webkit6 = { version = "0.6.1", optional = true }
 limpid-core = { path = "../limpid-core" }

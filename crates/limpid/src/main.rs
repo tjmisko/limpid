@@ -1,5 +1,5 @@
 use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
-use limpid_core::{render, settings::Settings};
+use limpid_core::{paths::Paths, render, settings::Settings};
 use std::{
     error::Error,
     ffi::OsStr,
@@ -111,9 +111,23 @@ fn choose_viewer(target: &Target, forced: Option<Viewer>) -> Result<Viewer, Stri
 }
 
 /// `limpid bridge serve`: the long-lived local hub plain `ssh` logins forward to.
+fn paths() -> Paths {
+    Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
 fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let limpid = std::env::current_exe()?;
-    Ok(limpid_core::bridge_serve::run(arguments, &limpid)?)
+    Ok(limpid_core::bridge_serve::run(
+        arguments,
+        &limpid,
+        &paths(),
+        limpid_platform::dirs::runtime().map(std::ffi::OsString::from),
+    )?)
 }
 
 /// `limpid recover`: list or print feedback saved here but not on the remote.
@@ -127,7 +141,8 @@ fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
                 .ok_or_else(|| format!("argument {argument:?} is not valid text"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let cache = limpid_core::bridge_serve::cache_dir()?;
+    let base = paths().cache.ok_or("a cache directory is required")?;
+    let cache = limpid_core::bridge_serve::cache_dir(&base)?;
     print!("{}", limpid_core::bridge_recover::run(&arguments, &cache)?);
     Ok(())
 }
@@ -292,12 +307,18 @@ fn export(target: &Target, out: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn render_markdown(source: &str) -> Result<String, Box<dyn Error>> {
-    let settings = Settings::load_default()?;
-    Ok(render::page(&render::render_with_questions(
+    let paths = paths();
+    let settings = match paths.config_dir() {
+        Some(dir) => Settings::load_from(&dir)?,
+        None => Settings::default(),
+    };
+    let rendered = render::render_with_paths(
         source,
         render::RenderMode::File,
         &settings.questions.headings,
-    )))
+        &paths,
+    );
+    Ok(render::page_with_paths(&rendered, "", &paths))
 }
 
 struct Opening {
@@ -329,8 +350,8 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
         stdin.write_all(b"\n")?;
         return Ok(());
     }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is required")?;
-    let socket = opening.viewer.socket(Path::new(&runtime), opening.scheme);
+    let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+    let socket = opening.viewer.socket(&runtime, opening.scheme);
     let mut child = launch_viewer(opening.viewer, &socket, opening.scheme)?;
     wait_socket(opening.viewer, &socket, &mut child)?;
     limpid_core::transport::send(&socket, &handoff)?;
@@ -401,7 +422,7 @@ fn host_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
             let cache = cache_dir()?;
             std::fs::create_dir_all(&cache)?;
             let path = cache.join(format!("page-{}.html", unique_suffix()?));
-            std::fs::write(&path, render::externalize_assets(&html, &cache)?)?;
+            std::fs::write(&path, render::externalize_assets(&html, &cache, &paths())?)?;
             let hash = source_path
                 .as_ref()
                 .map(|_| limpid_core::replies::source_hash(&bytes));
@@ -474,10 +495,9 @@ fn scheme_flag(scheme: Scheme) -> &'static str {
 }
 
 fn cache_dir() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(base) = std::env::var_os("XDG_CACHE_HOME") {
-        return Ok(PathBuf::from(base).join("limpid"));
-    }
-    Ok(PathBuf::from(std::env::var_os("HOME").ok_or("HOME is required")?).join(".cache/limpid"))
+    paths()
+        .cache_dir()
+        .ok_or_else(|| "a cache directory is required".into())
 }
 
 fn launch_viewer(

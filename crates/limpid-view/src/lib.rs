@@ -7,6 +7,7 @@ pub mod layout;
 pub mod nav;
 pub mod page;
 pub mod paint;
+pub mod paths;
 pub mod serve;
 pub mod shell;
 pub mod snapshot;

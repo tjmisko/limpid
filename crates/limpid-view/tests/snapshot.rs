@@ -21,7 +21,7 @@ fn scratch(name: &str) -> PathBuf {
 fn run(args: &[&str], config: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_limpid-view"))
         .args(args)
-        .env("XDG_CONFIG_HOME", config)
+        .env(limpid_platform::dirs::CONFIG_HOME, config)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .output()

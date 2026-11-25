@@ -188,11 +188,7 @@ const FRAME_RADIUS: f32 = 10.0;
 
 /// The cache directory Mermaid helpers write to.
 pub fn mermaid_root() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("limpid").join("mermaid"))
+    crate::paths::paths().mermaid_dir()
 }
 
 /// A hash that is plain hex cannot name a path outside the cache.
@@ -264,7 +260,7 @@ pub fn lay_math(
 }
 
 fn math_media(cx: &Cx, flow: Flow, hash: &str) -> Option<(MediaBox, f32)> {
-    let rendered = limpid_core::math::cached(hash)?;
+    let rendered = crate::paths::cached_math(hash)?;
     let valid = |value: f32| value.is_finite() && value > 0.0;
     if !valid(rendered.width) || !valid(rendered.height) {
         return None;
@@ -467,7 +463,7 @@ pub fn paint_typeset_math(
         );
         let key = svg::hash_bytes(format!("math:{}", formula.hash).as_bytes());
         let Some(pixmap) = svg::raster_mask(key, width_px, height_px, ink, budget, || {
-            let rendered = limpid_core::math::cached(&formula.hash)?;
+            let rendered = crate::paths::cached_math(&formula.hash)?;
             read_capped(&rendered.svg, 64 * 1024 * 1024)
         }) else {
             continue;

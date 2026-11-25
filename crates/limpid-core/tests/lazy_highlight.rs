@@ -4,6 +4,7 @@
 
 use limpid_core::doc::{Block, BlockKind, Mode, parse};
 use limpid_core::highlight::{Highlighter, highlight_spans};
+use limpid_core::paths::Paths;
 use limpid_core::render::{self, RenderMode};
 use limpid_core::settings::Settings;
 use std::sync::{Mutex, MutexGuard};
@@ -39,9 +40,23 @@ fn hl_classes_in_html(html: &str) -> Vec<String> {
     classes
 }
 
+fn paths() -> Paths {
+    Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
 fn rust_installed() -> bool {
-    limpid_core::grammars::grammar_dir()
-        .map(|dir| dir.join("rust.so").is_file())
+    paths()
+        .data_dir()
+        .map(|dir| {
+            limpid_core::grammars::grammar_dir(&dir)
+                .join("rust.so")
+                .is_file()
+        })
         .unwrap_or(false)
 }
 
@@ -76,7 +91,7 @@ fn should_not_construct_a_highlighter_when_parsing_and_should_leave_spans_empty(
     }
     assert_eq!(Highlighter::constructed_count(), before);
 
-    let mut highlighter = Highlighter::new();
+    let mut highlighter = Highlighter::with_paths(&paths());
     assert_eq!(Highlighter::constructed_count(), before + 1);
     let _ = highlight_spans("rust", "fn x() {}", &mut highlighter);
     assert_eq!(Highlighter::constructed_count(), before + 1);
@@ -102,10 +117,15 @@ fn should_yield_the_html_emitters_classes_when_highlighting_rust() {
     let BlockKind::Code { lang, text, .. } = &doc.blocks[0].kind else {
         panic!("{:?}", doc.blocks);
     };
-    let mut highlighter = Highlighter::new();
+    let mut highlighter = Highlighter::with_paths(&paths());
     let spans = highlight_spans(lang.as_deref().unwrap(), text, &mut highlighter);
     assert!(!spans.is_empty());
-    let rendered = render::render(RUST_FENCE, RenderMode::File);
+    let rendered = render::render_with_paths(
+        RUST_FENCE,
+        RenderMode::File,
+        &limpid_core::settings::Questions::default().headings,
+        &paths(),
+    );
     let from_spans: Vec<_> = spans.iter().map(|span| span.class.clone()).collect();
     assert_eq!(from_spans, hl_classes_in_html(&rendered.body));
     for span in &spans {
@@ -122,7 +142,7 @@ fn should_find_the_keyword_range_when_highlighting_a_rust_function() {
     if !rust_installed() {
         return;
     }
-    let mut highlighter = Highlighter::new();
+    let mut highlighter = Highlighter::with_paths(&paths());
     let spans = highlight_spans("rust", "fn main() {}", &mut highlighter);
     assert!(
         spans
@@ -135,7 +155,7 @@ fn should_find_the_keyword_range_when_highlighting_a_rust_function() {
 #[test]
 fn should_return_no_spans_when_language_is_unknown_or_source_is_empty() {
     let _guard = serial();
-    let mut highlighter = Highlighter::new();
+    let mut highlighter = Highlighter::with_paths(&paths());
     assert!(highlight_spans("no-such-language", "<b>x</b>", &mut highlighter).is_empty());
     assert!(highlight_spans("", "x", &mut highlighter).is_empty());
     assert!(highlight_spans("rust", "", &mut highlighter).is_empty());
@@ -147,7 +167,7 @@ fn should_reuse_the_highlighter_when_called_repeatedly() {
     if !rust_installed() {
         return;
     }
-    let mut highlighter = Highlighter::new();
+    let mut highlighter = Highlighter::with_paths(&paths());
     let first = highlight_spans("rust", "let x = 1;", &mut highlighter);
     let second = highlight_spans("rs", "let x = 1;", &mut highlighter);
     assert_eq!(first, second);
@@ -160,6 +180,10 @@ fn should_emit_highlight_classes_when_the_page_is_rendered_from_a_doc() {
         return;
     }
     let doc = parse(RUST_FENCE, Mode::File, &Settings::default());
-    let html = limpid_core::html::emit(&doc, &limpid_core::html::EmitOptions::default());
+    let html = limpid_core::html::emit_with_paths(
+        &doc,
+        &limpid_core::html::EmitOptions::default(),
+        &paths(),
+    );
     assert!(html.contains("hl-"), "{html}");
 }

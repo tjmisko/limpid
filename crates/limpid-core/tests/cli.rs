@@ -45,8 +45,8 @@ fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
             }
             command
                 .arg(&markdown)
-                .env("XDG_CONFIG_HOME", &root)
-                .env("XDG_CACHE_HOME", &root)
+                .env(limpid_platform::dirs::CONFIG_HOME, &root)
+                .env(limpid_platform::dirs::CACHE_HOME, &root)
                 .output()
                 .unwrap()
         };
@@ -74,8 +74,8 @@ fn pi_command_writes_page_and_metadata() {
     fs::create_dir_all(&temp).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
         .args(["pi", "0"])
-        .env("XDG_CACHE_HOME", &temp)
-        .env("XDG_CONFIG_HOME", &temp)
+        .env(limpid_platform::dirs::CACHE_HOME, &temp)
+        .env(limpid_platform::dirs::CONFIG_HOME, &temp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -117,8 +117,8 @@ fn claude_read_uses_latest_completed_turn_and_ignores_read_invocation() {
     fs::create_dir_all(&temp).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
         .args(["claude", "0"])
-        .env("XDG_CACHE_HOME", &temp)
-        .env("XDG_CONFIG_HOME", &temp)
+        .env(limpid_platform::dirs::CACHE_HOME, &temp)
+        .env(limpid_platform::dirs::CONFIG_HOME, &temp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -197,8 +197,8 @@ fn claude_read_keeps_outcome_answer_before_background_agent_followup() {
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
             .args(["claude", spec])
-            .env("XDG_CACHE_HOME", &temp)
-            .env("XDG_CONFIG_HOME", &temp)
+            .env(limpid_platform::dirs::CACHE_HOME, &temp)
+            .env(limpid_platform::dirs::CONFIG_HOME, &temp)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -261,8 +261,8 @@ fn codex_command_selects_fixture_turn_and_records_source() {
         .args(["codex", "0"])
         .env("CODEX_HOME", &temp)
         .env("CODEX_THREAD_ID", "x")
-        .env("XDG_CACHE_HOME", &temp)
-        .env("XDG_CONFIG_HOME", &temp)
+        .env(limpid_platform::dirs::CACHE_HOME, &temp)
+        .env(limpid_platform::dirs::CONFIG_HOME, &temp)
         .output()
         .unwrap();
     assert!(
@@ -299,8 +299,8 @@ fn pi_page_path_is_stable_and_session_specific() {
         let input = serde_json::json!({"model": "test", "session_id": session, "branch": branch});
         let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
             .args(["pi", "0"])
-            .env("XDG_CACHE_HOME", &temp)
-            .env("XDG_CONFIG_HOME", &temp)
+            .env(limpid_platform::dirs::CACHE_HOME, &temp)
+            .env(limpid_platform::dirs::CONFIG_HOME, &temp)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -355,7 +355,7 @@ fn feedback_reads_agent_pages_and_file_annotations() {
         Command::new(env!("CARGO_BIN_EXE_limpid-core"))
             .arg("feedback")
             .args(args)
-            .env("XDG_CACHE_HOME", &temp)
+            .env(limpid_platform::dirs::CACHE_HOME, &temp)
             .output()
             .unwrap()
     };
@@ -425,7 +425,7 @@ fn feedback_resolves_sessions_and_reports_empty_and_unknown() {
         Command::new(env!("CARGO_BIN_EXE_limpid-core"))
             .arg("feedback")
             .args(args)
-            .env("XDG_CACHE_HOME", &temp)
+            .env(limpid_platform::dirs::CACHE_HOME, &temp)
             .output()
             .unwrap()
     };
@@ -454,7 +454,7 @@ fn invalid_utf8_file_is_rejected_before_rendering() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
         .arg("render")
         .arg(&source)
-        .env("XDG_CACHE_HOME", &temp)
+        .env(limpid_platform::dirs::CACHE_HOME, &temp)
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -475,8 +475,8 @@ fn render_command_writes_cached_page_with_shared_assets() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
         .arg("render")
         .arg(&source)
-        .env("XDG_CACHE_HOME", &temp)
-        .env("XDG_CONFIG_HOME", &temp)
+        .env(limpid_platform::dirs::CACHE_HOME, &temp)
+        .env(limpid_platform::dirs::CONFIG_HOME, &temp)
         .output()
         .unwrap();
     assert!(

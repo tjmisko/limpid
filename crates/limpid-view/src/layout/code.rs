@@ -43,7 +43,8 @@ fn highlight_on_demand(lang: Option<&str>, text: &str) -> Vec<HlSpan> {
     HIGHLIGHTED_BLOCKS.with(|count| count.set(count.get() + 1));
     HIGHLIGHTER.with(|slot| {
         let mut slot = slot.borrow_mut();
-        let highlighter = slot.get_or_insert_with(Highlighter::new);
+        let highlighter =
+            slot.get_or_insert_with(|| Highlighter::with_paths(&crate::paths::paths()));
         highlight_spans(language, text, highlighter)
     })
 }

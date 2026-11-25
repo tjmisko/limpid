@@ -39,7 +39,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn link_wayland(runtime: &Path) {
     if let (Some(display), Some(real)) = (
         std::env::var_os("WAYLAND_DISPLAY"),
-        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os(limpid_platform::dirs::RUNTIME_DIR),
     ) {
         let target = Path::new(&real).join(&display);
         let link = runtime.join(&display);
@@ -61,7 +61,7 @@ impl Host {
         link_wayland(runtime);
         let mut child = Command::new(env!("CARGO_BIN_EXE_limpid-host"))
             .arg(scheme)
-            .env("XDG_RUNTIME_DIR", runtime)
+            .env(limpid_platform::dirs::RUNTIME_DIR, runtime)
             // Keeps test windows on a hidden workspace under a compositor
             // rule that matches this class (see bench/NOTES.md).
             .env("LIMPID_WINDOW_CLASS", "limpid-test")
@@ -390,7 +390,12 @@ fn watched_markdown_reloads_after_an_edit() {
     let page = runtime.join("watch.html");
     fs::write(
         &page,
-        limpid_core::render::externalize_assets(&html, &runtime).unwrap(),
+        limpid_core::render::externalize_assets(
+            &html,
+            &runtime,
+            &limpid_core::paths::Paths::default(),
+        )
+        .unwrap(),
     )
     .unwrap();
     let hash = limpid_core::replies::source_hash(&fs::read(&source).unwrap());

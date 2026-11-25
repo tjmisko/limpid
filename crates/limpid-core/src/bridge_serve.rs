@@ -20,6 +20,7 @@ use crate::{
     bridge::Hub,
     bridge_import::{Importer, LauncherOpener},
     bridge_push::PushService,
+    paths::Paths,
     transport::Scheme,
 };
 use std::{
@@ -127,12 +128,8 @@ pub fn private_directory(runtime: Option<OsString>) -> Result<PathBuf, String> {
 }
 
 /// Where this machine keeps the pages it imported from remote logins.
-pub fn cache_dir() -> Result<PathBuf, String> {
-    if let Some(base) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(base).join("limpid/remote"));
-    }
-    let home = std::env::var_os("HOME").ok_or("HOME is required")?;
-    Ok(PathBuf::from(home).join(".cache/limpid/remote"))
+pub fn cache_dir(base: &Path) -> Result<PathBuf, String> {
+    Ok(base.join("limpid/remote"))
 }
 
 /// Mark a passed descriptor close-on-exec so the viewers this hub starts do
@@ -157,7 +154,12 @@ pub fn socket_paths(runtime: Option<OsString>) -> Result<(PathBuf, PathBuf), Str
 
 /// Serve until killed. `limpid` is the program the importer launches to open
 /// each page.
-pub fn run(args: &[OsString], limpid: &Path) -> Result<(), String> {
+pub fn run(
+    args: &[OsString],
+    limpid: &Path,
+    paths: &Paths,
+    runtime: Option<OsString>,
+) -> Result<(), String> {
     let scheme = parse_args(args)?;
     let activated = activated_fd(
         std::env::var("LISTEN_PID").ok().as_deref(),
@@ -171,7 +173,7 @@ pub fn run(args: &[OsString], limpid: &Path) -> Result<(), String> {
         std::env::remove_var("LISTEN_FDS");
         std::env::remove_var("LISTEN_FDNAMES");
     }
-    let (hub_path, save_path) = socket_paths(std::env::var_os("XDG_RUNTIME_DIR"))?;
+    let (hub_path, save_path) = socket_paths(runtime)?;
     let listener = match activated {
         Some(fd) => {
             close_on_exec(fd)?;
@@ -181,9 +183,13 @@ pub fn run(args: &[OsString], limpid: &Path) -> Result<(), String> {
         }
         None => bind_fresh(&hub_path)?,
     };
+    let cache = paths
+        .cache
+        .as_deref()
+        .ok_or("a cache directory is required")?;
     let importer = Arc::new(
         Importer::new(
-            cache_dir()?,
+            cache_dir(cache)?,
             scheme,
             Arc::new(LauncherOpener::new(limpid.to_path_buf())),
         )

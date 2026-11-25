@@ -31,19 +31,6 @@ impl Cache {
         Self { root: root.into() }
     }
 
-    /// `$XDG_CACHE_HOME/limpid/math`, else `~/.cache/limpid/math`.
-    pub fn default_root() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-        Some(base.join("limpid").join("math"))
-    }
-
-    pub fn open_default() -> Option<Self> {
-        Self::default_root().map(Self::new)
-    }
-
     pub fn root(&self) -> &Path {
         &self.root
     }

@@ -103,7 +103,7 @@ fn init() {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         // SAFETY: runs once, before any test of this binary reads the variable.
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &root) };
+        unsafe { std::env::set_var(limpid_platform::dirs::CACHE_HOME, &root) };
         let settings = Settings::default();
         for name in ["math.md", "mermaid.md"] {
             let doc = parse(&fixture(name), Mode::File, &settings);

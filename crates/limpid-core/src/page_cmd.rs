@@ -1,6 +1,7 @@
 use limpid_core::{
     bridge_push::{PUSH_WAIT, PushRequest, request_push},
     doc::{self, Block, BlockKind},
+    paths::Paths,
     replies::{self, Delivery},
     transport::{Handoff, Scheme},
 };
@@ -14,12 +15,12 @@ use std::{
 const USAGE: &str =
     "usage: limpid-core page blocks|save|review|deliver|send|close|export PAGE [FILE]";
 
-pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+pub fn run(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     let (Some(op), Some(page)) = (args.first().and_then(|a| a.to_str()), args.get(1)) else {
         return Err(USAGE.into());
     };
     let rest = &args[2..];
-    let mut page = Page::open(Path::new(page))?;
+    let mut page = Page::open_with_paths(paths, Path::new(page))?;
     match op {
         "blocks" => {
             no_file(rest)?;
@@ -40,11 +41,11 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
                 return Err("no feedback to deliver".into());
             }
             let message = replies::compose_review(&page.request, &page.title)?;
-            replies::deliver_or_wake(&page.request, &message)?;
+            replies::deliver_or_wake(&page.paths, &page.request, &message)?;
         }
         // A reviewed message, sent as written.
         "send" => {
-            replies::deliver_or_wake(&page.request, read_file(rest)?.trim_end())?;
+            replies::deliver_or_wake(&page.paths, &page.request, read_file(rest)?.trim_end())?;
             replies::record_delivered(&page.request)?;
         }
         "close" => {
@@ -56,7 +57,10 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
         }
         "export" => {
             no_file(rest)?;
-            let settings = limpid_core::settings::Settings::load_default()?;
+            let settings = match page.paths.config_dir() {
+                Some(dir) => limpid_core::settings::Settings::load_from(&dir)?,
+                None => limpid_core::settings::Settings::default(),
+            };
             let path = replies::export_feedback(
                 &page.request,
                 &page.title,
@@ -93,7 +97,7 @@ fn no_file(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
 
 fn save(page: &mut Page, value: &Value) -> Result<Value, Box<dyn Error>> {
     let old = replies::saved_replies(&page.request)?.comments;
-    replies::save_pending(&mut page.request, value)?;
+    replies::save_pending(&page.paths, &mut page.request, value)?;
     let new = replies::saved_replies(&page.request)?.comments;
     let mut mapping = Map::new();
     let mut used = BTreeSet::new();
@@ -162,7 +166,10 @@ fn close(page: &mut Page) -> Result<(), Box<dyn Error>> {
         println!("{}", reply.describe());
         return Ok(());
     }
-    let settings = limpid_core::settings::Settings::load_default()?;
+    let settings = match page.paths.config_dir() {
+        Some(dir) => limpid_core::settings::Settings::load_from(&dir)?,
+        None => limpid_core::settings::Settings::default(),
+    };
     match replies::deliver_changed_with(&page.request, &page.title, &settings.reply.command)? {
         Delivery::Sent => println!("Sent"),
         Delivery::Unchanged => println!("already delivered"),
@@ -172,6 +179,7 @@ fn close(page: &mut Page) -> Result<(), Box<dyn Error>> {
 }
 
 struct Page {
+    paths: Paths,
     request: Handoff,
     markdown: PathBuf,
     mode: doc::Mode,
@@ -182,7 +190,12 @@ struct Page {
 impl Page {
     /// An agent page (`X.md` or `X.html` beside `X.meta.json`) or a Markdown file.
     /// Agent pages keep feedback in `X.replies.json`, as the native viewer does.
+    #[cfg(test)]
     fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
+        Self::open_with_paths(&Paths::default(), path)
+    }
+
+    fn open_with_paths(paths: &Paths, path: &Path) -> Result<Self, Box<dyn Error>> {
         let meta_path = path.with_extension("meta.json");
         if meta_path.exists() {
             let meta: Value = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
@@ -194,6 +207,7 @@ impl Page {
                 .unwrap_or_else(|| stem(path));
             let markdown = path.with_extension("md");
             return Ok(Self {
+                paths: paths.clone(),
                 request: handoff(markdown.clone(), None),
                 markdown,
                 mode: doc::Mode::Agent,
@@ -208,6 +222,7 @@ impl Page {
         let text = std::fs::read_to_string(&source)?;
         let request = handoff(source.clone(), Some((source.clone(), &text)));
         Ok(Self {
+            paths: paths.clone(),
             request,
             markdown: source.clone(),
             mode: doc::Mode::File,
@@ -218,7 +233,10 @@ impl Page {
 
     fn blocks(&self) -> Result<Value, Box<dyn Error>> {
         let source = std::fs::read_to_string(&self.markdown)?;
-        let settings = limpid_core::settings::Settings::load_default()?;
+        let settings = match self.paths.config_dir() {
+            Some(dir) => limpid_core::settings::Settings::load_from(&dir)?,
+            None => limpid_core::settings::Settings::default(),
+        };
         let parsed = doc::parse(&source, self.mode, &settings);
         let mut out = Vec::new();
         flatten(&parsed.blocks, &source, 0, &mut out);

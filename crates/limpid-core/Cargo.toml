@@ -19,3 +19,9 @@ toml.workspace = true
 tree-sitter = "0.25.10"
 tree-sitter-highlight = "0.25.10"
 tree-sitter-language = "0.1.9"
+
+[target.'cfg(unix)'.dependencies]
+limpid-platform = { path = "../limpid-platform" }
+
+[dev-dependencies]
+limpid-platform = { path = "../limpid-platform" }

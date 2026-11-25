@@ -1,4 +1,4 @@
-use crate::{doc::HlSpan, grammars, render::escape_html};
+use crate::{doc::HlSpan, grammars, paths::Paths, render::escape_html};
 use libloading::Library;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -60,6 +60,10 @@ impl Highlighter {
     }
 
     pub fn new() -> Self {
+        Self::with_paths(&Paths::default())
+    }
+
+    pub fn with_paths(paths: &Paths) -> Self {
         CONSTRUCTED.fetch_add(1, Ordering::SeqCst);
         let aliases: HashMap<String, String> = grammars::catalog()
             .map(|catalog| {
@@ -80,8 +84,9 @@ impl Highlighter {
             .unwrap_or_default();
         // A configured grammar list limits which languages highlight; an
         // unreadable config leaves every installed grammar available.
-        let enabled = crate::settings::Settings::load_default()
-            .ok()
+        let enabled = paths
+            .config_dir()
+            .and_then(|dir| crate::settings::Settings::load_from(&dir).ok())
             .map(|settings| {
                 settings
                     .highlight
@@ -91,7 +96,7 @@ impl Highlighter {
                     .collect::<BTreeSet<_>>()
             });
         Self {
-            directory: grammars::grammar_dir().ok(),
+            directory: paths.data_dir().map(|dir| grammars::grammar_dir(&dir)),
             aliases,
             enabled,
             loaded: HashMap::new(),

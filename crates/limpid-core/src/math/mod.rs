@@ -12,6 +12,7 @@ pub mod mathjax;
 pub mod svgmeta;
 pub mod typst;
 
+use crate::paths::Paths;
 use cache::Cache;
 use pulldown_cmark::{Event, Options, Parser};
 use serde::{Deserialize, Serialize};
@@ -235,6 +236,14 @@ pub fn select(settings: &MathSettings) -> Option<Box<dyn Backend>> {
 
 /// `select` with an explicit `PATH` instead of the process one.
 pub fn select_with_path(settings: &MathSettings, path: Option<&OsStr>) -> Option<Box<dyn Backend>> {
+    select_with_path_and_config(settings, path, None)
+}
+
+fn select_with_path_and_config(
+    settings: &MathSettings,
+    path: Option<&OsStr>,
+    config_dir: Option<&Path>,
+) -> Option<Box<dyn Backend>> {
     let latex = || -> Box<dyn Backend> {
         Box::new(latex::LatexBackend::new(
             settings.clone(),
@@ -248,7 +257,10 @@ pub fn select_with_path(settings: &MathSettings, path: Option<&OsStr>) -> Option
         ))
     };
     let mathjax = || -> Box<dyn Backend> {
-        Box::new(mathjax::MathJaxBackend::new(view_font_size(), settings))
+        Box::new(mathjax::MathJaxBackend::new(
+            view_font_size(config_dir),
+            settings,
+        ))
     };
     let candidates: Vec<Box<dyn Backend>> = match settings.backend.as_str() {
         "auto" => vec![latex(), typst(), mathjax()],
@@ -264,8 +276,9 @@ pub fn select_with_path(settings: &MathSettings, path: Option<&OsStr>) -> Option
 
 /// `view.font_size` from the settings file, which sets the size of an `ex` for
 /// MathJax; the default when the file is absent or unreadable.
-fn view_font_size() -> f32 {
-    crate::settings::Settings::load_default()
+fn view_font_size(config_dir: Option<&Path>) -> f32 {
+    config_dir
+        .and_then(|dir| crate::settings::Settings::load_from(dir).ok())
         .map(|settings| settings.view.font_size as f32)
         .unwrap_or(mathjax::DEFAULT_FONT_SIZE_PX)
 }
@@ -279,16 +292,17 @@ pub struct Report {
 }
 
 /// The cached render of `hash` in the default cache, if any.
-pub fn cached(hash: &str) -> Option<Rendered> {
-    Cache::open_default()?.get(hash)
+pub fn cached(paths: &Paths, hash: &str) -> Option<Rendered> {
+    Cache::new(paths.math_dir()?).get(hash)
 }
 
 /// Typeset every formula that is not cached yet, into the default cache.
-pub fn render_missing(formulas: &[Formula], settings: &MathSettings) -> Report {
-    let Some(cache) = Cache::open_default() else {
-        return failure_report(formulas, "HOME or XDG_CACHE_HOME is required");
+pub fn render_missing(paths: &Paths, formulas: &[Formula], settings: &MathSettings) -> Report {
+    let Some(root) = paths.math_dir() else {
+        return failure_report(formulas, "a cache directory is required");
     };
-    let backend = select(settings);
+    let cache = Cache::new(root);
+    let backend = select_with_path_and_config(settings, None, paths.config_dir().as_deref());
     render_missing_with(&cache, backend.as_deref(), formulas, settings)
 }
 

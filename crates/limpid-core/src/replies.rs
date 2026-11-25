@@ -1,3 +1,4 @@
+use crate::paths::Paths;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -828,6 +829,7 @@ use crate::transport::{FeedbackSignal, Handoff, send_feedback};
 use std::error::Error;
 
 pub fn save_reply(
+    paths: &Paths,
     request: &mut Handoff,
     field: &str,
     text: &str,
@@ -845,20 +847,26 @@ pub fn save_reply(
         let revision = FileRevision::open_checked(source, hash)?;
         revision.upsert_reply(end, field, text)?;
         let updated = fs::read_to_string(source)?;
-        let settings = crate::settings::Settings::load_default()?;
-        let rendered = crate::render::render_with_questions(
+        let config_dir = paths.config_dir();
+        let settings = config_dir
+            .as_deref()
+            .map(crate::settings::Settings::load_from)
+            .transpose()?
+            .unwrap_or_default();
+        let rendered = crate::render::render_with_paths(
             &updated,
             crate::render::RenderMode::File,
             &settings.questions.headings,
+            paths,
         );
-        let html = crate::render::page(&rendered);
+        let html = crate::render::page_with_paths(&rendered, "", paths);
         let cache = request
             .path
             .parent()
             .ok_or("page has no parent directory")?;
         fs::write(
             &request.path,
-            crate::render::externalize_assets(&html, cache)?,
+            crate::render::externalize_assets(&html, cache, paths)?,
         )?;
         request.source_hash = Some(source_hash(updated.as_bytes()));
         return Ok(true);
@@ -870,7 +878,9 @@ pub fn save_reply(
     Ok(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn save_comment(
+    paths: &Paths,
     request: &mut Handoff,
     range: &str,
     turn: &str,
@@ -885,20 +895,26 @@ pub fn save_comment(
         let revision = FileRevision::open_checked(source, hash)?;
         revision.insert_after(end, FileAnnotation::Comment { text })?;
         let updated = fs::read_to_string(source)?;
-        let settings = crate::settings::Settings::load_default()?;
-        let rendered = crate::render::render_with_questions(
+        let config_dir = paths.config_dir();
+        let settings = config_dir
+            .as_deref()
+            .map(crate::settings::Settings::load_from)
+            .transpose()?
+            .unwrap_or_default();
+        let rendered = crate::render::render_with_paths(
             &updated,
             crate::render::RenderMode::File,
             &settings.questions.headings,
+            paths,
         );
-        let html = crate::render::page(&rendered);
+        let html = crate::render::page_with_paths(&rendered, "", paths);
         let cache = request
             .path
             .parent()
             .ok_or("page has no parent directory")?;
         fs::write(
             &request.path,
-            crate::render::externalize_assets(&html, cache)?,
+            crate::render::externalize_assets(&html, cache, paths)?,
         )?;
         request.source_hash = Some(source_hash(updated.as_bytes()));
         return Ok(true);
@@ -1167,6 +1183,7 @@ pub fn compose_pending(
 }
 
 pub fn save_pending(
+    paths: &Paths,
     request: &mut Handoff,
     value: &serde_json::Value,
 ) -> Result<bool, Box<dyn Error>> {
@@ -1227,7 +1244,7 @@ pub fn save_pending(
         }
         let revision = FileRevision::open_checked(&source, &hash)?;
         revision.apply(&edits)?;
-        rerender_file(request, &source)?;
+        rerender_file(paths, request, &source)?;
         Ok(true)
     } else {
         let mut saved = read_annotations_file(&request.path)?;
@@ -1252,27 +1269,37 @@ pub fn parse_range(range: &str) -> Result<(usize, usize), Box<dyn Error>> {
     Ok((start.parse()?, end.parse()?))
 }
 
-pub fn rerender_file(request: &mut Handoff, source: &Path) -> Result<(), Box<dyn Error>> {
+pub fn rerender_file(
+    paths: &Paths,
+    request: &mut Handoff,
+    source: &Path,
+) -> Result<(), Box<dyn Error>> {
     let updated = fs::read_to_string(source)?;
     if request.path == source {
         // The page is the Markdown itself (the native viewer): nothing to render.
         request.source_hash = Some(source_hash(updated.as_bytes()));
         return Ok(());
     }
-    let settings = crate::settings::Settings::load_default()?;
-    let rendered = crate::render::render_with_questions(
+    let config_dir = paths.config_dir();
+    let settings = config_dir
+        .as_deref()
+        .map(crate::settings::Settings::load_from)
+        .transpose()?
+        .unwrap_or_default();
+    let rendered = crate::render::render_with_paths(
         &updated,
         crate::render::RenderMode::File,
         &settings.questions.headings,
+        paths,
     );
-    let html = crate::render::page(&rendered);
+    let html = crate::render::page_with_paths(&rendered, "", paths);
     let cache = request
         .path
         .parent()
         .ok_or("page has no parent directory")?;
     fs::write(
         &request.path,
-        crate::render::externalize_assets(&html, cache)?,
+        crate::render::externalize_assets(&html, cache, paths)?,
     )?;
     request.source_hash = Some(source_hash(updated.as_bytes()));
     Ok(())
@@ -1285,9 +1312,20 @@ pub fn wake_message(page: &Path, message: &str) -> String {
     )
 }
 
-pub fn deliver_or_wake(request: &Handoff, message: &str) -> Result<(), Box<dyn Error>> {
-    let settings = crate::settings::Settings::load_default()?;
+pub fn deliver_or_wake(
+    paths: &Paths,
+    request: &Handoff,
+    message: &str,
+) -> Result<(), Box<dyn Error>> {
+    let settings = load_settings(paths)?;
     deliver_or_wake_with(request, message, &settings.reply.command)
+}
+
+fn load_settings(paths: &Paths) -> Result<crate::settings::Settings, Box<dyn Error>> {
+    match paths.config_dir() {
+        Some(dir) => crate::settings::Settings::load_from(&dir),
+        None => Ok(crate::settings::Settings::default()),
+    }
 }
 
 /// A page imported over the bridge is a read-only preview until the return
@@ -1325,8 +1363,8 @@ pub fn deliver_or_wake_with(
     deliver_with_command(request, message, command)
 }
 
-pub fn deliver(request: &Handoff, message: &str) -> Result<(), Box<dyn Error>> {
-    let settings = crate::settings::Settings::load_default()?;
+pub fn deliver(paths: &Paths, request: &Handoff, message: &str) -> Result<(), Box<dyn Error>> {
+    let settings = load_settings(paths)?;
     deliver_with_command(request, message, &settings.reply.command)
 }
 
@@ -1889,8 +1927,20 @@ mod tests {
             source_backed: false,
         };
 
-        assert!(!save_reply(&mut request, "q1", "Use SQLite", "10-20").unwrap());
-        assert!(!save_comment(&mut request, "30-40", "t0", "quoted", "Check size", 3, 4).unwrap());
+        assert!(!save_reply(&Paths::default(), &mut request, "q1", "Use SQLite", "10-20").unwrap());
+        assert!(
+            !save_comment(
+                &Paths::default(),
+                &mut request,
+                "30-40",
+                "t0",
+                "quoted",
+                "Check size",
+                3,
+                4
+            )
+            .unwrap()
+        );
         let stored = read_annotations_file(&page).unwrap();
         assert_eq!(stored.replies["q1"], "Use SQLite");
         assert_eq!(stored.comments["t0:30-40"].text, "Check size");
@@ -2026,7 +2076,7 @@ mod tests {
             "replies": {"q1": "SQLite", "q9": "new"},
             "comments": [{"src": "10-20", "turn": "turn-0", "lineStart": 1, "lineEnd": 2, "quote": "q", "text": "fix"}],
         });
-        assert!(!save_pending(&mut request, &value).unwrap());
+        assert!(!save_pending(&Paths::default(), &mut request, &value).unwrap());
         let saved = read_annotations_file(&page).unwrap();
         assert_eq!(saved.replies["q1"], "SQLite");
         assert_eq!(saved.replies["q9"], "new");
@@ -2087,7 +2137,7 @@ mod tests {
                 {"src": format!("0-{}", markdown.len()), "turn": "", "lineStart": 7, "lineEnd": 7, "quote": "Tail.", "text": "tail note"},
             ],
         });
-        assert!(save_pending(&mut request, &value).unwrap());
+        assert!(save_pending(&Paths::default(), &mut request, &value).unwrap());
         assert!(
             fs::read_to_string(&page)
                 .unwrap()
@@ -2103,6 +2153,7 @@ mod tests {
         fs::write(&source, format!("{saved}\nexternal\n")).unwrap();
         assert!(
             save_pending(
+                &Paths::default(),
                 &mut request,
                 &serde_json::json!({"replies": {"q1": "later"}, "comments": []})
             )
@@ -2138,7 +2189,7 @@ mod tests {
             "comments": [{"key": format!("file:{start}-{end}"), "src": format!("{start}-{end}"), "turn": "", "text": "Edited", "quote": "Body."}],
             "deletions": [],
         });
-        assert!(save_pending(&mut request, &value).unwrap());
+        assert!(save_pending(&Paths::default(), &mut request, &value).unwrap());
         let saved = fs::read_to_string(&source).unwrap();
         assert_eq!(saved.matches("<!-- limpid comment").count(), 1);
         assert_eq!(
@@ -2158,7 +2209,7 @@ mod tests {
             "comments": [],
             "deletions": [format!("file:{start}-{end}")],
         });
-        assert!(save_pending(&mut request, &value).unwrap());
+        assert!(save_pending(&Paths::default(), &mut request, &value).unwrap());
         let saved = fs::read_to_string(&source).unwrap();
         assert!(!saved.contains("limpid comment"));
         fs::remove_dir_all(directory).unwrap();
@@ -2186,6 +2237,7 @@ mod tests {
         };
         assert!(
             save_reply(
+                &Paths::default(),
                 &mut request,
                 "q1",
                 "SQLite",
@@ -2198,7 +2250,7 @@ mod tests {
                 .unwrap()
                 .contains("class=\"question-reply\" aria-label=\"Reply\">SQLite</div>")
         );
-        assert!(save_reply(&mut request, "q1", "Postgres", "0-0").unwrap());
+        assert!(save_reply(&Paths::default(), &mut request, "q1", "Postgres", "0-0").unwrap());
         let saved = fs::read_to_string(&source).unwrap();
         assert_eq!(saved.matches("<!-- limpid reply q1").count(), 1);
         assert_eq!(from_file_annotations(&saved).replies["q1"], "Postgres");
@@ -2208,7 +2260,7 @@ mod tests {
                 .contains("q1: Postgres")
         );
         fs::write(&source, format!("{saved}\nExternal edit\n")).unwrap();
-        assert!(save_reply(&mut request, "q1", "stale", "0-0").is_err());
+        assert!(save_reply(&Paths::default(), &mut request, "q1", "stale", "0-0").is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -2266,7 +2318,7 @@ mod tests {
             source_backed: false,
         };
         let value = serde_json::json!({"replies": {"q1": "yes"}});
-        assert!(save_pending(&mut request, &value).unwrap());
+        assert!(save_pending(&Paths::default(), &mut request, &value).unwrap());
         let written = fs::read_to_string(&page).unwrap();
         assert!(written.starts_with("## Questions"), "{written}");
         assert!(written.contains("limpid reply q1"), "{written}");

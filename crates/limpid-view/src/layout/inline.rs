@@ -122,7 +122,7 @@ pub struct MathSizing<'a> {
 impl Default for MathSizing<'_> {
     fn default() -> Self {
         Self {
-            lookup: &limpid_core::math::cached,
+            lookup: &crate::paths::cached_math,
             advance_em: 0.6,
         }
     }

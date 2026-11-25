@@ -86,7 +86,7 @@ impl Query {
 /// the layout applies before it reserves space for typeset math.
 pub fn math_is_typeset(hash: &str) -> bool {
     let valid = |value: f32| value.is_finite() && value > 0.0;
-    limpid_core::math::cached(hash)
+    crate::paths::cached_math(hash)
         .is_some_and(|rendered| valid(rendered.width) && valid(rendered.height))
 }
 

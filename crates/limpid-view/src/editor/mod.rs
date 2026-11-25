@@ -1237,9 +1237,18 @@ mod tests {
         config.cols = 20;
         config.rows = 6;
         config.env = vec![
-            ("XDG_CONFIG_HOME".into(), dir.to_string_lossy().into_owned()),
-            ("XDG_DATA_HOME".into(), dir.to_string_lossy().into_owned()),
-            ("XDG_STATE_HOME".into(), dir.to_string_lossy().into_owned()),
+            (
+                limpid_platform::dirs::CONFIG_HOME.into(),
+                dir.to_string_lossy().into_owned(),
+            ),
+            (
+                limpid_platform::dirs::DATA_HOME.into(),
+                dir.to_string_lossy().into_owned(),
+            ),
+            (
+                limpid_platform::dirs::STATE_HOME.into(),
+                dir.to_string_lossy().into_owned(),
+            ),
         ];
         Some(Editor::spawn(&config).expect("spawn"))
     }

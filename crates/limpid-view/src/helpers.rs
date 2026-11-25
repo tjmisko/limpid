@@ -118,7 +118,7 @@ fn collect_mermaid(blocks: &[Block], seen: &mut HashSet<String>, hashes: &mut Ve
 /// Whether the cache already holds the output for `hash`.
 pub fn is_cached(kind: HelperKind, hash: &str) -> bool {
     match kind {
-        HelperKind::Math => math::cached(hash).is_some(),
+        HelperKind::Math => crate::paths::cached_math(hash).is_some(),
         HelperKind::Mermaid => {
             mermaid_root().is_some_and(|root| root.join(format!("{hash}.svg")).is_file())
         }

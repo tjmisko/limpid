@@ -71,9 +71,9 @@ fn should_hand_the_imported_markdown_to_the_native_viewer_when_the_real_launcher
     let launcher = std::process::Command::new(env!("CARGO_BIN_EXE_limpid"))
         .args(["--viewer", "view", "--dark"])
         .arg(&imported.page)
-        .env("XDG_RUNTIME_DIR", &directory)
-        .env("XDG_CACHE_HOME", &directory)
-        .env("XDG_CONFIG_HOME", &directory)
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
         .output()
         .unwrap();
     assert!(
@@ -101,7 +101,10 @@ fn should_open_through_the_launcher_opener_when_the_importer_uses_the_real_binar
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nXDG_RUNTIME_DIR={d} XDG_CACHE_HOME={d} XDG_CONFIG_HOME={d} exec {bin} \"$@\"\n",
+            "#!/bin/sh\n{rt}={d} {cache}={d} {config}={d} exec {bin} \"$@\"\n",
+            rt = limpid_platform::dirs::RUNTIME_DIR,
+            cache = limpid_platform::dirs::CACHE_HOME,
+            config = limpid_platform::dirs::CONFIG_HOME,
             d = directory.display(),
             bin = env!("CARGO_BIN_EXE_limpid")
         ),

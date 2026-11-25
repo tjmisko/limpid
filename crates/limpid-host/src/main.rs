@@ -22,6 +22,22 @@ use webkit6::prelude::*;
 mod keys;
 mod mermaid;
 
+pub(crate) fn paths() -> limpid_core::paths::Paths {
+    limpid_core::paths::Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
+fn load_settings() -> Result<limpid_core::settings::Settings, Box<dyn Error>> {
+    match paths().config_dir() {
+        Some(dir) => limpid_core::settings::Settings::load_from(&dir),
+        None => Ok(Default::default()),
+    }
+}
+
 // Ctrl-Up/Down: jump to the previous/next section. Sections are the targets of
 // the page's table of contents (in-page links inside <nav>) when it has one,
 // else its h1-h3 headings. DIRECTION is replaced with 1 or -1.
@@ -100,8 +116,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         sender.send(request)?;
         None
     } else {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is required")?;
-        let socket = socket_path(Path::new(&runtime), scheme);
+        let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+        let socket = socket_path(&runtime, scheme);
         let listener = bind_socket(&socket)?;
         std::thread::spawn(move || serve(listener, sender));
         Some(socket)
@@ -278,7 +294,13 @@ fn open_request(
         ) else {
             return;
         };
-        match save_reply(&mut reply_request.borrow_mut(), field, text, source_range) {
+        match save_reply(
+            &paths(),
+            &mut reply_request.borrow_mut(),
+            field,
+            text,
+            source_range,
+        ) {
             Ok(true) => reload_with_anchor(&reply_view, &reply_anchor),
             Ok(false) => {}
             Err(error) => show_page_error(&reply_view, &format!("Could not save reply: {error}")),
@@ -314,6 +336,7 @@ fn open_request(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0) as usize;
         match save_comment(
+            &paths(),
             &mut comment_request.borrow_mut(),
             range,
             turn,
@@ -334,7 +357,7 @@ fn open_request(
     let save_anchor = restore_anchor.clone();
     manager.connect_script_message_received(Some("save"), move |_, value| {
         let parsed = value_json(value);
-        match save_pending(&mut save_request.borrow_mut(), &parsed) {
+        match save_pending(&paths(), &mut save_request.borrow_mut(), &parsed) {
             Ok(true) => reload_with_anchor(&save_view, &save_anchor),
             Ok(false) => ack_saved(&save_view),
             Err(error) => show_page_error(&save_view, &format!("Could not save: {error}")),
@@ -345,8 +368,12 @@ fn open_request(
     let export_anchor = restore_anchor.clone();
     manager.connect_script_message_received(Some("export"), move |_, value| {
         let result = (|| -> Result<bool, Box<dyn std::error::Error>> {
-            let settings = limpid_core::settings::Settings::load_default()?;
-            let changed = save_pending(&mut export_request.borrow_mut(), &value_json(value))?;
+            let settings = load_settings()?;
+            let changed = save_pending(
+                &paths(),
+                &mut export_request.borrow_mut(),
+                &value_json(value),
+            )?;
             let title = export_view
                 .title()
                 .map(|s| s.to_string())
@@ -373,7 +400,7 @@ fn open_request(
     let deliver_view = view.clone();
     manager.connect_script_message_received(Some("deliver"), move |_, value| {
         let parsed = value_json(value);
-        if let Err(error) = save_pending(&mut deliver_request.borrow_mut(), &parsed) {
+        if let Err(error) = save_pending(&paths(), &mut deliver_request.borrow_mut(), &parsed) {
             show_page_error(&deliver_view, &format!("Could not save: {error}"));
             return;
         }
@@ -405,7 +432,7 @@ fn open_request(
                 return;
             }
         };
-        if let Err(error) = deliver_or_wake(&deliver_request.borrow(), &message) {
+        if let Err(error) = deliver_or_wake(&paths(), &deliver_request.borrow(), &message) {
             show_page_error(&deliver_view, &format!("Could not send reply: {error}"));
         }
         deliver_view.evaluate_javascript(
@@ -458,7 +485,7 @@ fn open_request(
         let Some(text) = message.get("text").and_then(serde_json::Value::as_str) else {
             return;
         };
-        if let Err(error) = deliver(&send_request.borrow(), text) {
+        if let Err(error) = deliver(&paths(), &send_request.borrow(), text) {
             show_page_error(&send_view, &format!("Could not send reply: {error}"));
         }
     });
@@ -638,20 +665,22 @@ fn refresh_file(state: &WindowState) -> Result<(), Box<dyn Error>> {
         *state.file_stamp.borrow_mut() = Some(stamp);
         return Ok(());
     }
-    let settings = limpid_core::settings::Settings::load_default()?;
-    let rendered = limpid_core::render::render_with_questions(
+    let paths = paths();
+    let settings = load_settings()?;
+    let rendered = limpid_core::render::render_with_paths(
         &updated,
         limpid_core::render::RenderMode::File,
         &settings.questions.headings,
+        &paths,
     );
-    let html = limpid_core::render::page(&rendered);
+    let html = limpid_core::render::page_with_paths(&rendered, "", &paths);
     let cache = request
         .path
         .parent()
         .ok_or("page has no parent directory")?;
     fs::write(
         &request.path,
-        limpid_core::render::externalize_assets(&html, cache)?,
+        limpid_core::render::externalize_assets(&html, cache, &paths)?,
     )?;
     drop(request);
     state.request.borrow_mut().source_hash = Some(hash);
@@ -719,23 +748,13 @@ fn ack_saved(view: &webkit6::WebView) {
 }
 
 fn cache_dir() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
-        })
-        .unwrap_or_default();
-    base.join("limpid")
+    paths().cache_dir().unwrap_or_default()
 }
 
 fn cache_mermaid(hash: &str, svg: &str) -> Result<(), Box<dyn Error>> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache"))
-        })
-        .ok_or("HOME or XDG_CACHE_HOME is required")?;
-    let directory = base.join("limpid/mermaid");
+    let directory = paths()
+        .mermaid_dir()
+        .ok_or("a cache directory is required")?;
     fs::create_dir_all(&directory)?;
     fs::write(directory.join(format!("{hash}.svg")), svg)?;
     Ok(())

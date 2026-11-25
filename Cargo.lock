@@ -1544,6 +1544,7 @@ name = "limpid"
 version = "0.1.0"
 dependencies = [
  "limpid-core",
+ "limpid-platform",
  "serde_json",
 ]
 
@@ -1555,6 +1556,7 @@ dependencies = [
  "blake3",
  "libc",
  "libloading",
+ "limpid-platform",
  "mitex",
  "pulldown-cmark",
  "pulldown-latex",
@@ -1573,11 +1575,16 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "limpid-core",
+ "limpid-platform",
  "serde_json",
  "toml 0.8.23",
  "usvg",
  "webkit6",
 ]
+
+[[package]]
+name = "limpid-platform"
+version = "0.1.0"
 
 [[package]]
 name = "limpid-view"
@@ -1588,6 +1595,7 @@ dependencies = [
  "image",
  "libc",
  "limpid-core",
+ "limpid-platform",
  "png 0.17.16",
  "resvg",
  "rmpv",

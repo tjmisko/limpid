@@ -338,17 +338,9 @@ impl Settings {
         Ok(())
     }
 
-    /// The directory holding `config.toml`, or `None` when no config root is set.
-    pub fn config_dir() -> Option<PathBuf> {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .map(|base| base.join("limpid"))
-    }
-
     /// Read the extra stylesheet, `custom.css` by default, beside `config.toml`.
-    pub fn custom_css(&self) -> Option<String> {
-        let path = self.style.css_path(&Self::config_dir()?);
+    pub fn custom_css(&self, config_dir: &Path) -> Option<String> {
+        let path = self.style.css_path(config_dir);
         std::fs::read_to_string(path).ok()
     }
 
@@ -360,9 +352,8 @@ impl Settings {
         }
     }
 
-    pub fn load_default() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = Self::config_dir().ok_or("HOME or XDG_CONFIG_HOME is required")?;
-        Self::load(&dir.join("config.toml"))
+    pub fn load_from(config_dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::load(&config_dir.join("config.toml"))
     }
 }
 

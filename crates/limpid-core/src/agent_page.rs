@@ -1,5 +1,6 @@
 use crate::{
     codex::Turn,
+    paths::Paths,
     render::{self, RenderMode, Rendered, TocItem},
     spec::{self, ResolvedTurnSpec},
 };
@@ -57,6 +58,16 @@ pub fn build(
     model: Option<&str>,
     headings: &[String],
 ) -> Result<AgentPage, String> {
+    build_with_paths(turns, requested, model, headings, &Paths::default())
+}
+
+pub fn build_with_paths(
+    turns: &[Turn],
+    requested: &str,
+    model: Option<&str>,
+    headings: &[String],
+    paths: &Paths,
+) -> Result<AgentPage, String> {
     let kept: Vec<_> = turns
         .iter()
         .filter(|turn| !turn.response.trim().is_empty())
@@ -79,7 +90,7 @@ pub fn build(
     }
     let content_hash = crate::replies::source_hash(content.as_bytes());
     let rendered = if kind == "single" {
-        let mut rendered = render::render_with_questions(response, RenderMode::Agent, headings);
+        let mut rendered = render::render_with_paths(response, RenderMode::Agent, headings, paths);
         rendered.title.clone_from(&title);
         rendered
     } else {
@@ -91,12 +102,13 @@ pub fn build(
         for index in indices.iter().rev() {
             let turn = kept[kept.len() - 1 - index];
             sources.insert(format!("turn-{index}"), turn.response.clone());
-            let rendered = render::render_with_state(
+            let rendered = render::render_with_state_paths(
                 &turn.response,
                 RenderMode::Agent,
                 headings,
                 &mut used,
                 &mut question_number,
+                paths,
             );
             let turn_id = format!("turn-{index}");
             toc.push(TocItem {
@@ -142,7 +154,7 @@ pub fn build(
         .collect();
     Ok(AgentPage {
         markdown: markdown_for(kind, &chosen),
-        html: render::page_with_meta(&rendered, &meta),
+        html: render::page_with_paths(&rendered, &meta, paths),
         context,
         title,
         content_hash,
