@@ -189,6 +189,7 @@ impl Decoder {
 
     /// Next complete item, or `Ok(None)` when more bytes are needed. A length
     /// beyond the limit is fatal: the stream cannot be resynchronised.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Result<Option<Decoded>, BridgeError> {
         if self.buf.len() < 4 {
             return Ok(None);
