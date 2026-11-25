@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
 use std::{
     fs,

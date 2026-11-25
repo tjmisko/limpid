@@ -5,6 +5,8 @@
 //! `XDG_RUNTIME_DIR`, so each test uses a private runtime directory and links
 //! the real Wayland socket into it.
 
+#![cfg(unix)]
+
 use std::{
     collections::HashMap,
     fs,

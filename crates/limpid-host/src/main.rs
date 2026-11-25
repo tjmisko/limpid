@@ -745,6 +745,7 @@ fn cache_mermaid(hash: &str, svg: &str) -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn bind_socket_replaces_stale_socket_and_rejects_live_host() {
         let directory = std::env::temp_dir().join(format!(

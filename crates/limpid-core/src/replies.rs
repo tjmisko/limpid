@@ -1357,6 +1357,7 @@ pub fn deliver_with_command(
 mod tests {
     use super::*;
     use crate::transport::Scheme;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
 
     #[test]
@@ -1811,6 +1812,7 @@ mod tests {
         assert!(message.contains("bad \u{fffd} error"), "{message}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stderr_guard_removes_private_file_on_early_return() {
         use std::os::unix::fs::PermissionsExt;
@@ -1925,6 +1927,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn deliver_or_wake_prefers_the_socket_then_falls_back() {
         use std::{

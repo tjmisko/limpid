@@ -434,9 +434,10 @@ fn flatten(blocks: &[Block], source: &str, depth: usize, out: &mut Vec<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::net::UnixListener;
     use std::{
         io::{BufRead, BufReader, Write},
-        os::unix::net::UnixListener,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -507,6 +508,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     fn listener(socket: &Path) -> (Arc<AtomicUsize>, Arc<AtomicBool>, thread::JoinHandle<()>) {
         let listener = UnixListener::bind(socket).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -534,6 +536,7 @@ mod tests {
         (count, stop, handle)
     }
 
+    #[cfg(unix)]
     #[test]
     fn close_wakes_a_listener_once_and_saves_the_delivery() {
         let dir = scratch("close-once");
@@ -565,6 +568,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn close_with_no_feedback_does_not_wake_the_listener() {
         let dir = scratch("close-empty");
@@ -588,6 +592,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn remote_close_waits_for_the_session_to_accept() {
         let dir = scratch("close-remote");

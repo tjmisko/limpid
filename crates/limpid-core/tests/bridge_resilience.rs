@@ -4,6 +4,8 @@
 //! Each login is a hub, an importer cache and a save service, as in the
 //! submission tests; the sender's pages and agent listeners are stand-ins.
 
+#![cfg(unix)]
+
 use limpid_core::{
     bridge::{Delivery, HANDSHAKE_TIMEOUT, Hub, OpenPage, REQUEST_TIMEOUT, Relay},
     bridge_import::{Imported, Importer, LAUNCH_TIMEOUT, Opener},

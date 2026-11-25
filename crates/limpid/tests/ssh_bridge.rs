@@ -6,6 +6,8 @@
 //! opens, and the launcher is a copy of the binary with no `limpid-view`
 //! beside it.
 
+#![cfg(unix)]
+
 use limpid_core::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
@@ -275,7 +277,7 @@ struct Outcome {
 fn next_socket() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let path = PathBuf::from(format!("/tmp/lsb-{}-{n}.sock", std::process::id()));
+    let path = std::env::temp_dir().join(format!("lsb-{}-{n}.sock", std::process::id()));
     let _ = fs::remove_file(&path);
     path
 }
@@ -629,10 +631,11 @@ fn should_report_missing_forwarding_when_the_relay_cannot_reach_its_socket() {
     let _serve = Serve::start(&dir, &launcher);
     let html = remote_page(&dir, "p", "# Page\n", "sess-x");
     // A login whose route points at a socket nobody listens on.
+    let missing = dir.join(format!("no-such-{}.sock", std::process::id()));
     let script = format!(
-        "LIMPID_BRIDGE_SOCKET=/tmp/limpid-no-such-{pid}.sock {LIMPID} {}\necho OPEN_STATUS=$?\nexit\n",
-        html.display(),
-        pid = std::process::id()
+        "LIMPID_BRIDGE_SOCKET={} {LIMPID} {}\necho OPEN_STATUS=$?\nexit\n",
+        missing.display(),
+        html.display()
     );
     let outcome = login(&dir, &sshd.client_args(), &script);
     assert_eq!(outcome.code, Some(0), "{}", outcome.stderr);

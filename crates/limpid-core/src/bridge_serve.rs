@@ -245,6 +245,7 @@ mod tests {
         assert_eq!(activated_fd(Some("42"), Some("-1"), 42), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_bind_a_private_socket_when_nothing_is_there() {
         let dir = scratch("fresh");
@@ -255,6 +256,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_replace_a_socket_when_nobody_listens_on_it() {
         let dir = scratch("stale");
@@ -271,6 +273,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_refuse_to_take_over_when_another_hub_is_listening() {
         let dir = scratch("live");
@@ -281,6 +284,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_leave_a_file_alone_when_it_is_not_a_socket() {
         let dir = scratch("file");
@@ -292,6 +296,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_create_a_private_directory_when_the_runtime_directory_is_given() {
         let runtime = std::env::temp_dir().join(format!("limpid-ssh-rt-{}", std::process::id()));
