@@ -1114,6 +1114,46 @@ fn should_write_the_sidecar_when_a_comment_is_typed_in_a_real_nvim() {
 }
 
 #[test]
+fn should_edit_save_and_leave_a_reply_with_the_native_editor() {
+    let mut world = world(
+        "native",
+        false,
+        "",
+        Some(limpid_view::feedback::boxes::native_spawner()),
+    );
+    world.field(1);
+    world.press("enter");
+    assert!(world.page.box_open());
+    let none = ModifiersState::empty();
+    for character in "native answer".chars() {
+        let text = character.to_string();
+        let key = if character == ' ' {
+            Key::Named(NamedKey::Space)
+        } else {
+            Key::Character(text.as_str().into())
+        };
+        world.page.editor_key(&key, Some(&text), none);
+    }
+    world.page.tick();
+    world.page.editor_key(
+        &Key::Character("s".into()),
+        Some("s"),
+        ModifiersState::CONTROL,
+    );
+    world.page.tick();
+    assert!(world.page.box_open(), "saving keeps the native box open");
+    world
+        .page
+        .editor_key(&Key::Named(NamedKey::Escape), None, none);
+    world.page.tick();
+    assert!(!world.page.box_open(), "leaving closes the native box");
+    world.press("j");
+    world.command("w");
+    let saved = AgentReplies::load(&sidecar_path(&world.file)).unwrap();
+    assert_eq!(saved.replies["q1"], "native answer");
+}
+
+#[test]
 fn should_scroll_to_the_box_when_a_reply_box_opens_far_down_the_page() {
     let filler: String = (0..120)
         .map(|n| format!("Paragraph number {n}.\n\n"))

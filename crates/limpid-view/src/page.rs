@@ -6,7 +6,6 @@
 use self::load::{Input, Loader, Waker};
 mod mouse;
 use crate::{
-    editor::keys::translate_key,
     feedback::{
         Feedback, FeedbackHandle, Focus,
         review::{self, ReviewKey},
@@ -1146,8 +1145,8 @@ impl DocPage {
             && matches!(key, Key::Character(typed) if typed.eq_ignore_ascii_case("q"));
         if force_close {
             feedback.borrow_mut().force_close();
-        } else if let Some(keys) = translate_key(key, text, modifiers) {
-            feedback.borrow_mut().input(&keys);
+        } else {
+            feedback.borrow_mut().input_key(key, text, modifiers);
         }
         self.sync_feedback();
         true

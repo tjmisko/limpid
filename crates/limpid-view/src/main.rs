@@ -145,7 +145,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         }
     });
     // Each active window gets its own editor; idle processes are reused.
-    let editor_host = EditorHost::shared_nvim();
+    let editor_host = EditorHost::shared_default();
     let factory_proxy = proxy.clone();
     let factory: PageFactory = Box::new(move |request: &Handoff| {
         let mode = mode_for(request);

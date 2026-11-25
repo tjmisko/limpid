@@ -739,6 +739,32 @@ fn should_restart_the_editor_when_it_died_between_boxes() {
 }
 
 #[test]
+fn should_type_and_save_a_reply_with_the_native_port() {
+    use winit::keyboard::{Key, ModifiersState};
+
+    let mut h = harness(QUESTIONS, false);
+    h.fb = Feedback::new(h.fb.handoff().clone(), "Plan".into(), &Settings::default())
+        .with_spawner(super::boxes::native_spawner());
+    h.fb.index_document(&h.doc.blocks, &h.doc.source);
+    h.fb.overlay(&h.doc.blocks);
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    h.fb.input_key(
+        &Key::Character("x".into()),
+        Some("x"),
+        ModifiersState::empty(),
+    );
+    h.fb.tick(Instant::now());
+    assert_eq!(h.fb.open_box().unwrap().mode, "insert");
+    h.fb.input_key(
+        &Key::Character("s".into()),
+        Some("s"),
+        ModifiersState::CONTROL,
+    );
+    h.fb.tick(Instant::now());
+    assert_eq!(h.fb.pending().reply("q1"), Some("x"));
+}
+
+#[test]
 fn should_store_the_buffer_as_the_reply_when_the_editor_saves() {
     let mut h = harness(QUESTIONS, false);
     h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
@@ -1626,7 +1652,7 @@ fn should_edit_and_save_in_two_real_neovims_at_the_same_time() {
         return;
     }
     let mut h = harness(QUESTIONS, false);
-    let settings = Settings::parse("[editor]\ninit = 'clean'\n").unwrap();
+    let settings = Settings::parse("[editor]\nmode = 'nvim'\ninit = 'clean'\n").unwrap();
     h.fb = Feedback::new(h.fb.handoff().clone(), "Plan".into(), &settings);
     h.fb.index_document(&h.doc.blocks, &h.doc.source);
     h.fb.overlay(&h.doc.blocks);

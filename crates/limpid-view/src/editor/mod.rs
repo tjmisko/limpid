@@ -17,6 +17,8 @@ pub use keys::key_to_nvim;
 pub use paint::paint_grid;
 pub use textbox::{TextBox, TextBoxEvent};
 
+pub use crate::feedback::native::NativePort;
+
 use rmpv::Value;
 use rpc::{Incoming, Rpc, RpcError};
 use std::{
@@ -50,6 +52,7 @@ impl From<limpid_core::settings::EditorInit> for InitMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorConfig {
+    pub mode: limpid_core::settings::EditorMode,
     /// nvim binary; a name on `PATH` or a path.
     pub command: String,
     pub init: InitMode,
@@ -63,6 +66,7 @@ pub struct EditorConfig {
 impl EditorConfig {
     pub fn from_settings(settings: &limpid_core::settings::Editor, cols: u16, rows: u16) -> Self {
         EditorConfig {
+            mode: settings.mode,
             command: settings.command.clone(),
             init: settings.init.into(),
             cols,
@@ -480,6 +484,7 @@ mod tests {
 
     fn clean_config() -> EditorConfig {
         EditorConfig {
+            mode: limpid_core::settings::EditorMode::Nvim,
             command: "nvim".into(),
             init: InitMode::Clean,
             cols: 40,
@@ -1103,11 +1108,13 @@ mod tests {
     #[test]
     fn should_map_settings_into_a_config_when_built_from_settings() {
         let settings = limpid_core::settings::Editor {
+            mode: limpid_core::settings::EditorMode::Nvim,
             command: "/opt/nvim".into(),
             init: limpid_core::settings::EditorInit::Clean,
             idle_seconds: 1,
         };
         let config = EditorConfig::from_settings(&settings, 30, 5);
+        assert_eq!(config.mode, limpid_core::settings::EditorMode::Nvim);
         assert_eq!(config.command, "/opt/nvim");
         assert_eq!(config.init, InitMode::Clean);
         assert_eq!((config.cols, config.rows), (30, 5));

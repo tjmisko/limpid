@@ -2,9 +2,11 @@
 //! process, and how a box is painted.
 
 use super::fields::BoxPlan;
+pub use super::native::NativePort;
 use crate::{
     editor::{
         BoxKind, Editor, EditorConfig, EditorError, EditorEvent, Grid,
+        keys::translate_key,
         paint::{EDITOR_FONT_SIZE, GRID_LINE_HEIGHT, grid_size_for, paint_grid},
     },
     layout::field::box_inner,
@@ -12,6 +14,8 @@ use crate::{
     text::{Fonts, TextBlock, TextStyle},
     theme::Theme,
 };
+use limpid_core::settings::EditorMode;
+use winit::keyboard::{Key, ModifiersState};
 
 /// Limits on how tall a box grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +66,14 @@ pub fn content_rows(grid: &Grid) -> u16 {
 pub trait EditorPort {
     fn open(&mut self, text: &str, kind: BoxKind) -> Result<(), EditorError>;
     fn input(&mut self, keys: &str);
+    fn input_key(&mut self, key: &Key, text: Option<&str>, modifiers: ModifiersState) {
+        if let Some(keys) = translate_key(key, text, modifiers) {
+            self.input(&keys);
+        }
+    }
+    fn input_text(&mut self, text: &str) {
+        self.input(&text.replace('<', "<lt>"));
+    }
     fn resize(&mut self, cols: u16, rows: u16);
     fn poll(&mut self) -> Vec<EditorEvent>;
     fn grid(&self) -> &Grid;
@@ -106,6 +118,24 @@ pub fn nvim_spawner() -> EditorSpawner {
         Ok(Box::new(StartingPort::new(cols, rows, move || {
             Editor::spawn(&config).map(|editor| Box::new(editor) as Box<dyn EditorPort + Send>)
         })) as Box<dyn EditorPort>)
+    })
+}
+
+/// The spawner that starts the in-process native editor.
+pub fn native_spawner() -> EditorSpawner {
+    Box::new(
+        |config| Ok(Box::new(NativePort::new(config.cols, config.rows)) as Box<dyn EditorPort>),
+    )
+}
+
+/// The spawner that follows `[editor] mode`.
+pub fn default_spawner() -> EditorSpawner {
+    let mut nvim = nvim_spawner();
+    Box::new(move |config| match config.mode {
+        EditorMode::Native => {
+            Ok(Box::new(NativePort::new(config.cols, config.rows)) as Box<dyn EditorPort>)
+        }
+        EditorMode::Nvim => nvim(config),
     })
 }
 

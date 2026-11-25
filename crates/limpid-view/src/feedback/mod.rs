@@ -12,6 +12,7 @@ pub mod boxes;
 pub mod fields;
 mod history;
 pub mod host;
+pub mod native;
 pub mod review;
 
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
     theme::Theme,
     window::TICK_INTERVAL,
 };
+pub use boxes::NativePort;
 use boxes::{BoxLimits, EditorSpawner, OpenBox};
 use fields::{
     BoxPlan, BoxTarget, CommentEntry, DocIndex, FILE_KEY_PREFIX, Pending, QUOTE_CHARS, Synthetic,
@@ -206,7 +208,7 @@ impl Feedback {
         } else {
             Pending::from_saved(&saved)
         };
-        let host = EditorHost::shared_nvim();
+        let host = EditorHost::shared_default();
         let owner = host.borrow_mut().register();
         let remote = replies::remote_target(&handoff).ok().flatten();
         Self {
@@ -496,12 +498,38 @@ impl Feedback {
         self.host.borrow_mut().input(self.owner, keys);
     }
 
+    /// One key press, in winit terms, for the open box.
+    pub fn input_key(
+        &mut self,
+        key: &winit::keyboard::Key,
+        text: Option<&str>,
+        modifiers: winit::keyboard::ModifiersState,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.message.take().is_some() {
+            self.stale = true;
+            self.fit_box_to_content();
+        }
+        self.host
+            .borrow_mut()
+            .input_key(self.owner, key, text, modifiers);
+    }
+
     /// Text committed by an input method: typed into the box literally.
     pub fn ime_commit(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
-        self.input(&ime_keys(text));
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.message.take().is_some() {
+            self.stale = true;
+            self.fit_box_to_content();
+        }
+        self.host.borrow_mut().input_text(self.owner, text);
     }
 
     /// The input method's uncommitted text, shown in the box's status line;

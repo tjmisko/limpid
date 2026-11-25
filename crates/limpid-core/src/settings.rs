@@ -160,10 +160,19 @@ pub enum EditorInit {
     Clean,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorMode {
+    #[default]
+    Native,
+    Nvim,
+}
+
 /// The embedded editor.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Editor {
+    pub mode: EditorMode,
     /// Binary name or path.
     pub command: String,
     pub init: EditorInit,
@@ -174,6 +183,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            mode: EditorMode::Native,
             command: "nvim".into(),
             init: EditorInit::User,
             idle_seconds: 300,
@@ -501,6 +511,7 @@ mod tests {
         assert_eq!(settings.view.theme, ViewTheme::Auto);
         assert_eq!(settings.view.scroll_fraction, 0.5);
         assert!(settings.view.keys.is_empty());
+        assert_eq!(settings.editor.mode, EditorMode::Native);
         assert_eq!(settings.editor.command, "nvim");
         assert_eq!(settings.editor.init, EditorInit::User);
         assert_eq!(settings.editor.idle_seconds, 300);
@@ -521,7 +532,7 @@ mod tests {
             "[view]\nfont = 'Inter'\nmono_font = 'Fira Code'\nfont_size = 19\nline_height = 1.4\n\
              content_width = 700\nrail_width = 180\nrail = 'off'\ncode_wrap = true\ntheme = 'light'\n\
              scroll_fraction = 0.25\n[view.keys]\nnext_block = 'n'\nhalf_down = 'ctrl+d'\n\
-             [editor]\ncommand = '/opt/nvim'\ninit = 'clean'\nidle_seconds = 10\n\
+             [editor]\nmode = 'nvim'\ncommand = '/opt/nvim'\ninit = 'clean'\nidle_seconds = 10\n\
              [math]\nbackend = 'typst'\nlatex = 'pdflatex'\nsvg = 'dvisvgm'\ntypst = '/bin/typst'\n\
              [mermaid]\nenabled = false\n",
         )
@@ -538,6 +549,7 @@ mod tests {
         assert_eq!(settings.view.scroll_fraction, 0.25);
         assert_eq!(settings.view.keys["next_block"], "n");
         assert_eq!(settings.view.keys["half_down"], "ctrl+d");
+        assert_eq!(settings.editor.mode, EditorMode::Nvim);
         assert_eq!(settings.editor.command, "/opt/nvim");
         assert_eq!(settings.editor.init, EditorInit::Clean);
         assert_eq!(settings.editor.idle_seconds, 10);
@@ -554,6 +566,7 @@ mod tests {
         assert_eq!(settings.view.rail, RailMode::On);
         assert_eq!(settings.view.content_width, 860);
         assert_eq!(settings.editor.command, "nvim");
+        assert_eq!(settings.editor.mode, EditorMode::Native);
     }
 
     #[test]

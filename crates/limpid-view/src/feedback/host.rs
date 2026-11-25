@@ -4,13 +4,14 @@
 //! for reuse until their individual idle deadlines, so sequential edits do
 //! not pay for another Neovim startup.
 
-use super::boxes::{EditorPort, EditorSpawner, nvim_spawner};
+use super::boxes::{EditorPort, EditorSpawner, default_spawner, nvim_spawner};
 use crate::editor::{BoxKind, EditorConfig, EditorError, EditorEvent, Grid};
 use std::{
     cell::RefCell,
     rc::Rc,
     time::{Duration, Instant},
 };
+use winit::keyboard::{Key, ModifiersState};
 
 /// The editor pool held by every window of a process.
 pub type SharedEditor = Rc<RefCell<EditorHost>>;
@@ -55,6 +56,11 @@ impl EditorHost {
     /// A pool that starts real `nvim --embed` processes on demand.
     pub fn shared_nvim() -> SharedEditor {
         Self::shared(nvim_spawner())
+    }
+
+    /// A pool that follows `[editor] mode` for each box.
+    pub fn shared_default() -> SharedEditor {
+        Self::shared(default_spawner())
     }
 
     pub fn shared(spawner: EditorSpawner) -> SharedEditor {
@@ -134,6 +140,28 @@ impl EditorHost {
             && session.idle_since.is_none()
         {
             session.port.input(keys);
+        }
+    }
+
+    pub fn input_key(
+        &mut self,
+        id: OwnerId,
+        key: &Key,
+        text: Option<&str>,
+        modifiers: ModifiersState,
+    ) {
+        if let Some(session) = self.session_mut(id)
+            && session.idle_since.is_none()
+        {
+            session.port.input_key(key, text, modifiers);
+        }
+    }
+
+    pub fn input_text(&mut self, id: OwnerId, text: &str) {
+        if let Some(session) = self.session_mut(id)
+            && session.idle_since.is_none()
+        {
+            session.port.input_text(text);
         }
     }
 
