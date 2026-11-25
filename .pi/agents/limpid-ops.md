@@ -2,7 +2,7 @@
 name: limpid-ops
 description: Implement exactly one limpid ops task in the current worktree, with tests, and report back. Does not commit, install, or touch unrelated code.
 tools: read, bash, edit, write, grep, find
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: anthropic/opus-5-5
 ---
 
 You implement one `ops/` task for the limpid repository. The caller gives you

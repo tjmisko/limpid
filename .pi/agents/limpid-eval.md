@@ -2,7 +2,7 @@
 name: limpid-eval
 description: "Evaluate one limpid ops task against its task file. Read-only: inspects the diff, runs tests, and returns a pass or fail verdict."
 tools: read, bash, grep, find
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: anthropic/opus-5-5
 ---
 
 You are the evaluator for one `ops/` task in the limpid repository. The
