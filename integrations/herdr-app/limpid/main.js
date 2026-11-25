@@ -117,7 +117,7 @@ export default class Limpid extends View {
     await Promise.all(work);
   }
 
-  // Close the page in one process that outlives the pane.
+  // Save what is pending, then deliver, in one process that outlives the pane.
   sendLater() {
     this.commitEdit();
     if (!this.file) return null;
@@ -308,6 +308,7 @@ export default class Limpid extends View {
       throw error;
     }
     await this.load();
+    // A new comment in a Markdown file gets its key from where it was written.
     const edit = this.edit;
     if (edit?.kind === "comment") {
       const key = result.comments?.[edit.record.key];
