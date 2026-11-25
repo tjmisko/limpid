@@ -107,6 +107,18 @@ pub fn ime_keys(text: &str) -> String {
     text.replace('<', "<lt>")
 }
 
+fn is_undo(key: &winit::keyboard::Key, modifiers: winit::keyboard::ModifiersState) -> bool {
+    modifiers.control_key()
+        && !modifiers.shift_key()
+        && matches!(key, winit::keyboard::Key::Character(text) if text.eq_ignore_ascii_case("z"))
+}
+
+fn is_redo(key: &winit::keyboard::Key, modifiers: winit::keyboard::ModifiersState) -> bool {
+    modifiers.control_key()
+        && modifiers.shift_key()
+        && matches!(key, winit::keyboard::Key::Character(text) if text.eq_ignore_ascii_case("z"))
+}
+
 /// What a cursor stop is, as far as feedback goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopRef {
@@ -492,6 +504,17 @@ impl Feedback {
     /// Keys for the editor, in nvim notation. Returns at once; the editor's
     /// answer arrives through [`Feedback::tick`].
     pub fn input(&mut self, keys: &str) {
+        if self.open.is_none() {
+            return;
+        }
+        if keys == "<C-z>" {
+            self.undo();
+            return;
+        }
+        if keys == "<C-S-z>" {
+            self.redo();
+            return;
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -514,6 +537,17 @@ impl Feedback {
         text: Option<&str>,
         modifiers: winit::keyboard::ModifiersState,
     ) {
+        if self.open.is_none() {
+            return;
+        }
+        if is_undo(key, modifiers) {
+            self.undo();
+            return;
+        }
+        if is_redo(key, modifiers) {
+            self.redo();
+            return;
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };
@@ -647,6 +681,9 @@ impl Feedback {
         match event {
             EditorEvent::Redraw => {}
             EditorEvent::Draft(text) => {
+                if text.chars().last().is_some_and(char::is_whitespace) {
+                    self.apply_buffer(&text);
+                }
                 self.draft = Some(text);
                 let deadline = now + AUTOSAVE_DELAY;
                 self.autosave = Some(self.autosave.map_or(deadline, |old| old.min(deadline)));
@@ -1512,15 +1549,15 @@ impl Feedback {
     }
 
     fn undo(&mut self) -> ActionResult {
-        if self.open.is_some() {
-            return ActionResult::Nothing("editor open: :wq or :q!".into());
-        }
+        self.drain_editor(Instant::now());
+        self.checkpoint_box();
         let Some(edit) = self.history.take_undo() else {
             return ActionResult::Nothing("nothing to undo".into());
         };
         match self.restore(&edit, true) {
-            Ok(()) => {
+            Ok(target) => {
                 self.history.finish_undo(edit);
+                self.sync_box(target);
                 ActionResult::Done("Undone".into())
             }
             Err(error) => {
@@ -1531,15 +1568,15 @@ impl Feedback {
     }
 
     fn redo(&mut self) -> ActionResult {
-        if self.open.is_some() {
-            return ActionResult::Nothing("editor open: :wq or :q!".into());
-        }
+        self.drain_editor(Instant::now());
+        self.checkpoint_box();
         let Some(edit) = self.history.take_redo() else {
             return ActionResult::Nothing("nothing to redo".into());
         };
         match self.restore(&edit, false) {
-            Ok(()) => {
+            Ok(target) => {
                 self.history.finish_redo(edit);
+                self.sync_box(target);
                 ActionResult::Done("Redone".into())
             }
             Err(error) => {
@@ -1549,7 +1586,75 @@ impl Feedback {
         }
     }
 
-    fn restore(&mut self, edit: &history::Edit, undo: bool) -> Result<(), String> {
+    fn checkpoint_box(&mut self) {
+        let Some(text) = self.draft.clone() else {
+            return;
+        };
+        self.apply_buffer(&text);
+    }
+
+    fn sync_box(&mut self, target: Option<Range<usize>>) {
+        self.draft = None;
+        self.autosave = None;
+        if let Some(target) = target
+            && let Some(open) = self.open.as_mut()
+            && let BoxTarget::Block {
+                target: current,
+                source,
+            } = &mut open.plan.target
+        {
+            *current = target;
+            *source = self.source.as_str().into();
+        }
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let target = open.plan.target.clone();
+        let kind = match target {
+            BoxTarget::Reply { .. } => BoxKind::Reply,
+            BoxTarget::Comment { .. } => BoxKind::Comment,
+            BoxTarget::Block { .. } => BoxKind::Block,
+        };
+        let text = self.box_text(&target);
+        let content_rows = text.split('\n').count().min(usize::from(u16::MAX)) as u16;
+        self.host.borrow_mut().replace(self.owner, &text, kind);
+        if let Some(open) = self.open.as_mut() {
+            open.content_rows = content_rows;
+        }
+        self.stale = true;
+        self.fit_box_to_content();
+    }
+
+    fn box_text(&self, target: &BoxTarget) -> String {
+        match target {
+            BoxTarget::Reply { field } => self
+                .pending
+                .reply(field)
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.saved_reply_text(field)),
+            BoxTarget::Comment { key, .. } => self
+                .pending
+                .comments
+                .get(key)
+                .map(|entry| entry.text.clone())
+                .or_else(|| {
+                    self.index
+                        .notes
+                        .iter()
+                        .find(|note| file_key(&note.src) == *key)
+                        .map(|note| note.text.trim().to_owned())
+                })
+                .unwrap_or_default(),
+            BoxTarget::Block { target, .. } => block_edit::buffer_text(&self.source, target),
+        }
+    }
+
+    fn restore(
+        &mut self,
+        edit: &history::Edit,
+        undo: bool,
+    ) -> Result<Option<Range<usize>>, String> {
+        let mut replaced = None;
         if let Some(source) = &edit.source {
             let (range, text, expected) = if undo {
                 let range = source.target.start..source.target.start + source.after.len();
@@ -1562,7 +1667,8 @@ impl Feedback {
                 return Err("the block changed since this edit".into());
             }
             let target = self.replace_source(range, text)?;
-            self.focus = Some(Focus::Real(target));
+            self.focus = Some(Focus::Real(target.clone()));
+            replaced = Some(target);
         }
         self.pending = if undo {
             edit.before.clone()
@@ -1570,7 +1676,7 @@ impl Feedback {
             edit.after.clone()
         };
         self.stale = true;
-        Ok(())
+        Ok(replaced)
     }
 
     /// The saved replies and comments as `limpid-core` has them on disk.

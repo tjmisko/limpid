@@ -23,7 +23,7 @@ fn continuation_indent(source: &str, target: &Range<usize>) -> usize {
     }
 }
 
-fn buffer_text(source: &str, target: &Range<usize>) -> String {
+pub(super) fn buffer_text(source: &str, target: &Range<usize>) -> String {
     let indent = continuation_indent(source, target);
     let text = source[target.clone()].replace("\r\n", "\n");
     text.trim_end_matches('\n')

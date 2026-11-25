@@ -151,6 +151,14 @@ impl EditorHost {
         }
     }
 
+    pub fn replace(&mut self, id: OwnerId, text: &str, kind: BoxKind) {
+        if let Some(session) = self.session_mut(id)
+            && session.idle_since.is_none()
+        {
+            let _ = session.port.open(text, kind);
+        }
+    }
+
     pub fn input_key(
         &mut self,
         id: OwnerId,

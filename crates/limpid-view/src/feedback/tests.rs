@@ -532,6 +532,92 @@ fn should_undo_and_redo_a_block_edit_and_its_diff() {
 }
 
 #[test]
+fn should_undo_and_redo_typing_inside_a_native_box() {
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    h.fb.input("one ");
+    h.fb.input("two");
+    assert_eq!(
+        h.fb.act(FeedbackAction::Undo, None),
+        ActionResult::Done("Undone".into())
+    );
+    assert_eq!(h.fb.pending().reply("q1"), Some("one"));
+    assert!(h.fb.box_open());
+    assert_eq!(
+        h.fb.act(FeedbackAction::Redo, None),
+        ActionResult::Done("Redone".into())
+    );
+    assert_eq!(h.fb.pending().reply("q1"), Some("one two"));
+    assert!(h.fb.box_open());
+}
+
+#[test]
+fn should_route_control_z_and_control_shift_z_inside_a_box_to_the_page_history() {
+    use winit::keyboard::{Key, ModifiersState};
+
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    h.fb.input("typed");
+    let z = Key::Character("z".into());
+    h.fb.input_key(&z, Some("z"), ModifiersState::CONTROL);
+    assert_eq!(h.fb.pending().reply("q1"), None);
+    assert!(h.fb.box_open());
+    h.fb.input_key(
+        &z,
+        Some("z"),
+        ModifiersState::CONTROL | ModifiersState::SHIFT,
+    );
+    assert_eq!(h.fb.pending().reply("q1"), Some("typed"));
+    assert!(h.fb.box_open());
+}
+
+#[test]
+fn should_record_one_history_step_per_word_when_typing_in_a_native_box() {
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    h.fb.input("one ");
+    h.fb.input("two ");
+    h.fb.input("three");
+    h.fb.input("<C-z>");
+    assert_eq!(h.fb.pending().reply("q1"), Some("one two"));
+    h.fb.input("<C-z>");
+    assert_eq!(h.fb.pending().reply("q1"), Some("one"));
+    h.fb.input("<C-z>");
+    assert_eq!(h.fb.pending().reply("q1"), None);
+    h.fb.input("<C-S-z>");
+    assert_eq!(h.fb.pending().reply("q1"), Some("one"));
+    h.fb.input("<C-S-z>");
+    assert_eq!(h.fb.pending().reply("q1"), Some("one two"));
+    h.fb.input("<C-S-z>");
+    assert_eq!(h.fb.pending().reply("q1"), Some("one two three"));
+}
+
+#[test]
+fn should_undo_typing_after_closing_and_reopening_a_native_box() {
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    h.fb.input("draft");
+    h.fb.input("<Esc>");
+    h.fb.tick(Instant::now());
+    assert!(!h.fb.box_open());
+    assert_eq!(h.fb.pending().reply("q1"), Some("draft"));
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q1")));
+    assert!(h.fb.box_open());
+    h.fb.input("<C-z>");
+    assert_eq!(h.fb.pending().reply("q1"), None);
+    h.fb.input("<C-s>");
+    h.fb.tick(Instant::now());
+    h.fb.input("<Esc>");
+    h.fb.tick(Instant::now());
+    assert!(!h.fb.box_open());
+    assert_eq!(h.fb.pending().reply("q1"), None);
+}
+
+#[test]
 fn should_clear_the_redo_stack_when_a_new_edit_arrives() {
     let mut h = harness(QUESTIONS, false);
     let src = h.field_src("q1");
