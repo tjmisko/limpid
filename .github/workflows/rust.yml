@@ -1,21 +1,38 @@
 name: Rust
-on: [push, pull_request]
+on:
+  push:
+    tags: ['v*']
+    branches: ['**']
+  pull_request:
 jobs:
   # The default build: native viewer, command and helpers. No WebKit packages.
-  workspace:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo build && cargo test
+        # No display on the runners: window tests skip themselves.
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  macos:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - run: cargo test --workspace
-        # No display on the runners: window tests skip themselves.
       - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p limpid-core -p limpid -p limpid-view
 
   # The WebKit host, behind the `webkit` feature, on Linux only.
   webkit:
@@ -28,3 +45,24 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libwebkitgtk-6.0-dev libgtk-4-dev
       - run: cargo test --workspace --features webkit
       - run: cargo clippy --workspace --features webkit --all-targets -- -D warnings
+
+  # Tagged builds attach the Windows zip to the release.
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+      - run: scripts/dist-windows
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/limpid-windows-x86_64.zip

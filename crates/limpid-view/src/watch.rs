@@ -574,6 +574,7 @@ mod tests {
 
     // Helpers through the page.
 
+    #[cfg(unix)]
     const MATH_PAGE: &str = "Some $x^2$ here.\n\n$$y$$\n";
 
     #[cfg(unix)]
@@ -585,6 +586,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn drain(page: &mut WatchedPage) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut changed = false;

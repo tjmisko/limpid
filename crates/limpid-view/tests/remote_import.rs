@@ -1,5 +1,6 @@
 //! Stage 2: a page imported over the bridge shows in the native viewer exactly
 //! as an ordinary local agent page does, and cannot be submitted.
+#![cfg(unix)]
 
 mod common;
 

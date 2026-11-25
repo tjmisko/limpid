@@ -537,6 +537,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    #[cfg(unix)]
     use std::{
         io::{BufRead, BufReader, Write},
         sync::{
@@ -581,6 +582,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn answer(markdown: &Path) {
         let mut page = Page::open(markdown).unwrap();
         save(
