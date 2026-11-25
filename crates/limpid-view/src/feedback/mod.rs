@@ -37,7 +37,7 @@ use limpid_core::{
     bridge_push::{PUSH_WAIT, PushReply, PushRequest, request_push},
     doc::Block,
     replies::{self, AgentReplies, RemoteTarget},
-    settings::Settings,
+    settings::{EditorMode, Settings},
     transport::Handoff,
 };
 use review::Review;
@@ -495,6 +495,7 @@ impl Feedback {
         let rows = self.limits().rows_for(content_rows);
         let mut open = OpenBox::new(BoxPlan { target, rows });
         open.content_rows = content_rows;
+        open.show_mode = config.mode == EditorMode::Nvim;
         self.open = Some(open);
         self.stale = true;
         self.focus = Some(Focus::Box);

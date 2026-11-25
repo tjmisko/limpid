@@ -319,6 +319,7 @@ pub struct OpenBox {
     pub message: Option<String>,
     /// Text an input method is composing, not yet committed.
     pub preedit: Option<String>,
+    pub show_mode: bool,
 }
 
 impl OpenBox {
@@ -330,6 +331,7 @@ impl OpenBox {
             cmdline: None,
             message: None,
             preedit: None,
+            show_mode: true,
         }
     }
 
@@ -554,26 +556,28 @@ pub fn paint(
     let scaled = scaled_theme(theme, scale);
     paint_grid(canvas, grid, box_inner(outer, scale), &scaled, fonts);
 
-    let size = (theme.font_size * 0.7 * scale).round().max(8.0);
-    let mut label = TextBlock::new(fonts, size, size * 1.3);
-    label.set_text(
-        fonts,
-        &open.status_label(),
-        TextStyle::mono(theme.muted).bold(),
-        &theme.families,
-    );
-    label.set_width(fonts, None);
-    let width = label
-        .glyphs()
-        .map(|glyph| glyph.x + glyph.width)
-        .fold(0.0, f32::max);
-    canvas.draw_text(
-        fonts,
-        &label,
-        outer.right() - width - 8.0 * scale,
-        outer.y + 3.0 * scale,
-        theme.muted,
-    );
+    if open.show_mode {
+        let size = (theme.font_size * 0.7 * scale).round().max(8.0);
+        let mut label = TextBlock::new(fonts, size, size * 1.3);
+        label.set_text(
+            fonts,
+            &open.status_label(),
+            TextStyle::mono(theme.muted).bold(),
+            &theme.families,
+        );
+        label.set_width(fonts, None);
+        let width = label
+            .glyphs()
+            .map(|glyph| glyph.x + glyph.width)
+            .fold(0.0, f32::max);
+        canvas.draw_text(
+            fonts,
+            &label,
+            outer.right() - width - 8.0 * scale,
+            outer.y + 3.0 * scale,
+            theme.muted,
+        );
+    }
     if let Some((line, typing)) = open.footer() {
         paint_footer(canvas, fonts, theme, scale, outer, line, typing);
     }
