@@ -22,6 +22,12 @@ use std::{
     time::Duration,
 };
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -124,6 +130,7 @@ const MARKDOWN: &str = "# Plan\r\n\r\nUnicode: naïve café 日本語 🙂\r\n\r
 
 #[test]
 fn should_import_markdown_byte_for_byte_when_the_page_has_unicode_and_crlf() {
+    let _serial = serial();
     let w = world("bytes");
     relay(&w)
         .open(page("i1", MARKDOWN, sample_annotations()))
@@ -135,6 +142,7 @@ fn should_import_markdown_byte_for_byte_when_the_page_has_unicode_and_crlf() {
 
 #[test]
 fn should_import_annotations_into_the_sidecar_when_the_page_has_feedback() {
+    let _serial = serial();
     let w = world("annotations");
     relay(&w)
         .open(page("i1", MARKDOWN, sample_annotations()))
@@ -150,6 +158,7 @@ fn should_import_annotations_into_the_sidecar_when_the_page_has_feedback() {
 
 #[test]
 fn should_not_touch_the_sender_directory_when_importing() {
+    let _serial = serial();
     let w = world("isolation");
     let sender_file = w.sender.join("page.md");
     fs::write(&sender_file, "sender-side bytes").unwrap();
@@ -170,6 +179,7 @@ fn should_not_touch_the_sender_directory_when_importing() {
 
 #[test]
 fn should_record_the_remote_origin_in_the_meta_when_importing() {
+    let _serial = serial();
     let w = world("origin");
     relay(&w).open(page("i1", "# Plan\n", json!(null))).unwrap();
     let (imported, _) = w.opener.opened.lock().unwrap()[0].clone();
@@ -191,6 +201,7 @@ fn should_record_the_remote_origin_in_the_meta_when_importing() {
 
 #[test]
 fn should_match_an_ordinary_local_agent_page_when_comparing_files_and_handoff() {
+    let _serial = serial();
     let w = world("parity");
     // A local page written by the real `limpid-core claude`.
     let local_cache = w.root.join("local-cache");
@@ -280,6 +291,7 @@ fn should_match_an_ordinary_local_agent_page_when_comparing_files_and_handoff() 
 
 #[test]
 fn should_keep_two_open_instances_apart_when_the_same_page_is_opened_twice() {
+    let _serial = serial();
     let w = world("two");
     let r = relay(&w);
     r.open(page("i1", "# Same\n", json!({"replies": {"q1": "one"}})))
@@ -298,6 +310,7 @@ fn should_keep_two_open_instances_apart_when_the_same_page_is_opened_twice() {
 
 #[test]
 fn should_keep_the_imported_files_when_the_page_is_closed() {
+    let _serial = serial();
     let w = world("close");
     let r = relay(&w);
     r.open(page("i1", "# Keep\n", json!({"replies": {"q1": "x"}})))
@@ -327,6 +340,7 @@ fn assert_rejected(w: &World, open: OpenPage, needle: &str) {
 
 #[test]
 fn should_reject_the_open_when_annotations_are_not_an_object() {
+    let _serial = serial();
     let w = world("bad-shape");
     assert_rejected(
         &w,
@@ -337,6 +351,7 @@ fn should_reject_the_open_when_annotations_are_not_an_object() {
 
 #[test]
 fn should_reject_the_open_when_annotations_have_unknown_fields() {
+    let _serial = serial();
     let w = world("bad-field");
     assert_rejected(
         &w,
@@ -347,6 +362,7 @@ fn should_reject_the_open_when_annotations_have_unknown_fields() {
 
 #[test]
 fn should_reject_the_open_when_a_question_id_is_invalid() {
+    let _serial = serial();
     let w = world("bad-qid");
     assert_rejected(
         &w,
@@ -357,6 +373,7 @@ fn should_reject_the_open_when_a_question_id_is_invalid() {
 
 #[test]
 fn should_reject_the_open_when_a_comment_ends_before_it_starts() {
+    let _serial = serial();
     let w = world("bad-range");
     assert_rejected(
         &w,
@@ -371,6 +388,7 @@ fn should_reject_the_open_when_a_comment_ends_before_it_starts() {
 
 #[test]
 fn should_reject_the_open_when_an_identity_field_is_empty() {
+    let _serial = serial();
     let w = world("empty-id");
     let mut open = page("i1", "# x\n", json!(null));
     open.page_id = String::new();
@@ -379,6 +397,7 @@ fn should_reject_the_open_when_an_identity_field_is_empty() {
 
 #[test]
 fn should_open_when_remote_path_and_annotations_are_missing() {
+    let _serial = serial();
     let w = world("minimal");
     let mut open = page("i1", "# Bare\n", json!(null));
     open.remote_path = None;
@@ -395,6 +414,7 @@ fn should_open_when_remote_path_and_annotations_are_missing() {
 
 #[test]
 fn should_name_files_from_identity_when_remote_strings_contain_path_separators() {
+    let _serial = serial();
     let w = world("hostile");
     let mut open = page("../../escape", "# x\n", json!(null));
     open.session = "../sess".into();
@@ -412,6 +432,7 @@ fn should_name_files_from_identity_when_remote_strings_contain_path_separators()
 
 #[test]
 fn should_report_failure_and_leave_no_files_when_the_viewer_refuses_the_page() {
+    let _serial = serial();
     let w = world("refused");
     *w.opener.fail.lock().unwrap() = Some("no viewer".into());
     let error = relay(&w)
@@ -424,6 +445,7 @@ fn should_report_failure_and_leave_no_files_when_the_viewer_refuses_the_page() {
 
 #[test]
 fn should_acknowledge_only_after_the_viewer_accepts_when_opening() {
+    let _serial = serial();
     let w = world("ack");
     relay(&w).open(page("i1", "# x\n", json!(null))).unwrap();
     assert_eq!(
@@ -435,6 +457,7 @@ fn should_acknowledge_only_after_the_viewer_accepts_when_opening() {
 
 #[test]
 fn should_not_copy_or_link_assets_when_the_markdown_references_files() {
+    let _serial = serial();
     let w = world("assets");
     let sentinel = w.root.join("secret.png");
     fs::write(&sentinel, "local secret").unwrap();
@@ -458,6 +481,7 @@ fn should_not_copy_or_link_assets_when_the_markdown_references_files() {
 
 #[test]
 fn should_refuse_delivery_when_the_page_is_a_remote_preview() {
+    let _serial = serial();
     let w = world("preview");
     relay(&w)
         .open(page("i1", "# x\n", json!({"replies": {"q1": "answer"}})))
@@ -505,6 +529,7 @@ fn imported_fixture(dir: &Path) -> Imported {
 
 #[test]
 fn should_launch_the_native_viewer_with_the_agent_page_when_using_the_launcher_opener() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("limpid-import-launch-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -523,6 +548,7 @@ fn should_launch_the_native_viewer_with_the_agent_page_when_using_the_launcher_o
 
 #[test]
 fn should_report_the_launcher_error_when_the_viewer_cannot_start() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("limpid-import-launchfail-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -540,6 +566,7 @@ fn should_report_the_launcher_error_when_the_viewer_cannot_start() {
 
 #[test]
 fn should_surface_a_missing_viewer_as_a_rejection_when_opening_through_the_bridge() {
+    let _serial = serial();
     let w = world("noviewer-bridge");
     let importer = Importer::new(
         w.receiver.join("c2"),
@@ -567,6 +594,7 @@ fn should_surface_a_missing_viewer_as_a_rejection_when_opening_through_the_bridg
 
 #[test]
 fn should_kill_the_launcher_and_fail_when_it_outlives_the_deadline() {
+    let _serial = serial();
     let dir = std::env::temp_dir().join(format!("limpid-import-hang-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -606,6 +634,7 @@ fn should_kill_the_launcher_and_fail_when_it_outlives_the_deadline() {
 
 #[test]
 fn should_clean_up_and_acknowledge_failure_when_the_launcher_hangs_during_a_bridge_open() {
+    let _serial = serial();
     let w = world("hang-bridge");
     let script = w.root.join("limpid");
     fs::write(&script, "#!/bin/sh\nexec sleep 60\n").unwrap();
