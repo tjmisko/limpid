@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use limpid_core::{
     settings::Settings,
     transport::{Handoff, Scheme},

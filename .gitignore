@@ -9,3 +9,4 @@ lightweight-document-viewer-research.md
 crates/limpid-view/tests/fixtures/snapshots/*.actual.*
 integrations/herdr-app/*/gpui-kit.d.ts
 integrations/herdr-app/*/jsconfig.json
+/dist
