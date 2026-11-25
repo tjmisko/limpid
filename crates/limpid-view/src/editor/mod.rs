@@ -10,10 +10,12 @@ pub mod grid;
 pub mod keys;
 pub mod paint;
 pub mod rpc;
+pub mod textbox;
 
 pub use grid::{Cell, CursorShape, Grid, HlAttr};
 pub use keys::key_to_nvim;
 pub use paint::paint_grid;
+pub use textbox::{TextBox, TextBoxEvent};
 
 use rmpv::Value;
 use rpc::{Incoming, Rpc, RpcError};

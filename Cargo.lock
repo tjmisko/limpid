@@ -1595,6 +1595,7 @@ dependencies = [
  "signal-hook",
  "softbuffer",
  "tiny-skia",
+ "unicode-segmentation",
  "usvg",
  "winit",
 ]
