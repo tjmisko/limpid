@@ -221,6 +221,7 @@ impl Running {
     fn kill(&mut self) {
         // SAFETY: the child leads its own process group (see `spawn`), so the
         // group id is the child's pid; killing a gone group is harmless.
+        #[cfg(unix)]
         unsafe {
             libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL);
         }

@@ -6,15 +6,12 @@
 mod common;
 
 use common::{fixture, fonts, shot};
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Delivery, OpenPage},
     bridge_import::{handoff_for, import_page_with},
     bridge_push::{PushReply, PushRequest, PushState, Submission, SubmitState},
-    doc::Mode,
-    replies::AgentReplies,
-    settings::Settings,
-    transport::Scheme,
 };
+use limpid_core::{doc::Mode, replies::AgentReplies, settings::Settings, transport::Scheme};
 use limpid_view::{
     feedback::Feedback,
     nav::{CloseKind, keymap::KeyInput},

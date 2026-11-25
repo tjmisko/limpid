@@ -13,6 +13,7 @@ pub mod fields;
 mod history;
 pub mod host;
 pub mod native;
+mod remote;
 pub mod review;
 
 use crate::{
@@ -34,12 +35,12 @@ use fields::{
 use history::History;
 use host::{BeginError, EditorHost, OwnerId, SharedEditor};
 use limpid_core::{
-    bridge_push::{PUSH_WAIT, PushReply, PushRequest, request_push},
     doc::Block,
     replies::{self, AgentReplies, RemoteTarget},
     settings::{EditorMode, Settings},
     transport::Handoff,
 };
+use remote::{PUSH_WAIT, PushReply, PushRequest, request_push};
 use review::Review;
 use std::{
     cell::RefCell,

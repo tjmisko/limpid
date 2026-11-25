@@ -21,8 +21,8 @@
 use crate::{
     bridge::{BridgeError, ErrorCode, Hub},
     bridge_import::{Importer, SyncState, replies_digest},
-    replies::AgentReplies,
 };
+use limpid_core::replies::AgentReplies;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,

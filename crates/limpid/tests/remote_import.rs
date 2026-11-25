@@ -3,11 +3,11 @@
 
 #![cfg(unix)]
 
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Delivery, OpenPage},
     bridge_import::{Importer, LauncherOpener, import_page},
-    transport::{Handoff, Scheme, view_socket_path},
 };
+use limpid_core::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
     io::Read,
@@ -118,7 +118,7 @@ fn should_open_through_the_launcher_opener_when_the_importer_uses_the_real_binar
         Scheme::Light,
         std::sync::Arc::new(LauncherOpener::new(wrapper)),
     );
-    use limpid_core::bridge::PageSink;
+    use limpid_bridge::bridge::PageSink;
     importer
         .open(&OpenPage {
             route: "r1".into(),

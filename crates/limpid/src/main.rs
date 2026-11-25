@@ -100,9 +100,17 @@ fn agent_sidecar(page: &Path) -> Option<PathBuf> {
 /// native viewer for HTML without a Markdown sidecar is an error: it has
 /// nothing to show.
 fn choose_viewer(target: &Target, forced: Option<Viewer>) -> Result<Viewer, String> {
+    let host_unavailable = || {
+        "limpid-host is built only on Linux; this HTML page has no Markdown beside it to open \
+         in the native viewer"
+            .to_owned()
+    };
     match (target, forced) {
         (Target::Html { sidecar: None, .. }, Some(Viewer::View)) => {
             Err("the native viewer opens Markdown; this HTML page has no Markdown beside it".into())
+        }
+        (Target::Html { sidecar: None, .. }, _) if cfg!(not(target_os = "linux")) => {
+            Err(host_unavailable())
         }
         (_, Some(viewer)) => Ok(viewer),
         (Target::Html { sidecar: None, .. }, None) => Ok(Viewer::Host),
@@ -120,9 +128,10 @@ fn paths() -> Paths {
     }
 }
 
+#[cfg(unix)]
 fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let limpid = std::env::current_exe()?;
-    Ok(limpid_core::bridge_serve::run(
+    Ok(limpid_bridge::bridge_serve::run(
         arguments,
         &limpid,
         &paths(),
@@ -131,6 +140,7 @@ fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
 }
 
 /// `limpid recover`: list or print feedback saved here but not on the remote.
+#[cfg(unix)]
 fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let arguments = arguments
         .iter()
@@ -142,26 +152,31 @@ fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let base = paths().cache.ok_or("a cache directory is required")?;
-    let cache = limpid_core::bridge_serve::cache_dir(&base)?;
-    print!("{}", limpid_core::bridge_recover::run(&arguments, &cache)?);
+    let cache = limpid_bridge::bridge_serve::cache_dir(&base)?;
+    print!(
+        "{}",
+        limpid_bridge::bridge_recover::run(&arguments, &cache)?
+    );
     Ok(())
 }
 
 /// The detached relay `limpid <agent page>` starts on a host with a route.
+#[cfg(unix)]
 fn bridge_relay() -> Result<(), Box<dyn Error>> {
-    let route = limpid_core::bridge_relay::route_from_env(
-        std::env::var_os(limpid_core::bridge_relay::SOCKET_ENV),
-        std::env::var_os(limpid_core::bridge_relay::ROUTE_ENV),
+    let route = limpid_bridge::bridge_relay::route_from_env(
+        std::env::var_os(limpid_bridge::bridge_relay::SOCKET_ENV),
+        std::env::var_os(limpid_bridge::bridge_relay::ROUTE_ENV),
     )?
     .ok_or("the bridge relay needs a route in its environment")?;
-    Ok(limpid_core::bridge_relay::relay_main(&route)?)
+    Ok(limpid_bridge::bridge_relay::relay_main(&route)?)
 }
 
 /// Open an agent page through the login's bridge. The page opens on the
 /// machine whose hub the login forwards; there is no local fallback on this host.
+#[cfg(unix)]
 fn open_through_bridge(
     target: &Target,
-    route: &limpid_core::bridge_relay::RouteEnv,
+    route: &limpid_bridge::bridge_relay::RouteEnv,
 ) -> Result<(), Box<dyn Error>> {
     let Target::Html {
         path,
@@ -175,12 +190,12 @@ fn open_through_bridge(
         )
         .into());
     };
-    let page = limpid_core::bridge_relay::page_from_agent_files(path, &route.route)?;
-    limpid_core::bridge_relay::open_through_relay(
+    let page = limpid_bridge::bridge_relay::page_from_agent_files(path, &route.route)?;
+    limpid_bridge::bridge_relay::open_through_relay(
         &std::env::current_exe()?,
         route,
         &page,
-        limpid_core::bridge_relay::STATUS_TIMEOUT,
+        limpid_bridge::bridge_relay::STATUS_TIMEOUT,
     )?;
     Ok(())
 }
@@ -188,8 +203,11 @@ fn open_through_bridge(
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.first().and_then(|arg| arg.to_str()) {
+        #[cfg(unix)]
         Some("recover") => return recover(&arguments[1..]),
+        #[cfg(unix)]
         Some("bridge") => return bridge(&arguments[1..]),
+        #[cfg(unix)]
         Some("--bridge-relay") if arguments.len() == 1 => return bridge_relay(),
         _ => {}
     }
@@ -260,7 +278,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     if let Some(out) = out {
         return export(&classified, Path::new(&out));
     }
-    if let Some(route) = limpid_core::bridge_relay::route_for_process()? {
+    #[cfg(unix)]
+    if let Some(route) = limpid_bridge::bridge_relay::route_for_process()? {
         return open_through_bridge(&classified, &route);
     }
     // The environment is read only now: a bad value must not break --help

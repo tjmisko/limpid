@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 ammonia = "4.1.2"
 blake3 = "1.8.7"
-libc = "0.2"
 libloading = "0.8.9"
 mitex = "0.2.4"
 pulldown-cmark.workspace = true
@@ -19,9 +18,10 @@ toml.workspace = true
 tree-sitter = "0.25.10"
 tree-sitter-highlight = "0.25.10"
 tree-sitter-language = "0.1.9"
-
-[target.'cfg(unix)'.dependencies]
 limpid-platform = { path = "../limpid-platform" }
 
 [dev-dependencies]
 limpid-platform = { path = "../limpid-platform" }
+
+[target.'cfg(unix)'.dev-dependencies]
+limpid-bridge = { path = "../limpid-bridge" }

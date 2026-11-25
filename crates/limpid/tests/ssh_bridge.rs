@@ -693,25 +693,25 @@ fn should_save_feedback_to_the_remote_page_when_the_local_copy_is_pushed_over_ss
             &handoff.path.with_extension("html"),
         ))
         .unwrap();
-    let request = limpid_core::bridge_push::PushRequest {
+    let request = limpid_bridge::bridge_push::PushRequest {
         instance: origin["instance"].as_str().unwrap().into(),
         page_id: origin["page_id"].as_str().unwrap().into(),
         submit: false,
     };
-    let reply = limpid_core::bridge_push::request_push(
+    let reply = limpid_bridge::bridge_push::request_push(
         Path::new(origin["save_sock"].as_str().unwrap()),
         &request,
         Duration::from_secs(10),
     );
     assert_eq!(
         reply.state,
-        limpid_core::bridge_push::PushState::RemoteSaved,
+        limpid_bridge::bridge_push::PushState::RemoteSaved,
         "{reply:?}"
     );
-    let remote = limpid_core::bridge_save::read_feedback(&html).unwrap();
+    let remote = limpid_bridge::bridge_save::read_feedback(&html).unwrap();
     assert_eq!(remote, replies, "the remote page holds the feedback");
     assert_eq!(
-        limpid_core::bridge_save::read_revision(&html)
+        limpid_bridge::bridge_save::read_revision(&html)
             .unwrap()
             .revision,
         1
@@ -730,10 +730,8 @@ fn should_save_feedback_to_the_remote_page_when_the_local_copy_is_pushed_over_ss
 
 // ---- stage 6: concurrency, failures, recovery and measurement --------------
 
-use limpid_core::{
-    bridge_push::{PushReply, PushRequest, PushState, request_push},
-    replies::{AgentReplies, sidecar_path},
-};
+use limpid_bridge::bridge_push::{PushReply, PushRequest, PushState, request_push};
+use limpid_core::replies::{AgentReplies, sidecar_path};
 
 /// One desktop: its own runtime and cache directories, viewer and launcher.
 struct Client {
@@ -892,7 +890,7 @@ fn should_keep_two_clients_apart_and_refuse_the_stale_one_when_both_open_the_sam
         reply.describe()
     );
     assert_eq!(
-        limpid_core::bridge_save::read_feedback(&html).unwrap(),
+        limpid_bridge::bridge_save::read_feedback(&html).unwrap(),
         feedback(&[("q1", "from one")]),
         "the second client did not overwrite the first"
     );
@@ -958,7 +956,7 @@ fn should_save_each_page_to_its_own_remote_file_when_one_login_opens_several_pag
         assert_eq!(reply.state, PushState::RemoteSaved, "{reply:?}");
         assert!(took < Duration::from_secs(5), "save took {took:?}");
         assert_eq!(
-            limpid_core::bridge_save::read_feedback(&pages[index]).unwrap(),
+            limpid_bridge::bridge_save::read_feedback(&pages[index]).unwrap(),
             feedback(&[("q1", &format!("note {name}"))])
         );
     }
@@ -1044,7 +1042,7 @@ fn unsent_feedback_survives(name: &str, ending: Ending) {
         reply.describe()
     );
     assert_eq!(
-        limpid_core::bridge_save::read_feedback(&html).unwrap(),
+        limpid_bridge::bridge_save::read_feedback(&html).unwrap(),
         feedback(&[("q1", "first")]),
         "the remote holds the last acknowledged copy"
     );

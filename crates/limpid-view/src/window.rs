@@ -5,13 +5,14 @@ use crate::paint::Canvas;
 use limpid_core::transport::Handoff;
 use softbuffer::{Context, Surface};
 use std::{collections::HashMap, num::NonZeroU32, rc::Rc, time::Duration};
+#[cfg(unix)]
+use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, OwnedDisplayHandle},
     keyboard::ModifiersState,
-    platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11},
     window::{CursorIcon, Window, WindowId},
 };
 
@@ -212,12 +213,15 @@ impl App {
 
     fn open(&mut self, event_loop: &ActiveEventLoop, request: &Handoff) -> Result<(), String> {
         let page = (self.factory)(request)?;
+        #[cfg(unix)]
         let class = self.config.class.clone();
         let title = page.title();
         let attributes = Window::default_attributes()
             .with_title(title.clone())
             .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+        #[cfg(unix)]
         let attributes = WindowAttributesExtWayland::with_name(attributes, &class, &class);
+        #[cfg(unix)]
         let attributes = WindowAttributesExtX11::with_name(attributes, &class, &class);
         let window = Rc::new(
             event_loop

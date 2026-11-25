@@ -20,9 +20,8 @@ use crate::{
     bridge::Hub,
     bridge_import::{Importer, LauncherOpener},
     bridge_push::PushService,
-    paths::Paths,
-    transport::Scheme,
 };
+use limpid_core::{paths::Paths, transport::Scheme};
 use std::{
     ffi::OsString,
     io::ErrorKind,

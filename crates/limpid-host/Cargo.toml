@@ -27,11 +27,13 @@ required-features = ["webkit"]
 
 [dependencies]
 limpid-platform = { path = "../limpid-platform" }
-gtk4 = { version = "0.11.5", features = ["v4_20"], optional = true }
-webkit6 = { version = "0.6.1", optional = true }
 limpid-core = { path = "../limpid-core" }
 serde_json.workspace = true
 toml.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.11.5", features = ["v4_20"], optional = true }
+webkit6 = { version = "0.6.1", optional = true }
 
 [dev-dependencies]
 usvg = "0.45"

@@ -19,7 +19,6 @@ fn main() {
     }
 }
 
-#[cfg(unix)]
 fn paths() -> Paths {
     Paths {
         home: limpid_platform::dirs::home(),
@@ -27,11 +26,6 @@ fn paths() -> Paths {
         cache: limpid_platform::dirs::cache(),
         data: limpid_platform::dirs::data(),
     }
-}
-
-#[cfg(not(unix))]
-fn paths() -> Paths {
-    Paths::default()
 }
 
 fn load_settings(paths: &Paths) -> Result<limpid_core::settings::Settings, Box<dyn Error>> {

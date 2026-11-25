@@ -7,12 +7,14 @@
 
 #![cfg(unix)]
 
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Body, ErrorCode, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, Opener, SyncState, replies_digest},
     bridge_push::{PushReply, PushRequest, PushService, PushState, request_push},
     bridge_relay::{RouteEnv, page_from_agent_files, serve},
     bridge_save::{apply_save, read_feedback, read_revision},
+};
+use limpid_core::{
     replies::{AgentReplies, Comment, sidecar_path, write_annotations},
     transport::Scheme,
 };

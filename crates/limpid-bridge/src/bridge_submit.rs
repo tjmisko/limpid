@@ -23,6 +23,8 @@
 use crate::{
     bridge::ErrorCode,
     bridge_save::{SaveError, page_id_of, read_feedback, read_revision},
+};
+use limpid_core::{
     replies::{compose_for_page, wake_message},
     transport::{FeedbackOutcome, FeedbackSignal, Handoff, Scheme, send_feedback_checked},
 };
@@ -79,7 +81,7 @@ pub fn submit_feedback(
         source_hash: None,
         source_backed: false,
     };
-    let meta = crate::replies::page_meta(&handoff)
+    let meta = limpid_core::replies::page_meta(&handoff)
         .map_err(|error| unavailable(format!("{}: {error}", html.display())))?;
     let meta_text = |key: &str| {
         meta.get(key)

@@ -76,6 +76,12 @@ pub fn shell(script: impl AsRef<OsStr>) -> Command {
     command
 }
 
+pub fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
 pub fn create_private(path: impl AsRef<Path>) -> io::Result<File> {
     let file = OpenOptions::new()
         .write(true)

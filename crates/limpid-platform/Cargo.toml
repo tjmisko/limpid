@@ -6,4 +6,6 @@ license.workspace = true
 
 [dependencies]
 interprocess = { version = "2.2", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"

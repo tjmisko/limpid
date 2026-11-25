@@ -6,7 +6,7 @@
 
 #![cfg(unix)]
 
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Delivery, HANDSHAKE_TIMEOUT, Hub, OpenPage, REQUEST_TIMEOUT, Relay},
     bridge_import::{Imported, Importer, LAUNCH_TIMEOUT, Opener},
     bridge_push::{PUSH_WAIT, PushReply, PushRequest, PushService, PushState, request_push},
@@ -14,6 +14,8 @@ use limpid_core::{
     bridge_relay::{OPEN_TIMEOUT, RouteEnv, STATUS_TIMEOUT, page_from_agent_files, serve},
     bridge_save::{page_id_of, read_feedback, read_revision},
     bridge_submit::LISTENER_WAIT,
+};
+use limpid_core::{
     replies::AgentReplies,
     transport::{FeedbackSignal, Scheme},
 };

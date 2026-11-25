@@ -3,9 +3,11 @@
 
 #![cfg(unix)]
 
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Delivery, ErrorCode, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, LauncherOpener, Opener, RemoteOrigin, handoff_for},
+};
+use limpid_core::{
     replies::{AgentReplies, read_annotations_file, sidecar_path},
     transport::{Handoff, Scheme},
 };
@@ -555,7 +557,7 @@ fn should_surface_a_missing_viewer_as_a_rejection_when_opening_through_the_bridg
         .unwrap_err();
     assert!(matches!(
         error,
-        limpid_core::bridge::BridgeError::Remote {
+        limpid_bridge::bridge::BridgeError::Remote {
             code: ErrorCode::Rejected,
             ..
         }

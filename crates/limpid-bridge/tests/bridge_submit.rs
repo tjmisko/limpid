@@ -8,12 +8,14 @@
 
 #![cfg(unix)]
 
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Body, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, Opener, SyncState},
     bridge_push::{PushReply, PushRequest, PushService, PushState, SubmitState, request_push},
     bridge_relay::{RouteEnv, page_from_agent_files, serve},
     bridge_save::{apply_save, read_feedback, read_revision},
+};
+use limpid_core::{
     replies::AgentReplies,
     transport::{FeedbackOutcome, FeedbackSignal, Scheme, send_feedback_checked},
 };
@@ -281,7 +283,7 @@ fn edit_only_feedback_reaches_the_originating_remote_agent_as_a_diff() {
     let imported = login.imported(&page);
     // The receiver edits its own Markdown; the sender keeps the original
     // document and receives an explicit edit through the feedback channel.
-    let handoff = limpid_core::bridge_import::handoff_for(&imported, Scheme::Dark);
+    let handoff = limpid_bridge::bridge_import::handoff_for(&imported, Scheme::Dark);
     let start = page.markdown.find("Which store?").unwrap();
     limpid_core::replies::replace_block_with_feedback(
         &handoff,
@@ -470,7 +472,7 @@ fn should_report_uncertain_when_the_sender_never_answers_the_submit() {
         markdown: MARKDOWN.into(),
         annotations: serde_json::Value::Null,
         revision: 0,
-        delivery: limpid_core::bridge::Delivery::Remote,
+        delivery: limpid_bridge::bridge::Delivery::Remote,
     };
     let relay = Relay::connect(&login.root.join("b.sock"), "r1").unwrap();
     relay.open(page.clone()).unwrap();

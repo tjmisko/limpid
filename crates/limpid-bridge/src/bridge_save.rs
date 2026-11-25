@@ -15,13 +15,10 @@
 //!   which makes a repeated save safe, including after a lost acknowledgment;
 //! - anything else is stale and is refused without touching the page.
 
-use crate::{
-    bridge::ErrorCode,
-    bridge_import::parse_annotations,
-    replies::{
-        AgentReplies, read_annotations_file, sidecar_path, source_hash, write_annotations_file,
-        write_atomic,
-    },
+use crate::{bridge::ErrorCode, bridge_import::parse_annotations};
+use limpid_core::replies::{
+    AgentReplies, read_annotations_file, sidecar_path, source_hash, write_annotations_file,
+    write_atomic,
 };
 use serde::{Deserialize, Serialize};
 use std::{

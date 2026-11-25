@@ -12,10 +12,8 @@
 //! rewritten: an agent session is never moved to another client, and a page
 //! reopened under a new login is a new import with its own copy.
 
-use crate::{
-    bridge_import::{SyncState, replies_digest},
-    replies::{AgentReplies, compose_message, sidecar_path},
-};
+use crate::bridge_import::{SyncState, replies_digest};
+use limpid_core::replies::{AgentReplies, compose_message, sidecar_path};
 use std::path::{Path, PathBuf};
 
 /// One imported page whose local feedback the sender does not hold.

@@ -454,9 +454,7 @@ pub fn find_binary(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    limpid_platform::files::is_executable(path)
 }
 
 pub(crate) struct CommandOutput {

@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use limpid_core::bridge::*;
+use limpid_bridge::bridge::*;
 use serde_json::json;
 use std::{
     io::{Read, Write},

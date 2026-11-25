@@ -4,9 +4,11 @@
 mod common;
 
 use common::{fonts, shot};
-use limpid_core::{
+use limpid_bridge::{
     bridge::{Delivery, OpenPage},
     bridge_import::{handoff_for, import_page},
+};
+use limpid_core::{
     doc::{AnnotationKind, BlockKind, Mode},
     replies::{AgentReplies, sidecar_path},
     settings::Settings,
