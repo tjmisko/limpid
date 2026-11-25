@@ -827,6 +827,7 @@
     ['Enter / i', 'Edit the focused reply'],
     ['i / I / A', 'Comment insert at the start / start / end'],
     ['c / o', 'Comment, or edit the focused comment'],
+    ['O', 'Comment above the focused block'],
     ['x', 'Delete the focused comment'],
     ['S', 'Review the composed reply'],
     ['/', 'Search'],
@@ -1237,6 +1238,16 @@
     if (!field && (event.key === 'i' || event.key === 'I' || event.key === 'A')) {
       event.preventDefault();
       edit(focused, 'comment', event.key);
+      return;
+    }
+    if (event.key === 'O') {
+      event.preventDefault();
+      // Above: on the block before, as limpid-view's O does.
+      const base = focused?.classList.contains('limpid-annotation') ? precedingStop(focused) : focused;
+      if (base?.matches('.question-field')) { edit(base, 'reply'); return; }
+      const blocks = focusStops().filter(element => !element.classList.contains('limpid-annotation'));
+      const at = blocks.indexOf(base);
+      edit(at > 0 ? blocks[at - 1] : base, 'comment');
       return;
     }
     if (event.key === 'c' || event.key === 'o') {
