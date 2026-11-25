@@ -1770,6 +1770,12 @@ mod tests {
         pixels
     }
 
+    // Half-page moves land on a block, so they are exact only to half a block.
+    fn block_pitch(page: &DocPage) -> f32 {
+        let blocks = &page.layout.as_ref().unwrap().blocks;
+        blocks[1].rect.y - blocks[0].rect.y
+    }
+
     fn numbered(count: usize) -> String {
         (0..count).map(|n| format!("line {n}\n\n")).collect()
     }
@@ -1831,8 +1837,13 @@ mod tests {
     fn should_scroll_half_a_viewport_when_pressing_ctrl_d_and_ctrl_u() {
         let mut page = page(&numbered(200));
         paint(&mut page, 400, 300, 1.0);
+        let pitch = block_pitch(&page);
         assert!(page.handle_key(&Key::Character("d".into()), true));
-        assert!((page.scroll() - 150.0).abs() < 2.0, "{}", page.scroll());
+        assert!(
+            (page.scroll() - 150.0).abs() <= pitch / 2.0,
+            "{}",
+            page.scroll()
+        );
         assert!(page.handle_key(&Key::Character("u".into()), true));
         assert!(page.scroll() < 30.0, "{}", page.scroll());
     }
@@ -1848,8 +1859,13 @@ mod tests {
             Rc::new(RefCell::new(Fonts::new())),
         );
         paint(&mut page, 400, 400, 1.0);
+        let pitch = block_pitch(&page);
         page.handle_key(&Key::Character("d".into()), true);
-        assert!((page.scroll() - 100.0).abs() < 2.0, "{}", page.scroll());
+        assert!(
+            (page.scroll() - 100.0).abs() <= pitch / 2.0,
+            "{}",
+            page.scroll()
+        );
     }
 
     #[test]

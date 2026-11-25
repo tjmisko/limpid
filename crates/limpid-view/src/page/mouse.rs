@@ -647,7 +647,7 @@ impl DocPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{nav::status::StateName, snapshot::render};
+    use crate::{layout::rail::zoom_of, nav::status::StateName, snapshot::render};
 
     struct Copies(Rc<RefCell<Vec<String>>>);
     impl Clipboard for Copies {
@@ -909,6 +909,10 @@ mod tests {
         }
     }
 
+    fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
+    }
+
     fn sections(count: usize) -> String {
         (0..count)
             .map(|n| format!("## Section {n}\n\n{}", "body\n\n".repeat(30)))
@@ -968,25 +972,26 @@ mod tests {
             let height = 600;
             paint(&mut page, width, height, scale);
             let initial_focus = page.nav.cursor().src.clone();
-            move_to(&mut page, ((220.0 + 3.0) * scale, 200.0 * scale), 0);
+            let zoom = zoom_of(&page.theme);
+            move_to(&mut page, ((220.0 * zoom + 3.0) * scale, 200.0 * scale), 0);
             assert_eq!(page.cursor_icon(), CursorIcon::ColResize);
             button(&mut page, ElementState::Pressed, 10);
-            move_to(&mut page, ((420.0 + 3.0) * scale, 200.0 * scale), 20);
+            move_to(&mut page, ((420.0 * zoom + 3.0) * scale, 200.0 * scale), 20);
             paint(&mut page, width, height, scale);
-            assert_eq!(page.theme.rail_width, 420.0);
-            assert_eq!(
+            assert_near(page.theme.rail_width, 420.0);
+            assert_near(
                 page.layout.as_ref().unwrap().rail.as_ref().unwrap().width,
-                420.0 * scale
+                420.0 * zoom * scale,
             );
             assert_eq!(page.options.rail, RailMode::On);
             assert_eq!(page.nav.cursor().src, initial_focus);
             move_to(&mut page, (-100.0, 200.0 * scale), 30);
-            assert_eq!(page.theme.rail_width, MIN_RAIL_WIDTH);
+            assert_near(page.theme.rail_width, MIN_RAIL_WIDTH / zoom);
             move_to(&mut page, (5000.0, 200.0 * scale), 40);
-            assert_eq!(page.theme.rail_width, 700.0);
+            assert_near(page.theme.rail_width, 700.0 / zoom);
             button(&mut page, ElementState::Released, 50);
             move_to(&mut page, (300.0, 200.0 * scale), 60);
-            assert_eq!(page.theme.rail_width, 700.0, "release stops resizing");
+            assert_near(page.theme.rail_width, 700.0 / zoom);
         }
     }
 
@@ -999,16 +1004,17 @@ mod tests {
         let block = layout.block_at(page.scroll).unwrap();
         let offset = page.scroll - layout.blocks[block].rect.y;
         let focus = page.nav.cursor().src.clone();
-        move_to(&mut page, (220.0, 200.0), 0);
+        let zoom = zoom_of(&page.theme);
+        move_to(&mut page, (220.0 * zoom, 200.0), 0);
         button(&mut page, ElementState::Pressed, 10);
-        move_to(&mut page, (320.0, 200.0), 20);
+        move_to(&mut page, (220.0 * zoom + 100.0, 200.0), 20);
         paint(&mut page, 1400, 600, 1.0);
         let layout = page.layout.as_ref().unwrap();
         assert!((page.scroll - layout.blocks[block].rect.y - offset).abs() < 0.5);
         assert_eq!(page.nav.cursor().src, focus);
         press(&mut page, "escape");
         move_to(&mut page, (500.0, 200.0), 30);
-        assert_eq!(page.theme.rail_width, 320.0);
+        assert_near(page.theme.rail_width, 220.0 + 100.0 / zoom);
         assert_eq!(page.input_mode(), InputMode::Mouse);
         assert!(page.mouse.gesture.is_none());
     }
