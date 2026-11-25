@@ -83,6 +83,56 @@ pub fn collect_turns(messages: &[Message<'_>]) -> Vec<Turn> {
     opened
 }
 
+/// Main-thread turns from a Claude Code transcript file.
+pub fn parse_transcript(jsonl: &str) -> (Vec<Turn>, Option<String>, Option<String>) {
+    let entries: Vec<serde_json::Value> = jsonl
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| {
+            matches!(entry["type"].as_str(), Some("user" | "assistant"))
+                && entry["isSidechain"] != true
+                && entry["isMeta"] != true
+        })
+        .collect();
+    let texts: Vec<(Role, String)> = entries
+        .iter()
+        .map(|entry| {
+            let role = if entry["type"] == "user" {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            let content = &entry["message"]["content"];
+            let text = match content.as_str() {
+                Some(text) => text.to_owned(),
+                None => content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect(),
+            };
+            (role, text)
+        })
+        .collect();
+    let messages: Vec<Message<'_>> = texts
+        .iter()
+        .map(|(role, text)| Message { role: *role, text })
+        .collect();
+    let session = entries
+        .iter()
+        .rev()
+        .find_map(|e| e["sessionId"].as_str())
+        .map(str::to_owned);
+    let model = entries
+        .iter()
+        .rev()
+        .find_map(|e| e.pointer("/message/model")?.as_str())
+        .map(str::to_owned);
+    (collect_turns(&messages), session, model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

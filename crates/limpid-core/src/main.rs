@@ -54,12 +54,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("pi") if args.len() <= 2 => {
             stdin_agent("pi", args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""))?
         }
+        Some("transcript") => transcript(&args[1..])?,
         Some("grammars") => grammars(&args[1..])?,
         Some("math") => math(&args[1..])?,
         Some("page") => page_cmd::run(&args[1..])?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|review|deliver|send|export PAGE".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|review|deliver|send|close|export PAGE [FILE]".into(),
             );
         }
     }
@@ -365,6 +366,64 @@ fn stdin_agent(agent: &'static str, spec: &str) -> Result<(), Box<dyn Error>> {
     write_agent_page(agent, &turns, model, spec, session, source, feedback_sock)
 }
 
+/// Render from a transcript on disk, for readers outside the agent (herdr).
+/// `-` reads it from stdin.
+fn transcript(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: limpid-core transcript pi|claude|codex|opencode PATH|- [spec] [--feedback-sock PATH]";
+    let mut positional = Vec::new();
+    let mut feedback_sock = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--feedback-sock" {
+            feedback_sock = Some(
+                args.next()
+                    .and_then(|v| v.to_str())
+                    .ok_or(USAGE)?
+                    .to_owned(),
+            );
+        } else {
+            positional.push(arg.to_str().ok_or(USAGE)?);
+        }
+    }
+    let (agent, path, spec) = match positional[..] {
+        [agent, path] => (agent, path, "0"),
+        [agent, path, spec] => (agent, path, spec),
+        _ => return Err(USAGE.into()),
+    };
+    limpid_core::spec::parse(spec)?;
+    let (input, source) = if path == "-" {
+        let mut input = String::new();
+        std::io::stdin().read_to_string(&mut input)?;
+        (input, None)
+    } else {
+        (std::fs::read_to_string(path)?, Some(PathBuf::from(path)))
+    };
+    let (agent, (turns, session, model)): (&'static str, _) = match agent {
+        "pi" => ("pi", limpid_core::pi::parse_session(&input)),
+        "claude" => ("claude", limpid_core::claude::parse_transcript(&input)),
+        "opencode" => ("opencode", limpid_core::opencode::parse_export(&input)?),
+        "codex" => {
+            let parsed = limpid_core::codex::parse_rollout(&input);
+            let session = input
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|record| record["type"] == "session_meta")
+                .and_then(|record| record.pointer("/payload/id")?.as_str().map(str::to_owned));
+            ("codex", (parsed.turns, session, parsed.model))
+        }
+        _ => return Err(USAGE.into()),
+    };
+    write_agent_page(
+        agent,
+        &turns,
+        model.as_deref(),
+        spec,
+        session,
+        source,
+        feedback_sock,
+    )
+}
+
 fn write_agent_page(
     agent: &'static str,
     turns: &[limpid_core::codex::Turn],
@@ -423,7 +482,7 @@ fn prune_agent_pages(cache: &Path, preserve: &Path) -> Result<(), Box<dyn Error>
                     .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| {
-                        ["codex-", "claude-", "pi-"]
+                        ["codex-", "claude-", "pi-", "opencode-"]
                             .iter()
                             .any(|prefix| name.starts_with(prefix))
                     })

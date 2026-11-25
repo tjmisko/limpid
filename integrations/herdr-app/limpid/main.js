@@ -215,7 +215,12 @@ export default class Limpid extends View {
       this.error = r.stderr.trim() || `limpid-core exited ${r.code}`;
       return;
     }
-    this.page = build(JSON.parse(r.stdout));
+    try {
+      this.page = build(JSON.parse(r.stdout));
+    } catch (error) {
+      this.error = `Could not read the page from ${this.core()}: ${error}`;
+      return;
+    }
     this.error = null;
     this.at = Math.min(this.at, Math.max(0, this.list().length - 1));
   }

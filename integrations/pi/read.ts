@@ -57,6 +57,22 @@ function bindFeedback(pi: ExtensionAPI, ctx: ExtensionContext): void {
 	server.unref();
 	feedbackServer = server;
 	feedbackSock = socketPath;
+	publishSession(ctx);
+}
+
+// Inside herdr-app, Alt-R finds this terminal's session here.
+function publishSession(ctx: ExtensionContext): void {
+	const terminal = process.env.HC_TERMINAL_ID;
+	if (!terminal) return;
+	try {
+		const directory = join(homedir(), ".cache", "limpid", "herdr");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(join(directory, `${terminal}.session`), JSON.stringify({
+			agent: "pi",
+			session_id: ctx.sessionManager.getSessionId(),
+			transcript: ctx.sessionManager.getSessionFile?.(),
+		}));
+	} catch { /* best effort */ }
 }
 
 function releaseFeedback(): void {
