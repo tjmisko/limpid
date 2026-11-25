@@ -1,8 +1,6 @@
 // The page as the pane shows it: stops to step through, plus the reader's
 // pending replies and comments, in the shapes `limpid-core page save` takes.
 
-export const CONTAINERS = new Set(["list", "quote", "footnote"]);
-
 // Byte offsets from limpid-core to UTF-16 offsets into the same string.
 export function utf16At(text, byte) {
   let bytes = 0;
@@ -28,7 +26,6 @@ function sliceOf(source, b) {
 export function build(data) {
   const s = data.source;
   const blocks = data.blocks.map((b) => ({ ...b, from: utf16At(s, b.start), to: utf16At(s, b.end), src: `${b.start}-${b.end}` }));
-  const stops = [];
   const replies = new Map();
   const comments = new Map();
   for (const b of blocks) {
@@ -36,41 +33,29 @@ export function build(data) {
       if (b.field) replies.set(b.field, b.text);
       else {
         const key = `file:${b.src}`;
-        comments.set(key, { key, src: `${b.target[0]}-${b.target[1]}`, turn: "", lineStart: b.lineStart, lineEnd: b.lineEnd, quote: "", text: b.text });
+        comments.set(key, { key, src: `${b.target[0]}-${b.target[1]}`, turn: "", anchor: b.anchor, lineStart: b.lineStart, lineEnd: b.lineEnd, quote: "", text: b.text });
       }
-      continue;
     }
-    if (CONTAINERS.has(b.kind)) continue;
-    const slice = sliceOf(s, b);
-    stops.push({ ...b, md: slice.text, mdFrom: slice.from, cut: slice.cut });
   }
+  const stops = data.stops.map((i) => {
+    const b = blocks[i];
+    const slice = sliceOf(s, b);
+    return { ...b, md: slice.text, mdFrom: slice.from, cut: slice.cut };
+  });
   for (const [field, text] of Object.entries(data.saved?.replies ?? {})) replies.set(field, text);
   for (const [key, c] of Object.entries(data.saved?.comments ?? {})) {
     const [turn, src] = key.includes(":") ? key.split(":", 2) : ["", key];
-    comments.set(key, { key, src, turn, lineStart: c.start_line, lineEnd: c.end_line, quote: c.quote, text: c.text });
+    comments.set(key, { key, src, turn, anchor: c.anchor, lineStart: c.start_line, lineEnd: c.end_line, quote: c.quote, text: c.text });
   }
   const headings = stops.filter((b) => b.kind === "heading");
   return { ...data, blocks, stops, headings, replies, comments };
-}
-
-// The stop a comment hangs under: the last one inside its target range,
-// else the last one starting before it.
-export function anchorOf(page, src) {
-  const [start, end] = src.split("-").map(Number);
-  let inside = -1;
-  let before = 0;
-  page.stops.forEach((b, i) => {
-    if (b.start >= start && b.end <= end) inside = i;
-    if (b.start <= start) before = i;
-  });
-  return inside >= 0 ? inside : before;
 }
 
 // What the pane lists, in order: each stop, then the comments under it.
 export function rows(page, comments) {
   const under = new Map();
   for (const c of comments.values()) {
-    const i = anchorOf(page, c.src);
+    const i = c.anchor ?? 0;
     if (!under.has(i)) under.set(i, []);
     under.get(i).push(c);
   }

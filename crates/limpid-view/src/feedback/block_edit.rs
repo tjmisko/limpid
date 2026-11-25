@@ -1,8 +1,8 @@
 //! Editing a focused Markdown block, distinct from writing feedback about it.
 
+use super::history::SourceEdit;
 use super::*;
 use std::sync::Arc;
-use super::history::SourceEdit;
 
 // A list item's first marker sits before its source span. Present its content
 // without the continuation indent and restore that indent when saving.

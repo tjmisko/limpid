@@ -874,6 +874,12 @@ impl Feedback {
             if submit {
                 self.pushes.submitting = false;
                 self.pushes.close |= reply.submitted();
+                if reply.submitted()
+                    && let Err(error) = replies::record_delivered(&self.handoff)
+                {
+                    self.flashes
+                        .push(format!("could not record the delivery: {error}"));
+                }
             }
             let line = if submit && reply.submission.is_none() {
                 format!(
@@ -914,6 +920,11 @@ impl Feedback {
         if !feedback {
             return ActionResult::Nothing("no feedback to send".into());
         }
+        match replies::feedback_changed(&self.handoff) {
+            Ok(false) => return ActionResult::Done("Already sent".into()),
+            Ok(true) => {}
+            Err(error) => return ActionResult::Failed(error.to_string()),
+        }
         if !self.push_remote(true) {
             return ActionResult::Failed(
                 "not sent (saved locally): this page has no route to the remote".into(),
@@ -923,19 +934,16 @@ impl Feedback {
     }
 
     fn send(&mut self) -> ActionResult {
-        let feedback = match replies::has_feedback(&self.handoff) {
-            Ok(feedback) => feedback,
-            Err(error) => return ActionResult::Failed(error.to_string()),
-        };
-        if !feedback {
-            return ActionResult::Nothing("no feedback to send".into());
-        }
-        let message = match replies::compose_review(&self.handoff, &self.title) {
-            Ok(message) => message,
-            Err(error) => return ActionResult::Failed(error.to_string()),
-        };
-        match replies::deliver_or_wake_with(&self.handoff, &message, &self.settings.reply.command) {
-            Ok(()) => ActionResult::Done("Sent".into()),
+        match replies::deliver_changed_with(
+            &self.handoff,
+            &self.title,
+            &self.settings.reply.command,
+        ) {
+            Ok(replies::Delivery::Sent) => ActionResult::Done("Sent".into()),
+            Ok(replies::Delivery::Unchanged) => ActionResult::Done("Already sent".into()),
+            Ok(replies::Delivery::NoFeedback) => {
+                ActionResult::Nothing("no feedback to send".into())
+            }
             Err(error) => ActionResult::Failed(format!("not sent (saved): {error}")),
         }
     }

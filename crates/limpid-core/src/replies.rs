@@ -926,6 +926,97 @@ pub fn has_feedback(request: &Handoff) -> Result<bool, Box<dyn Error>> {
     Ok(saved_replies(request)?.has_feedback())
 }
 
+pub const DELIVERED_HASH: &str = "delivered_hash";
+
+pub fn feedback_hash(replies: &AgentReplies) -> String {
+    source_hash(&serde_json::to_vec(replies).unwrap_or_default())
+}
+
+pub fn delivered_hash(request: &Handoff) -> Result<Option<String>, Box<dyn Error>> {
+    Ok(page_meta(request)?
+        .get(DELIVERED_HASH)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned))
+}
+
+pub fn feedback_changed(request: &Handoff) -> Result<bool, Box<dyn Error>> {
+    let saved = saved_replies(request)?;
+    if !saved.has_feedback() {
+        return Ok(false);
+    }
+    Ok(delivered_hash(request)?.as_deref() != Some(feedback_hash(&saved).as_str()))
+}
+
+pub fn record_delivered(request: &Handoff) -> Result<(), Box<dyn Error>> {
+    let saved = saved_replies(request)?;
+    if !saved.has_feedback() {
+        return Ok(());
+    }
+    let mut path = request.path.clone();
+    path.set_extension("meta.json");
+    let Ok(bytes) = fs::read(&path) else {
+        return Ok(());
+    };
+    let mut meta: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let Some(object) = meta.as_object_mut() else {
+        return Ok(());
+    };
+    object.insert(
+        DELIVERED_HASH.into(),
+        serde_json::Value::String(feedback_hash(&saved)),
+    );
+    atomic_write(&path, &serde_json::to_vec_pretty(&meta)?)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    NoFeedback,
+    Unchanged,
+    Sent,
+}
+
+pub fn deliver_changed_with(
+    request: &Handoff,
+    title: &str,
+    command: &str,
+) -> Result<Delivery, Box<dyn Error>> {
+    let saved = saved_replies(request)?;
+    if !saved.has_feedback() {
+        return Ok(Delivery::NoFeedback);
+    }
+    if delivered_hash(request)?.as_deref() == Some(feedback_hash(&saved).as_str()) {
+        return Ok(Delivery::Unchanged);
+    }
+    let message = compose_for_page(request, title, &saved)?;
+    deliver_or_wake_with(request, &message, command)?;
+    record_delivered(request)?;
+    Ok(Delivery::Sent)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTarget {
+    pub save_sock: Option<PathBuf>,
+    pub instance: String,
+    pub page_id: String,
+}
+
+pub fn remote_target(request: &Handoff) -> Result<Option<RemoteTarget>, Box<dyn Error>> {
+    let meta = page_meta(request)?;
+    let Some(remote) = meta.get("remote").filter(|remote| !remote.is_null()) else {
+        return Ok(None);
+    };
+    let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
+    let (Some(instance), Some(page_id)) = (text("instance"), text("page_id")) else {
+        return Ok(None);
+    };
+    Ok(Some(RemoteTarget {
+        save_sock: text("save_sock").map(PathBuf::from),
+        instance: instance.to_owned(),
+        page_id: page_id.to_owned(),
+    }))
+}
+
 pub fn page_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
     let mut path = request.path.clone();
     path.set_extension("meta.json");

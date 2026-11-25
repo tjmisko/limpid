@@ -89,7 +89,6 @@ export default class Limpid extends View {
     this.back = 0;
     this.gen = 0;
     this.tick = 0;
-    this.sent = true; // Nothing new to send until the reader changes something.
     this.clear();
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -118,12 +117,11 @@ export default class Limpid extends View {
     await Promise.all(work);
   }
 
-  // Save what is pending, then deliver, in one process that outlives the pane.
+  // Close the page in one process that outlives the pane.
   sendLater() {
     this.commitEdit();
-    if (this.sent || !this.file) return null;
-    this.sent = true;
-    const script = 'printf %s "$1" | "$0" page save "$2" && "$0" page deliver "$2" 2>/dev/null; true';
+    if (!this.file) return null;
+    const script = 'tmp=$(mktemp "${TMPDIR:-/tmp}/limpid-page-XXXXXX") || exit 1; printf %s "$1" > "$tmp"; "$0" page close "$2" "$tmp" 2>/dev/null; code=$?; rm -f "$tmp"; exit $code';
     return ["sh", ["-c", script, this.core(), JSON.stringify(this.payload()), this.file], { timeout: 60000 }];
   }
 
@@ -186,9 +184,6 @@ export default class Limpid extends View {
   }
 
   open(file, cx, fromHistory) {
-    const send = this.sendLater();
-    if (send) exec(...send);
-    this.sent = true;
     if (!fromHistory) {
       this.history = this.history.slice(0, this.history.length - this.back);
       this.history.push(file);
@@ -256,7 +251,7 @@ export default class Limpid extends View {
   async call(op, input) {
     const args = input === undefined
       ? [this.core(), ["page", op, this.file]]
-      : ["sh", ["-c", 'printf %s "$1" | "$0" page "$2" "$3"', this.core(), input, op, this.file]];
+      : ["sh", ["-c", 'tmp=$(mktemp "${TMPDIR:-/tmp}/limpid-page-XXXXXX") || exit 1; printf %s "$1" > "$tmp"; "$0" page "$2" "$3" "$tmp"; code=$?; rm -f "$tmp"; exit $code', this.core(), input, op, this.file]];
     const r = await exec(...args, { timeout: 60000 });
     if (r.code !== 0) throw new Error(r.stderr.trim() || `${op} failed`);
     return r.stdout;
@@ -269,7 +264,6 @@ export default class Limpid extends View {
     const text = edit.state.value().trim();
     if (text === edit.last) return;
     edit.last = text;
-    this.sent = false;
     if (edit.kind === "reply") this.replies.set(edit.field, text);
     else if (text) {
       edit.record = { ...edit.record, text };
@@ -283,7 +277,6 @@ export default class Limpid extends View {
 
   // Autosave (ops/09): about 500 ms after the last change. Never wakes the agent.
   changed(cx, ms = 500) {
-    this.sent = false;
     const tick = ++this.tick;
     cx.timer.after(ms, (cx) => {
       if (tick !== this.tick) return;
@@ -302,11 +295,11 @@ export default class Limpid extends View {
     this.commitEdit();
     if (!this.dirty()) return;
     const payload = this.payload();
-    const before = new Set(this.page.comments.keys());
     const pending = [this.replies, this.comments, this.deletions];
     this.clear();
+    let result;
     try {
-      await this.call("save", JSON.stringify(payload));
+      result = JSON.parse(await this.call("save", JSON.stringify(payload)));
     } catch (error) {
       // Keep what failed, under anything typed since.
       for (const [k, v] of pending[0]) if (!this.replies.has(k)) this.replies.set(k, v);
@@ -315,15 +308,15 @@ export default class Limpid extends View {
       throw error;
     }
     await this.load();
-    // A new comment in a Markdown file gets its key from where it was written.
     const edit = this.edit;
-    if (edit?.fresh && !this.page.agent && edit.last) {
-      const saved = [...this.page.comments.values()].find((c) => !before.has(c.key) && c.text === edit.last);
+    if (edit?.kind === "comment") {
+      const key = result.comments?.[edit.record.key];
+      const saved = key ? this.page.comments.get(key) : null;
       if (saved) {
         edit.record = saved;
         edit.fresh = false;
       }
-    } else if (edit?.fresh && this.page.comments.has(edit.record.key)) edit.fresh = false;
+    }
   }
 
   command(name, cx) {
@@ -338,14 +331,13 @@ export default class Limpid extends View {
       cx.notify();
     });
     if (name === "q" || name === "wq" || name === "x" || name === "qa") {
-      task(async () => {
-        await this.save();
-        if (!this.sent && (this.page.replies.size || this.page.comments.size)) await this.call("deliver");
-        this.sent = true;
+      task(async (cx) => {
+        this.commitEdit();
+        this.say("Sending…", cx);
+        await this.call("close", JSON.stringify(this.payload()));
         close();
       });
     } else if (name === "q!") {
-      this.sent = true;
       close();
     } else if (name === "w") task(async (cx) => { await this.save(); this.say("Saved", cx); });
     else if (name === "export") {
@@ -478,7 +470,8 @@ export default class Limpid extends View {
       const turn = "";
       const key = turn ? `${turn}:${b.src}` : b.src;
       const existing = this.allComments().get(key);
-      const record = existing ?? { key, src: b.src, turn, lineStart: b.lineStart, lineEnd: b.lineEnd, quote, text: "" };
+      const anchor = this.page.stops.indexOf(b);
+      const record = existing ?? { key, src: b.src, turn, anchor, lineStart: b.lineStart, lineEnd: b.lineEnd, quote, text: "" };
       edit = { kind: "comment", record, value: record.text, fresh: !existing };
     }
     const state = TextareaState.new({ value: edit.value });
@@ -615,7 +608,6 @@ export default class Limpid extends View {
       cx.spawn(async (cx) => {
         try {
           await this.call("send", text);
-          this.sent = true;
           this.say("Sent", cx);
         } catch (error) {
           this.say(String(error.message ?? error), cx);
