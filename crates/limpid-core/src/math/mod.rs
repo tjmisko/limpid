@@ -439,9 +439,9 @@ pub fn find_binary(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
-    if name.contains('/') {
-        let candidate = PathBuf::from(name);
-        return is_executable(&candidate).then_some(candidate);
+    let candidate = PathBuf::from(name);
+    if candidate.is_absolute() || candidate.components().count() > 1 {
+        return limpid_platform::files::find_executable(&candidate);
     }
     let search = match path {
         Some(path) => path.to_owned(),
@@ -450,11 +450,7 @@ pub fn find_binary(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     std::env::split_paths(&search)
         .filter(|directory| !directory.as_os_str().is_empty())
         .map(|directory| directory.join(name))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    limpid_platform::files::is_executable(path)
+        .find_map(|candidate| limpid_platform::files::find_executable(&candidate))
 }
 
 pub(crate) struct CommandOutput {

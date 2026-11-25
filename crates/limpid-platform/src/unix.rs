@@ -82,6 +82,10 @@ pub fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
+pub fn find_executable(path: &Path) -> Option<PathBuf> {
+    is_executable(path).then(|| path.to_path_buf())
+}
+
 pub fn create_private(path: impl AsRef<Path>) -> io::Result<File> {
     let file = OpenOptions::new()
         .write(true)

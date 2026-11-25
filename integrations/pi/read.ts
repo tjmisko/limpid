@@ -13,6 +13,7 @@ const QUESTION_INSTRUCTION = "Put questions that need the user's answer under a 
 
 let feedbackServer: Server | undefined;
 let feedbackSock: string | undefined;
+const PIPE_PREFIX = "\\\\.\\pipe\\";
 
 function feedbackDirectory(): string {
 	if (process.env.XDG_RUNTIME_DIR) return join(process.env.XDG_RUNTIME_DIR, "limpid");
@@ -28,10 +29,6 @@ function bindFeedback(pi: ExtensionAPI, ctx: ExtensionContext): void {
 	}
 	const session = ctx.sessionManager.getSessionId();
 	const digest = createHash("sha256").update(session).digest("hex").slice(0, 16);
-	const directory = feedbackDirectory();
-	mkdirSync(directory, { recursive: true, mode: 0o700 });
-	const socketPath = join(directory, `${digest}.sock`);
-	try { unlinkSync(socketPath); } catch { /* stale or absent */ }
 	const server = createServer(connection => {
 		let buffer = "";
 		connection.setEncoding("utf8");
@@ -51,6 +48,19 @@ function bindFeedback(pi: ExtensionAPI, ctx: ExtensionContext): void {
 		});
 	});
 	server.on("error", () => {});
+	if (process.platform === "win32") {
+		const pipe = `${PIPE_PREFIX}limpid-pi-${digest}`;
+		server.listen(pipe);
+		server.unref();
+		feedbackServer = server;
+		feedbackSock = pipe;
+		publishSession(ctx);
+		return;
+	}
+	const directory = feedbackDirectory();
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	const socketPath = join(directory, `${digest}.sock`);
+	try { unlinkSync(socketPath); } catch { /* stale or absent */ }
 	server.listen(socketPath, () => {
 		try { chmodSync(socketPath, 0o600); } catch { /* best effort */ }
 	});

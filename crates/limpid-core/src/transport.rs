@@ -77,8 +77,8 @@ pub fn send_feedback(
     signal: &FeedbackSignal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let stream = ipc::connect(socket)?;
-    ipc::set_write_timeout(&stream, Some(FEEDBACK_TIMEOUT))?;
-    ipc::set_read_timeout(&stream, Some(FEEDBACK_TIMEOUT))?;
+    let _ = ipc::set_write_timeout(&stream, Some(FEEDBACK_TIMEOUT));
+    let _ = ipc::set_read_timeout(&stream, Some(FEEDBACK_TIMEOUT));
     let mut writer = &stream;
     serde_json::to_writer(&mut writer, signal)?;
     writer.write_all(b"\n")?;

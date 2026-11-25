@@ -40,12 +40,12 @@ pub mod clipboard {
 
 #[cfg(unix)]
 pub mod files {
-    pub use super::unix::{create_private, is_executable};
+    pub use super::unix::{create_private, find_executable, is_executable};
 }
 
 #[cfg(windows)]
 pub mod files {
-    pub use super::windows::{create_private, is_executable};
+    pub use super::windows::{create_private, find_executable, is_executable};
 }
 
 #[cfg(unix)]
