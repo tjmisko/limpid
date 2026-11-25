@@ -143,6 +143,14 @@ impl EditorHost {
         }
     }
 
+    pub fn save(&mut self, id: OwnerId) {
+        if let Some(session) = self.session_mut(id)
+            && session.idle_since.is_none()
+        {
+            session.port.save();
+        }
+    }
+
     pub fn input_key(
         &mut self,
         id: OwnerId,

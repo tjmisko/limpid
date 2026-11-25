@@ -316,6 +316,17 @@ impl Harness {
         self.fb.index_document(&self.doc.blocks, &self.doc.source);
         self.fb.overlay(&self.doc.blocks.clone());
     }
+
+    fn use_native(&mut self) {
+        self.fb = Feedback::new(
+            self.fb.handoff().clone(),
+            "Plan".into(),
+            &Settings::default(),
+        )
+        .with_spawner(super::boxes::native_spawner());
+        self.fb.index_document(&self.doc.blocks, &self.doc.source);
+        self.fb.overlay(&self.doc.blocks);
+    }
 }
 
 #[test]
@@ -736,6 +747,66 @@ fn should_restart_the_editor_when_it_died_between_boxes() {
     h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
     assert_eq!(h.script.borrow().spawns, 2);
     assert!(h.fb.box_open());
+}
+
+#[test]
+fn should_save_once_after_a_burst_of_typing_when_autosaving() {
+    use winit::keyboard::{Key, ModifiersState};
+
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
+    for ch in "draft".chars() {
+        let text = ch.to_string();
+        h.fb.input_key(
+            &Key::Character(text.clone().into()),
+            Some(&text),
+            ModifiersState::empty(),
+        );
+    }
+    let start = Instant::now();
+    h.fb.tick(start);
+    let sidecar = limpid_core::replies::sidecar_path(&h.page);
+    assert!(!sidecar.exists(), "typing alone does not write at once");
+    h.fb.tick(start + Duration::from_millis(400));
+    assert!(!sidecar.exists(), "the debounce has not passed yet");
+    h.fb.tick(start + Duration::from_millis(600));
+    let saved = AgentReplies::load(&sidecar).unwrap();
+    assert_eq!(saved.replies["q2"], "draft");
+}
+
+#[test]
+fn should_not_write_when_autosaving_without_changes() {
+    let mut h = harness(QUESTIONS, false);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
+    let start = Instant::now();
+    h.fb.tick(start);
+    h.fb.tick(start + Duration::from_millis(600));
+    assert!(
+        !limpid_core::replies::sidecar_path(&h.page).exists(),
+        "an unchanged box has nothing to write"
+    );
+}
+
+#[test]
+fn should_not_wake_the_agent_when_autosaving() {
+    let dir = scratch("autosave-quiet");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
+    let mut h = harness_with("autosave-quiet-page", QUESTIONS, false, &settings);
+    h.use_native();
+    h.fb.act(FeedbackAction::OpenReply, Some(&h.field_src("q2")));
+    h.fb.input("x");
+    let start = Instant::now();
+    h.fb.tick(start);
+    h.fb.tick(start + Duration::from_millis(600));
+    assert!(
+        limpid_core::replies::sidecar_path(&h.page).exists(),
+        "the draft was written locally"
+    );
+    assert!(!delivered.exists(), "autosave must not wake the agent");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

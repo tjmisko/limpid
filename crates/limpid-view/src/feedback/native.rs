@@ -26,7 +26,7 @@ impl NativePort {
         }
     }
 
-    fn save(&mut self) {
+    fn queue_save(&mut self) {
         self.events
             .push(EditorEvent::Save(self.textbox.text().to_owned()));
     }
@@ -38,13 +38,15 @@ impl NativePort {
     fn changed(&mut self) {
         self.render();
         self.events
+            .push(EditorEvent::Draft(self.textbox.text().to_owned()));
+        self.events
             .push(EditorEvent::ContentRows(self.content_rows));
         self.events.push(EditorEvent::Redraw);
     }
 
     fn feed(&mut self, key: &Key, text: Option<&str>, modifiers: ModifiersState) {
         if is_save(key, modifiers) {
-            self.save();
+            self.queue_save();
             return;
         }
         let before = (
@@ -234,6 +236,10 @@ fn nvim_key(token: &str) -> Option<(Key, Option<String>, ModifiersState)> {
 }
 
 impl EditorPort for NativePort {
+    fn save(&mut self) {
+        self.queue_save();
+    }
+
     fn open(&mut self, text: &str, _kind: BoxKind) -> Result<(), EditorError> {
         self.textbox = TextBox::new(text);
         self.textbox.select_all();

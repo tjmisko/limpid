@@ -1384,6 +1384,13 @@ impl Page for DocPage {
         }
     }
 
+    fn focus_lost(&mut self) {
+        if let Some(feedback) = self.feedback.clone() {
+            feedback.borrow_mut().focus_lost();
+            self.sync_feedback();
+        }
+    }
+
     fn close_requested(&mut self) {
         let Some(feedback) = self.feedback.clone() else {
             self.perform(Request::Close(CloseKind::Window));

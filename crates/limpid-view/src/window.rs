@@ -36,6 +36,8 @@ pub trait Page {
     fn ime(&mut self, _event: &Ime) -> bool {
         false
     }
+    /// The window lost focus; write any open draft.
+    fn focus_lost(&mut self) {}
     // The window was asked to close; save and send what is left first.
     fn close_requested(&mut self) {}
     /// Whether the page asked for its window to close.
@@ -358,7 +360,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 open.window.set_cursor(open.page.cursor_icon());
             }
-            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+            WindowEvent::Focused(false) => {
+                open.page.focus_lost();
+                open.page.pointer(PointerEvent::Cancel);
+                open.window.set_cursor(open.page.cursor_icon());
+            }
+            WindowEvent::CursorLeft { .. } => {
                 open.page.pointer(PointerEvent::Cancel);
                 open.window.set_cursor(open.page.cursor_icon());
             }

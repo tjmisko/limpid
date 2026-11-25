@@ -53,6 +53,9 @@ use std::{
 /// How often a window polls for the sender's answer to a save.
 const PUSH_POLL_PERIOD: Duration = Duration::from_millis(50);
 
+/// How long typing in a box must stop before its draft is written.
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
+
 /// Answers of saves in flight to the sender, produced by worker threads. The
 /// flag says whether the request also asked to submit.
 struct Pushes {
@@ -158,6 +161,9 @@ pub struct Feedback {
     closed: bool,
     // The open box must be written before the close can finish.
     saving_box: bool,
+    // The native box's latest text, and when autosave should write it.
+    draft: Option<String>,
+    autosave: Option<Instant>,
 }
 
 impl Drop for Feedback {
@@ -249,6 +255,8 @@ impl Feedback {
             closing: false,
             closed: false,
             saving_box: false,
+            draft: None,
+            autosave: None,
         }
     }
 
@@ -495,6 +503,7 @@ impl Feedback {
             self.stale = true;
             self.fit_box_to_content();
         }
+        self.autosave = Some(Instant::now() + AUTOSAVE_DELAY);
         self.host.borrow_mut().input(self.owner, keys);
     }
 
@@ -512,6 +521,7 @@ impl Feedback {
             self.stale = true;
             self.fit_box_to_content();
         }
+        self.autosave = Some(Instant::now() + AUTOSAVE_DELAY);
         self.host
             .borrow_mut()
             .input_key(self.owner, key, text, modifiers);
@@ -528,7 +538,7 @@ impl Feedback {
         self.host
             .borrow_mut()
             .pointer(self.owner, gesture, row, column);
-        self.drain_editor()
+        self.drain_editor(Instant::now())
     }
 
     /// Text committed by an input method: typed into the box literally.
@@ -543,6 +553,7 @@ impl Feedback {
             self.stale = true;
             self.fit_box_to_content();
         }
+        self.autosave = Some(Instant::now() + AUTOSAVE_DELAY);
         self.host.borrow_mut().input_text(self.owner, text);
     }
 
@@ -565,6 +576,8 @@ impl Feedback {
         let Some(open) = self.open.as_ref() else {
             return;
         };
+        self.draft = None;
+        self.autosave = None;
         let leaves = open.plan.clone();
         self.host
             .borrow_mut()
@@ -599,14 +612,14 @@ impl Feedback {
     }
 
     /// Handle what the editor reported. Returns whether anything did.
-    fn drain_editor(&mut self) -> bool {
+    fn drain_editor(&mut self, now: Instant) -> bool {
         let Some(polled) = self.host.borrow_mut().poll(self.owner) else {
             return false;
         };
         let crashed = self.open.is_some() && !polled.running;
         let handled = !polled.events.is_empty();
         for event in polled.events {
-            self.handle_event(event);
+            self.handle_event(event, now);
         }
         if self
             .retry_block
@@ -630,9 +643,14 @@ impl Feedback {
         handled
     }
 
-    fn handle_event(&mut self, event: EditorEvent) {
+    fn handle_event(&mut self, event: EditorEvent, now: Instant) {
         match event {
             EditorEvent::Redraw => {}
+            EditorEvent::Draft(text) => {
+                self.draft = Some(text);
+                let deadline = now + AUTOSAVE_DELAY;
+                self.autosave = Some(self.autosave.map_or(deadline, |old| old.min(deadline)));
+            }
             EditorEvent::ContentRows(rows) => {
                 if let Some(open) = self.open.as_mut() {
                     open.content_rows = rows;
@@ -646,7 +664,17 @@ impl Feedback {
             }
             EditorEvent::Save(text) => {
                 let closing = self.saving_box;
+                let from_draft = self.draft.as_deref() == Some(text.as_str());
+                self.draft = None;
+                self.autosave = None;
                 self.apply_buffer(&text);
+                if from_draft
+                    && !closing
+                    && self.pending.has_unsaved()
+                    && let Err(error) = self.save_locally()
+                {
+                    self.flashes.push(format!("not saved: {error}"));
+                }
                 if closing {
                     self.saving_box = false;
                     if self.retry_block.is_some() {
@@ -656,7 +684,18 @@ impl Feedback {
                     }
                 }
             }
-            EditorEvent::Quit { .. } => {
+            EditorEvent::Quit { discard } => {
+                self.autosave = None;
+                if let Some(text) = self.draft.take()
+                    && !discard
+                {
+                    self.apply_buffer(&text);
+                    if self.pending.has_unsaved()
+                        && let Err(error) = self.save_locally()
+                    {
+                        self.flashes.push(format!("not saved: {error}"));
+                    }
+                }
                 if let Some((_, _, closed)) = self.retry_block.as_mut() {
                     *closed = true;
                 } else if let Some(open) = self.open.as_ref() {
@@ -753,10 +792,51 @@ impl Feedback {
         self.stale = true;
     }
 
+    /// Write the latest native draft locally when the autosave deadline
+    /// passed. Returns whether anything was written.
+    fn save_draft(&mut self, now: Instant) -> bool {
+        if self.autosave.is_none_or(|deadline| deadline > now) {
+            return false;
+        }
+        self.autosave = None;
+        let Some(text) = self.draft.take() else {
+            return false;
+        };
+        self.apply_buffer(&text);
+        if !self.pending.has_unsaved() {
+            return false;
+        }
+        if let Err(error) = self.save_locally() {
+            self.flashes.push(format!("not saved: {error}"));
+        }
+        true
+    }
+
+    /// The window lost focus: write the open box's draft now.
+    pub fn focus_lost(&mut self) {
+        if self.open.is_none() {
+            return;
+        }
+        self.autosave = None;
+        self.drain_editor(Instant::now());
+        let Some(text) = self.draft.take() else {
+            return;
+        };
+        self.apply_buffer(&text);
+        if self.pending.has_unsaved()
+            && let Err(error) = self.save_locally()
+        {
+            self.flashes.push(format!("not saved: {error}"));
+        }
+    }
+
     /// Poll the editor and stop it when it has been idle long enough.
     /// Returns whether the page needs a repaint.
     pub fn tick(&mut self, now: Instant) -> bool {
-        let handled = self.drain_editor();
+        let mut handled = self.drain_editor(now);
+        if !self.closing && !self.saving_box {
+            handled |= self.save_draft(now);
+        }
         let pushed = self.drain_pushes();
         self.host.borrow_mut().stop_if_idle(now, self.options.idle);
         handled || pushed || self.stale
@@ -1371,9 +1451,7 @@ impl Feedback {
         self.closing = true;
         if self.open.is_some() {
             self.saving_box = true;
-            self.host
-                .borrow_mut()
-                .input(self.owner, "<C-\\><C-n>:w<CR>");
+            self.host.borrow_mut().save(self.owner);
             return ActionResult::Pending("Saving the open box".into());
         }
         self.finish_close(false)

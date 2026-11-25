@@ -133,6 +133,8 @@ pub enum EditorEvent {
     Mode(String),
     /// `:w` ran: the whole buffer text.
     Save(String),
+    /// The native box's text changed; autosave waits before writing it.
+    Draft(String),
     /// The box is closed (`:q`, `:wq`, `:q!`). `discard` is true when the
     /// buffer still held unsaved changes.
     Quit {

@@ -73,6 +73,10 @@ pub enum BoxGesture {
 pub trait EditorPort {
     fn open(&mut self, text: &str, kind: BoxKind) -> Result<(), EditorError>;
     fn input(&mut self, keys: &str);
+    /// Ask the editor to report its buffer for saving.
+    fn save(&mut self) {
+        self.input("<C-\\><C-n>:w<CR>");
+    }
     fn pointer(&mut self, _gesture: BoxGesture, _row: u16, _column: u16) {}
     fn input_key(&mut self, key: &Key, text: Option<&str>, modifiers: ModifiersState) {
         if let Some(keys) = translate_key(key, text, modifiers) {

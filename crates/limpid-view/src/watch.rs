@@ -246,6 +246,10 @@ impl Page for WatchedPage {
         self.page.ime(event)
     }
 
+    fn focus_lost(&mut self) {
+        self.page.focus_lost();
+    }
+
     fn close_requested(&mut self) {
         self.page.close_requested();
     }
