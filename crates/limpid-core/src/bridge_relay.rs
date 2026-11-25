@@ -16,12 +16,9 @@ use crate::{
 use std::{
     ffi::OsString,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        process::CommandExt,
-    },
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     time::Duration,
 };
@@ -455,15 +452,14 @@ pub fn open_through_relay(
     timeout: Duration,
 ) -> Result<(), String> {
     let payload = serde_json::to_vec(page).map_err(|error| error.to_string())?;
-    let mut command = Command::new(program);
+    let mut command = limpid_platform::detached(program);
     command
         .arg("--bridge-relay")
         .env(SOCKET_ENV, &route.socket)
         .env(ROUTE_ENV, &route.route)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start the relay {}: {error}", program.display()))?;
@@ -504,7 +500,7 @@ pub fn open_through_relay(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, process::Command};
 
     fn os(value: &str) -> Option<OsString> {
         Some(value.into())

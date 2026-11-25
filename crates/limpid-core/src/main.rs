@@ -619,22 +619,21 @@ fn send() -> Result<(), Box<dyn Error>> {
     let pane = std::env::var("LIMPID_PANE")
         .ok()
         .filter(|pane| !pane.is_empty());
-    let mut command = if let Some(pane) = pane {
+    if let Some(pane) = pane {
         let mut command = Command::new("wezterm");
         command.args(["cli", "send-text", "--pane-id", &pane]);
-        command
-    } else {
-        Command::new("wl-copy")
-    };
-    let mut child = command.stdin(Stdio::piped()).spawn()?;
-    child
-        .stdin
-        .take()
-        .ok_or("reply command has no stdin")?
-        .write_all(message.as_bytes())?;
-    if !child.wait()?.success() {
-        return Err("reply command failed".into());
+        let mut child = command.stdin(Stdio::piped()).spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or("reply command has no stdin")?
+            .write_all(message.as_bytes())?;
+        if !child.wait()?.success() {
+            return Err("reply command failed".into());
+        }
+        return Ok(());
     }
+    limpid_platform::copy_to_clipboard(message).map_err(std::io::Error::other)?;
     Ok(())
 }
 

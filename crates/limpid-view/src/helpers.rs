@@ -17,9 +17,8 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     io::Read,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{Receiver, channel},
     thread,
     time::{Duration, Instant},
@@ -325,12 +324,11 @@ impl Drop for Helpers {
 }
 
 fn spawn(job: &HelperJob) -> std::io::Result<(Child, Receiver<String>)> {
-    let mut child = Command::new(&job.program)
+    let mut child = limpid_platform::detached(&job.program)
         .args(&job.args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .process_group(0)
         .spawn()?;
     let (sender, receiver) = channel();
     if let Some(mut pipe) = child.stderr.take() {

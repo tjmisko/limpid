@@ -4,7 +4,7 @@ use std::{
     error::Error,
     ffi::OsStr,
     io::{Read, Write},
-    os::unix::{net::UnixStream, process::CommandExt},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -544,9 +544,7 @@ fn viewer_command(viewer: Viewer) -> Result<Command, Box<dyn Error>> {
 /// group: Ctrl-Z or Ctrl-C aimed at the launching shell or agent would
 /// otherwise stop or kill every open window along with it.
 fn detached_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
-    command.process_group(0);
-    command
+    limpid_platform::detached(program)
 }
 
 fn wait_socket(

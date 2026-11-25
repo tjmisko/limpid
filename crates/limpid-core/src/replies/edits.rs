@@ -209,7 +209,10 @@ pub fn replace_block_with_feedback(
 mod tests {
     use super::*;
     use crate::transport::Scheme;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        process::Command,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     fn scratch() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

@@ -6,7 +6,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 mod edits;
@@ -245,7 +245,6 @@ struct ReplyStderr {
 
 impl ReplyStderr {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         for _ in 0..100 {
             let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -253,12 +252,7 @@ impl ReplyStderr {
                 "limpid-reply-{}-{serial}.stderr",
                 std::process::id()
             ));
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
+            match limpid_platform::create_private(&path) {
                 Ok(file) => return Ok(Self { path, file }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -288,10 +282,8 @@ pub fn deliver_reply(
     // A reply command may daemonize (wl-copy does) and keep inherited pipes
     // open, so capture stderr in a file instead of waiting for a pipe to close.
     let errors = ReplyStderr::new()?;
-    let mut command = Command::new("sh");
+    let mut command = limpid_platform::shell(command_line);
     command
-        .arg("-c")
-        .arg(command_line)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::from(errors.file.try_clone()?))
