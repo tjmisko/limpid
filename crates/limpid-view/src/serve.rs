@@ -3,15 +3,9 @@
 //! started with `LIMPID_WINDOW_CLASS` set.
 
 use limpid_core::transport::Handoff;
+use limpid_platform::ipc;
 use std::{
     io::{BufRead, BufReader, Read},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
-        },
-    },
     path::Path,
     time::Duration,
 };
@@ -38,11 +32,8 @@ pub fn parse_request(line: &[u8], allow_close: bool) -> Option<Request> {
 
 /// Read and parse one request from a connection. Rejects other users, slow
 /// writers, unterminated lines and overlong lines.
-pub fn receive_request(stream: UnixStream, allow_close: bool) -> Option<Request> {
-    if !same_user(&stream) {
-        return None;
-    }
-    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
+pub fn receive_request(stream: ipc::Stream, allow_close: bool) -> Option<Request> {
+    ipc::set_read_timeout(&stream, Some(READ_TIMEOUT)).ok()?;
     let mut bytes = Vec::new();
     BufReader::new(stream)
         .take(MAX_LINE)
@@ -55,7 +46,7 @@ pub fn receive_request(stream: UnixStream, allow_close: bool) -> Option<Request>
 }
 
 /// Accept connections until `deliver` returns false (the event loop is gone).
-pub fn serve(listener: UnixListener, allow_close: bool, deliver: impl Fn(Request) -> bool) {
+pub fn serve(listener: ipc::Listener, allow_close: bool, deliver: impl Fn(Request) -> bool) {
     for connection in listener.incoming() {
         let Ok(stream) = connection else {
             continue;
@@ -70,49 +61,30 @@ pub fn serve(listener: UnixListener, allow_close: bool, deliver: impl Fn(Request
 }
 
 /// Bind the socket, replacing a stale file and refusing a live one.
-pub fn bind_socket(path: &Path) -> Result<UnixListener, String> {
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(format!("a viewer is already running at {}", path.display()));
-        }
-        std::fs::remove_file(path).map_err(|error| error.to_string())?;
-    }
-    let listener =
-        UnixListener::bind(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| error.to_string())?;
-    Ok(listener)
-}
-
-fn same_user(stream: &UnixStream) -> bool {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `credentials` and `size` are valid for the call and `size`
-    // holds the buffer length, as SO_PEERCRED requires.
-    let status = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut size,
-        )
-    };
-    status == 0
-        && size as usize == std::mem::size_of::<libc::ucred>()
-        // SAFETY: geteuid has no preconditions.
-        && credentials.uid == unsafe { libc::geteuid() }
+pub fn bind_socket(path: &Path) -> Result<ipc::Listener, String> {
+    ipc::bind(path).map_err(|error| error.to_string())
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
+
+    fn pair(name: &str) -> (ipc::Stream, ipc::Stream, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("limpid-view-pair-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("socket");
+        let listener = ipc::bind(&socket).unwrap();
+        let client = ipc::connect(&socket).unwrap();
+        let server = listener.accept().unwrap();
+        drop(listener);
+        let _ = std::fs::remove_file(&socket);
+        (client, server, dir)
+    }
 
     #[test]
     fn should_parse_a_handoff_when_the_line_is_valid() {
@@ -157,14 +129,15 @@ mod tests {
 
     #[test]
     fn should_require_a_terminated_line_when_receiving() {
-        let (mut client, server) = UnixStream::pair().unwrap();
+        let (mut client, server, dir) = pair("terminated");
         client
             .write_all(br#"{"path":"/tmp/a.md","theme":"dark"}"#)
             .unwrap();
         drop(client);
         assert_eq!(receive_request(server, true), None);
+        std::fs::remove_dir_all(dir).unwrap();
 
-        let (mut client, server) = UnixStream::pair().unwrap();
+        let (mut client, server, dir) = pair("valid");
         client
             .write_all(b"{\"path\":\"/tmp/a.md\",\"theme\":\"dark\"}\n")
             .unwrap();
@@ -172,19 +145,22 @@ mod tests {
             receive_request(server, true),
             Some(Request::Open(_))
         ));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn should_reject_overlong_lines_when_receiving() {
-        let (mut client, server) = UnixStream::pair().unwrap();
+        let (mut client, server, dir) = pair("overlong");
         let payload = format!(
             "{{\"path\":\"/{}\",\"theme\":\"dark\"}}\n",
             "a".repeat(1 << 20)
         );
-        std::thread::spawn(move || {
+        let writer = std::thread::spawn(move || {
             let _ = client.write_all(payload.as_bytes());
         });
         assert_eq!(receive_request(server, true), None);
+        writer.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -198,10 +174,10 @@ mod tests {
             serve(listener, true, move |request| sender.send(request).is_ok());
         });
 
-        let mut bad = UnixStream::connect(&socket).unwrap();
+        let mut bad = ipc::connect(&socket).unwrap();
         bad.write_all(b"not json\n").unwrap();
         drop(bad);
-        let mut close = UnixStream::connect(&socket).unwrap();
+        let mut close = ipc::connect(&socket).unwrap();
         close.write_all(b"{\"close\":true}\n").unwrap();
         drop(close);
 
@@ -211,7 +187,7 @@ mod tests {
         );
         drop(receiver);
         // The next delivery fails and ends the loop.
-        let mut last = UnixStream::connect(&socket).unwrap();
+        let mut last = ipc::connect(&socket).unwrap();
         last.write_all(b"{\"close\":true}\n").unwrap();
         drop(last);
         server.join().unwrap();

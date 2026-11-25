@@ -1,13 +1,14 @@
+use limpid_platform::ipc;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::mpsc,
+    time::Duration,
 };
+
+const MAX_FRAME: u64 = 1 << 20;
+const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -49,11 +50,17 @@ pub fn view_socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
     runtime.join(format!("limpid-view-{}.sock", scheme.as_str()))
 }
 
-pub fn send(socket: &Path, handoff: &Handoff) -> Result<(), Box<dyn std::error::Error>> {
-    let mut stream = UnixStream::connect(socket)?;
-    serde_json::to_writer(&mut stream, handoff)?;
-    stream.write_all(b"\n")?;
+fn write_frame(
+    mut writer: impl Write,
+    handoff: &Handoff,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serde_json::to_writer(&mut writer, handoff)?;
+    writer.write_all(b"\n")?;
     Ok(())
+}
+
+pub fn send(socket: &Path, handoff: &Handoff) -> Result<(), Box<dyn std::error::Error>> {
+    write_frame(ipc::connect(socket)?, handoff)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,15 +76,15 @@ pub fn send_feedback(
     socket: &Path,
     signal: &FeedbackSignal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let stream = UnixStream::connect(socket)?;
-    stream.set_write_timeout(Some(FEEDBACK_TIMEOUT))?;
-    stream.set_read_timeout(Some(FEEDBACK_TIMEOUT))?;
+    let stream = ipc::connect(socket)?;
+    ipc::set_write_timeout(&stream, Some(FEEDBACK_TIMEOUT))?;
+    ipc::set_read_timeout(&stream, Some(FEEDBACK_TIMEOUT))?;
     let mut writer = &stream;
     serde_json::to_writer(&mut writer, signal)?;
     writer.write_all(b"\n")?;
     let mut bytes = Vec::new();
     BufReader::new(&stream)
-        .take(1 << 20)
+        .take(MAX_FRAME)
         .read_until(b'\n', &mut bytes)?;
     if bytes.last() != Some(&b'\n') {
         return Err("feedback listener closed without a reply".into());
@@ -108,7 +115,7 @@ pub fn send_feedback_checked(
     signal: &FeedbackSignal,
     wait: std::time::Duration,
 ) -> FeedbackOutcome {
-    let stream = match UnixStream::connect(socket) {
+    let stream = match ipc::connect(socket) {
         Ok(stream) => stream,
         Err(error) => {
             return FeedbackOutcome::NotDelivered(format!(
@@ -117,8 +124,8 @@ pub fn send_feedback_checked(
             ));
         }
     };
-    let _ = stream.set_write_timeout(Some(wait));
-    let _ = stream.set_read_timeout(Some(wait));
+    let _ = ipc::set_write_timeout(&stream, Some(wait));
+    let _ = ipc::set_read_timeout(&stream, Some(wait));
     let mut writer = &stream;
     let written = serde_json::to_vec(signal)
         .map_err(|error| error.to_string())
@@ -133,7 +140,7 @@ pub fn send_feedback_checked(
     }
     let mut bytes = Vec::new();
     let read = BufReader::new(&stream)
-        .take(1 << 20)
+        .take(MAX_FRAME)
         .read_until(b'\n', &mut bytes);
     if read.is_err() || bytes.last() != Some(&b'\n') {
         return FeedbackOutcome::Uncertain("the agent did not confirm the prompt".into());
@@ -154,16 +161,10 @@ pub fn send_feedback_checked(
     }
 }
 
-pub fn receive(stream: UnixStream) -> Option<Handoff> {
-    if !same_user(&stream) {
-        return None;
-    }
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .ok()?;
+pub fn receive(mut reader: impl Read) -> Option<Handoff> {
     let mut bytes = Vec::new();
-    BufReader::new(stream)
-        .take(1 << 20)
+    BufReader::new(&mut reader)
+        .take(MAX_FRAME)
         .read_until(b'\n', &mut bytes)
         .ok()?;
     if bytes.last() != Some(&b'\n') {
@@ -172,11 +173,14 @@ pub fn receive(stream: UnixStream) -> Option<Handoff> {
     serde_json::from_slice(&bytes).ok()
 }
 
-pub fn serve(listener: UnixListener, sender: mpsc::Sender<Handoff>) {
+pub fn serve(listener: ipc::Listener, sender: mpsc::Sender<Handoff>) {
     for connection in listener.incoming() {
         let Ok(stream) = connection else {
             continue;
         };
+        if ipc::set_read_timeout(&stream, Some(READ_TIMEOUT)).is_err() {
+            continue;
+        }
         let Some(request) = receive(stream) else {
             continue;
         };
@@ -184,27 +188,6 @@ pub fn serve(listener: UnixListener, sender: mpsc::Sender<Handoff>) {
             break;
         }
     }
-}
-
-fn same_user(stream: &UnixStream) -> bool {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let status = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut size,
-        )
-    };
-    status == 0
-        && size as usize == std::mem::size_of::<libc::ucred>()
-        && credentials.uid == unsafe { libc::geteuid() }
 }
 
 #[cfg(all(test, unix))]
@@ -246,8 +229,22 @@ mod tests {
     }
 
     #[test]
+    fn handoff_round_trip_over_in_memory_streams() {
+        let request = Handoff {
+            path: "/tmp/agent.html".into(),
+            theme: Scheme::Dark,
+            pane: Some("3".into()),
+            source: None,
+            source_hash: None,
+            source_backed: false,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &request).unwrap();
+        assert_eq!(receive(&bytes[..]), Some(request));
+    }
+
+    #[test]
     fn receives_one_line_and_rejects_unknown_fields() {
-        let (mut client, server) = UnixStream::pair().unwrap();
         let handoff = Handoff {
             path: "/tmp/a.html".into(),
             theme: Scheme::Light,
@@ -256,15 +253,12 @@ mod tests {
             source_hash: None,
             source_backed: false,
         };
-        serde_json::to_writer(&mut client, &handoff).unwrap();
-        client.write_all(b"\n").unwrap();
-        assert_eq!(receive(server), Some(handoff));
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &handoff).unwrap();
+        assert_eq!(receive(&bytes[..]), Some(handoff));
 
-        let (mut client, server) = UnixStream::pair().unwrap();
-        client
-            .write_all(b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\",\"bad\":1}\n")
-            .unwrap();
-        assert!(receive(server).is_none());
+        let payload = b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\",\"bad\":1}\n";
+        assert!(receive(&payload[..]).is_none());
     }
 
     #[test]
@@ -276,29 +270,19 @@ mod tests {
             r#"{"theme":"dark"}"#,
             "garbage",
         ] {
-            let (mut client, server) = UnixStream::pair().unwrap();
-            client.write_all(payload.as_bytes()).unwrap();
-            client.write_all(b"\n").unwrap();
-            assert!(receive(server).is_none(), "accepted {payload}");
+            let payload = format!("{payload}\n");
+            assert!(receive(payload.as_bytes()).is_none(), "accepted {payload}");
         }
     }
 
     #[test]
     fn handoff_limits_payload_size_and_preserves_optional_fields() {
-        let (mut client, server) = UnixStream::pair().unwrap();
-        client
-            .write_all(b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\"}\n")
-            .unwrap();
-        let request = receive(server).unwrap();
+        let request = receive(&b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\"}\n"[..]).unwrap();
         assert!(request.pane.is_none());
 
-        let (mut client, server) = UnixStream::pair().unwrap();
         let oversized = "x".repeat(1 << 20);
         let payload = format!("{{\"path\":\"{oversized}\",\"theme\":\"dark\"}}\n");
-        std::thread::spawn(move || {
-            let _ = client.write_all(payload.as_bytes());
-        });
-        assert!(receive(server).is_none());
+        assert!(receive(payload.as_bytes()).is_none());
     }
 
     #[test]
@@ -311,11 +295,7 @@ mod tests {
             )
             .into_bytes(),
         ] {
-            let (mut client, server) = UnixStream::pair().unwrap();
-            std::thread::spawn(move || {
-                let _ = client.write_all(&payload);
-            });
-            assert!(receive(server).is_none());
+            assert!(receive(&payload[..]).is_none());
         }
     }
 
@@ -328,17 +308,15 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let socket = directory.join("feedback.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = ipc::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             for reply in [
                 b"{\"ok\":true}\n".as_slice(),
                 b"{\"ok\":false}\n".as_slice(),
             ] {
-                let (mut stream, _) = listener.accept().unwrap();
+                let mut stream = listener.accept().unwrap();
                 let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
                 let signal: FeedbackSignal = serde_json::from_str(&line).unwrap();
                 assert_eq!(signal.page.file_name().unwrap(), "page.html");
                 stream.write_all(reply).unwrap();
@@ -370,9 +348,9 @@ mod tests {
         assert!(send_feedback(&directory.join("missing.sock"), &signal).is_err());
 
         let socket = directory.join("silent.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = ipc::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = listener.accept().unwrap();
             std::thread::sleep(FEEDBACK_TIMEOUT + std::time::Duration::from_millis(500));
             drop(stream);
         });
@@ -391,11 +369,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let socket = directory.join("handoff.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let listener = ipc::bind(&socket).unwrap();
         let (sender, receiver) = mpsc::channel();
         let server = std::thread::spawn(move || serve(listener, sender));
 
-        let mut invalid = UnixStream::connect(&socket).unwrap();
+        let mut invalid = ipc::connect(&socket).unwrap();
         invalid.write_all(b"not json\n").unwrap();
         drop(invalid);
 

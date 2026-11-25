@@ -4,19 +4,8 @@ use limpid_core::replies::{
     save_pending, save_reply,
 };
 use limpid_core::transport::{Handoff, Scheme, serve, socket_path};
-use std::{
-    cell::RefCell,
-    error::Error,
-    fs,
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
-    path::Path,
-    rc::Rc,
-    sync::mpsc,
-    time::Duration,
-};
+use limpid_platform::ipc;
+use std::{cell::RefCell, error::Error, fs, path::Path, rc::Rc, sync::mpsc, time::Duration};
 use webkit6::prelude::*;
 
 mod keys;
@@ -172,16 +161,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn bind_socket(path: &Path) -> Result<UnixListener, Box<dyn Error>> {
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(format!("host already running at {}", path.display()).into());
-        }
-        fs::remove_file(path)?;
-    }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(listener)
+fn bind_socket(path: &Path) -> Result<ipc::Listener, Box<dyn Error>> {
+    Ok(ipc::bind(path)?)
 }
 
 fn open_request(
@@ -763,6 +744,7 @@ fn cache_mermaid(hash: &str, svg: &str) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[cfg(unix)]
     #[test]
@@ -775,7 +757,7 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("handoff.sock");
 
-        let stale = UnixListener::bind(&path).unwrap();
+        let stale = ipc::bind(&path).unwrap();
         drop(stale);
         let live = bind_socket(&path).unwrap();
         assert_eq!(

@@ -23,3 +23,10 @@ pub mod clipboard {
 pub mod files {
     pub use super::unix::create_private;
 }
+
+#[cfg(unix)]
+pub mod ipc {
+    pub use super::unix::{
+        Incoming, Listener, Stream, address, bind, connect, set_read_timeout, set_write_timeout,
+    };
+}

@@ -1,10 +1,10 @@
 use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
 use limpid_core::{paths::Paths, render, settings::Settings};
+use limpid_platform::ipc;
 use std::{
     error::Error,
     ffi::OsStr,
     io::{Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -505,7 +505,7 @@ fn launch_viewer(
     socket: &Path,
     scheme: Scheme,
 ) -> Result<Option<std::process::Child>, Box<dyn Error>> {
-    if UnixStream::connect(socket).is_ok() {
+    if ipc::connect(socket).is_ok() {
         return Ok(None);
     }
     let child = viewer_command(viewer)?
@@ -553,7 +553,7 @@ fn wait_socket(
     child: &mut Option<std::process::Child>,
 ) -> Result<(), Box<dyn Error>> {
     for _ in 0..200 {
-        if UnixStream::connect(socket).is_ok() {
+        if ipc::connect(socket).is_ok() {
             return Ok(());
         }
         if let Some(child) = child
