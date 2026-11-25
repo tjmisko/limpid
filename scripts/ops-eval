@@ -77,7 +77,8 @@ else
   test_cmd=(cargo test --no-fail-fast)
   for c in $changed_crates; do test_cmd+=(-p "$c"); done
 fi
-test_output=$(timeout 1800 "${test_cmd[@]}" 2>&1)
+# Timing-sensitive tests flake under parallel load.
+test_output=$(RUST_TEST_THREADS=1 timeout 1800 "${test_cmd[@]}" 2>&1)
 printf '%s\n' "$test_output" | tee -a "$log" | tail -60
 failed=$(printf '%s\n' "$test_output" | grep -E '^test .* \.\.\. FAILED$' \
   | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u)
@@ -101,6 +102,17 @@ for c in $changed_crates; do
     fail=1
   fi
 done
+
+case "$task" in
+  15|16|17|18|19|20) windows=1 ;;
+  *) windows=0 ;;
+esac
+if [ "$windows" = 1 ]; then
+  say "== windows check =="
+  if ! cargo check -p limpid-core -p limpid -p limpid-view --target x86_64-pc-windows-gnu 2>&1 | tee -a "$log" | tail -40; then
+    fail=1
+  fi
+fi
 
 say "== result: $([ "$fail" = 0 ] && echo pass || echo fail) =="
 exit "$fail"
