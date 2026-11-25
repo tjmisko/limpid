@@ -18,11 +18,15 @@ fn paths() -> limpid_core::paths::Paths {
     }
 }
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Harness {
     root: PathBuf,
+    _serial: std::sync::MutexGuard<'static, ()>,
 }
 impl Harness {
     fn new(name: &str) -> Self {
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("limpid-codex-{name}-{}", std::process::id()));
         fs::create_dir_all(root.join("bin")).unwrap();
         let executable = root.join("bin/limpid-core");
@@ -37,7 +41,10 @@ impl Harness {
             root.join("source.jsonl"),
         )
         .unwrap();
-        Self { root }
+        Self {
+            root,
+            _serial: serial,
+        }
     }
     fn script(&self, name: &str, body: &str) {
         let path = self.root.join("bin").join(name);
