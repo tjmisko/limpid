@@ -994,6 +994,8 @@ pub fn deliver_changed_with(
     Ok(Delivery::Sent)
 }
 
+/// Where a page's feedback is pushed after it is saved locally: the page was
+/// opened from another machine, and that machine's launcher holds the route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteTarget {
     pub save_sock: Option<PathBuf>,

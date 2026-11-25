@@ -34,7 +34,7 @@ use host::{BeginError, EditorHost, OwnerId, SharedEditor};
 use limpid_core::{
     bridge_push::{PUSH_WAIT, PushReply, PushRequest, request_push},
     doc::Block,
-    replies::{self, AgentReplies},
+    replies::{self, AgentReplies, RemoteTarget},
     settings::Settings,
     transport::Handoff,
 };
@@ -43,7 +43,6 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     ops::Range,
-    path::PathBuf,
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -51,26 +50,6 @@ use std::{
 
 /// How often a window polls for the sender's answer to a save.
 const PUSH_POLL_PERIOD: Duration = Duration::from_millis(50);
-
-/// Where a page's feedback is pushed after it is saved locally: the page was
-/// opened from another machine, and that machine's launcher holds the route.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RemoteLink {
-    save_sock: Option<PathBuf>,
-    instance: String,
-    page_id: String,
-}
-
-fn remote_link(handoff: &Handoff) -> Option<RemoteLink> {
-    let meta = replies::page_meta(handoff).ok()?;
-    let remote = meta.get("remote").filter(|remote| !remote.is_null())?;
-    let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
-    Some(RemoteLink {
-        save_sock: text("save_sock").map(PathBuf::from),
-        instance: text("instance")?.to_owned(),
-        page_id: text("page_id")?.to_owned(),
-    })
-}
 
 /// Answers of saves in flight to the sender, produced by worker threads. The
 /// flag says whether the request also asked to submit.
@@ -163,7 +142,7 @@ pub struct Feedback {
     reload: bool,
     focus: Option<Focus>,
     flashes: Vec<String>,
-    remote: Option<RemoteLink>,
+    remote: Option<RemoteTarget>,
     pushes: Pushes,
     /// Failed source writes reopen the editor with this text after its queued
     /// quit event, so an error never throws away the user's wording.
@@ -229,7 +208,7 @@ impl Feedback {
         };
         let host = EditorHost::shared_nvim();
         let owner = host.borrow_mut().register();
-        let remote = remote_link(&handoff);
+        let remote = replies::remote_target(&handoff).ok().flatten();
         Self {
             options: FeedbackOptions::from_settings(settings),
             settings: settings.clone(),
