@@ -2,6 +2,7 @@ use crate::codex::Turn;
 use serde_json::Value;
 
 /// Turns from `opencode session export <session>` output.
+#[allow(clippy::type_complexity)]
 pub fn parse_export(
     json: &str,
 ) -> Result<(Vec<Turn>, Option<String>, Option<String>), serde_json::Error> {
