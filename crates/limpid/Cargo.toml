@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 limpid-platform = { path = "../limpid-platform" }
-limpid-core = { path = "../limpid-core" }
+limpid-core = { path = "../limpid-core", features = ["builtin-grammars"] }
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]

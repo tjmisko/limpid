@@ -27,7 +27,7 @@ required-features = ["webkit"]
 
 [dependencies]
 limpid-platform = { path = "../limpid-platform" }
-limpid-core = { path = "../limpid-core" }
+limpid-core = { path = "../limpid-core", features = ["builtin-grammars"] }
 serde_json.workspace = true
 toml.workspace = true
 

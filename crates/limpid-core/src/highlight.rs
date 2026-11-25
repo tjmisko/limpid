@@ -16,7 +16,7 @@ use tree_sitter_language::LanguageFn;
 struct Grammar {
     // A Language points into the shared object, so it must outlive the config.
     config: HighlightConfiguration,
-    _library: Library,
+    _library: Option<Library>,
 }
 
 static CONSTRUCTED: AtomicUsize = AtomicUsize::new(0);
@@ -248,6 +248,11 @@ impl Highlighter {
     }
 
     fn load(&self, name: &str) -> Result<Grammar, Box<dyn std::error::Error>> {
+        self.load_installed(name)
+            .or_else(|error| builtin(name).ok_or(error))
+    }
+
+    fn load_installed(&self, name: &str) -> Result<Grammar, Box<dyn std::error::Error>> {
         let root = self.directory.as_ref().ok_or("no grammar directory")?;
         let path = root.join(format!("{name}.so"));
         // SAFETY: grammars sync builds these shared objects from pinned Tree-sitter
@@ -265,9 +270,75 @@ impl Highlighter {
         let config = HighlightConfiguration::new(language, name, &highlights, &injections, "")?;
         Ok(Grammar {
             config,
-            _library: library,
+            _library: Some(library),
         })
     }
+}
+
+#[cfg(feature = "builtin-grammars")]
+fn builtin(name: &str) -> Option<Grammar> {
+    let typescript_highlights;
+    let (language, highlights, injections): (LanguageFn, &str, &str) = match name {
+        "c-sharp" => (
+            tree_sitter_c_sharp::LANGUAGE,
+            tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+            "",
+        ),
+        "javascript" => (
+            tree_sitter_javascript::LANGUAGE,
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            tree_sitter_javascript::INJECTIONS_QUERY,
+        ),
+        "typescript" => {
+            typescript_highlights = format!(
+                "{}\n{}",
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                tree_sitter_javascript::HIGHLIGHT_QUERY
+            );
+            (
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+                &typescript_highlights,
+                "",
+            )
+        }
+        "python" => (
+            tree_sitter_python::LANGUAGE,
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+            "",
+        ),
+        "json" => (
+            tree_sitter_json::LANGUAGE,
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+            "",
+        ),
+        "toml" => (
+            tree_sitter_toml_ng::LANGUAGE,
+            tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+            "",
+        ),
+        "powershell" => (
+            tree_sitter_powershell::LANGUAGE,
+            tree_sitter_powershell::HIGHLIGHTS_QUERY,
+            "",
+        ),
+        "bash" => (
+            tree_sitter_bash::LANGUAGE,
+            tree_sitter_bash::HIGHLIGHT_QUERY,
+            "",
+        ),
+        _ => return None,
+    };
+    let config =
+        HighlightConfiguration::new(language.into(), name, highlights, injections, "").ok()?;
+    Some(Grammar {
+        config,
+        _library: None,
+    })
+}
+
+#[cfg(not(feature = "builtin-grammars"))]
+fn builtin(_name: &str) -> Option<Grammar> {
+    None
 }
 
 #[cfg(test)]
@@ -320,6 +391,41 @@ mod tests {
         );
         highlighter.directory = None;
         assert_eq!(highlighter.render("rust", "<script>"), "&lt;script&gt;");
+    }
+
+    const BUILTIN_SAMPLES: [(&str, &str); 8] = [
+        ("cs", "class A { int x = 1; }"),
+        ("js", "const x = 1;"),
+        ("ts", "let x: number = 1;"),
+        ("py", "def f(): return 1"),
+        ("json", "{\"a\": 1}"),
+        ("toml", "a = 1"),
+        ("powershell", "$x = 1"),
+        ("bash", "echo \"hi\""),
+    ];
+
+    #[cfg(feature = "builtin-grammars")]
+    #[test]
+    fn builtin_languages_highlight_without_a_grammar_dir() {
+        let mut highlighter = Highlighter::new();
+        highlighter.directory = None;
+        highlighter.enabled = None;
+        for (language, source) in BUILTIN_SAMPLES {
+            let html = highlighter.render(language, source);
+            assert!(html.contains("hl-"), "{language}: {html}");
+        }
+    }
+
+    #[cfg(not(feature = "builtin-grammars"))]
+    #[test]
+    fn languages_are_plain_without_builtin_grammars_or_a_grammar_dir() {
+        let mut highlighter = Highlighter::new();
+        highlighter.directory = None;
+        highlighter.enabled = None;
+        for (language, source) in BUILTIN_SAMPLES {
+            let html = highlighter.render(language, source);
+            assert!(!html.contains("hl-"), "{language}: {html}");
+        }
     }
 
     #[test]
