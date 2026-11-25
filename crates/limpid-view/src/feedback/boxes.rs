@@ -61,11 +61,19 @@ pub fn content_rows(grid: &Grid) -> u16 {
     by_text.max(grid.cursor.0.saturating_add(1))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxGesture {
+    Click,
+    Drag,
+    SelectWord,
+}
+
 /// The nvim a box talks to. [`Editor`] is the real one; tests substitute a
 /// scripted one.
 pub trait EditorPort {
     fn open(&mut self, text: &str, kind: BoxKind) -> Result<(), EditorError>;
     fn input(&mut self, keys: &str);
+    fn pointer(&mut self, _gesture: BoxGesture, _row: u16, _column: u16) {}
     fn input_key(&mut self, key: &Key, text: Option<&str>, modifiers: ModifiersState) {
         if let Some(keys) = translate_key(key, text, modifiers) {
             self.input(&keys);
@@ -161,6 +169,7 @@ enum Starting {
 enum Queued {
     Open(String, BoxKind),
     Input(String),
+    Pointer(BoxGesture, u16, u16),
     Resize(u16, u16),
 }
 
@@ -214,6 +223,9 @@ impl StartingPort {
                     }
                 }
                 Queued::Input(keys) => editor.input(&keys),
+                Queued::Pointer(gesture, row, column) => {
+                    editor.pointer(gesture, row, column);
+                }
                 Queued::Resize(cols, rows) => editor.resize(cols, rows),
             }
         }
@@ -240,6 +252,14 @@ impl EditorPort for StartingPort {
         match &mut self.state {
             Starting::Waiting { queued, .. } => queued.push(Queued::Input(keys.to_owned())),
             Starting::Ready(editor) => editor.input(keys),
+            Starting::Failed => {}
+        }
+    }
+
+    fn pointer(&mut self, gesture: BoxGesture, row: u16, column: u16) {
+        match &mut self.state {
+            Starting::Waiting { queued, .. } => queued.push(Queued::Pointer(gesture, row, column)),
+            Starting::Ready(editor) => editor.pointer(gesture, row, column),
             Starting::Failed => {}
         }
     }

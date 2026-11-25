@@ -1,8 +1,10 @@
 //! The editor box without a process: a [`TextBox`] drawn into a [`Grid`](crate::editor::Grid).
 
 use crate::{
-    editor::{BoxKind, Cell, CursorShape, EditorError, EditorEvent, Grid, TextBox, TextBoxEvent},
-    feedback::boxes::EditorPort,
+    editor::{
+        BoxKind, Cell, CursorShape, EditorError, EditorEvent, Grid, HlAttr, TextBox, TextBoxEvent,
+    },
+    feedback::boxes::{BoxGesture, EditorPort},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -79,8 +81,19 @@ impl NativePort {
     fn render(&mut self) {
         let cols = usize::from(self.grid.cols.max(1));
         self.grid.cells.fill(Cell::default());
+        self.grid.highlights.clear();
         self.grid.cursor_shape = CursorShape::Bar;
         self.grid.mode = "insert".into();
+        let selection = self.textbox.selection();
+        if selection.is_some() {
+            self.grid.highlights.insert(
+                1,
+                HlAttr {
+                    ui_name: Some("Visual".into()),
+                    ..HlAttr::default()
+                },
+            );
+        }
 
         let text = self.textbox.text();
         let (cursor_row, cursor_col) = self.textbox.row_column(self.textbox.cursor());
@@ -88,7 +101,8 @@ impl NativePort {
         let mut cursor_at = None;
 
         for (line_index, line) in text.split('\n').enumerate() {
-            let graphemes: Vec<&str> = line.graphemes(true).collect();
+            let line_start = self.textbox.line_start(line_index);
+            let graphemes: Vec<(usize, &str)> = line.grapheme_indices(true).collect();
             let mut line_rows = graphemes.len().div_ceil(cols).max(1);
             if line_index == cursor_row
                 && cursor_col > 0
@@ -112,10 +126,14 @@ impl NativePort {
                 if row >= usize::from(self.grid.rows) {
                     break;
                 }
-                for (column, grapheme) in chunk.iter().enumerate() {
+                for (column, (offset, grapheme)) in chunk.iter().enumerate() {
+                    let selected = selection.as_ref().is_some_and(|range| {
+                        let start = line_start + offset;
+                        start < range.end && start + grapheme.len() > range.start
+                    });
                     let cell = Cell {
                         ch: grapheme.chars().next().unwrap_or(' '),
-                        hl: 0,
+                        hl: u64::from(selected),
                     };
                     self.grid.cells[row * cols + column] = cell;
                 }
@@ -243,6 +261,21 @@ impl EditorPort for NativePort {
         self.insert_text(text);
     }
 
+    fn pointer(&mut self, gesture: BoxGesture, row: u16, column: u16) {
+        let offset = self.textbox.offset_at_display(
+            usize::from(row),
+            usize::from(column),
+            usize::from(self.grid.cols),
+        );
+        match gesture {
+            BoxGesture::Click => self.textbox.click_offset(offset),
+            BoxGesture::Drag => self.textbox.drag_to_offset(offset),
+            BoxGesture::SelectWord => self.textbox.select_word_offset(offset),
+        }
+        self.render();
+        self.events.push(EditorEvent::Redraw);
+    }
+
     fn resize(&mut self, cols: u16, rows: u16) {
         let (cols, rows) = (cols.max(1), rows.max(1));
         if self.grid.cols == cols && self.grid.rows == rows {
@@ -353,6 +386,22 @@ mod tests {
         assert!(events.contains(&EditorEvent::ContentRows(5)));
         assert_eq!(port.grid.cols, 2);
         assert_eq!(port.grid.row_text(0).trim_end(), "ab");
+    }
+
+    #[test]
+    fn should_place_the_cursor_and_select_with_pointer_gestures() {
+        let mut port = NativePort::new(10, 4);
+        port.open("one two", BoxKind::Reply).unwrap();
+        port.poll();
+        port.pointer(BoxGesture::Click, 0, 0);
+        assert_eq!(port.textbox.cursor(), 0);
+        assert_eq!(port.grid.cursor, (0, 0));
+        port.pointer(BoxGesture::Drag, 0, 3);
+        assert_eq!(port.textbox.selected_text(), Some("one"));
+        assert_eq!(port.grid.cells[0].hl, 1, "the selection is painted");
+        port.pointer(BoxGesture::SelectWord, 0, 5);
+        assert_eq!(port.textbox.selected_text(), Some("two"));
+        assert!(port.poll().contains(&EditorEvent::Redraw));
     }
 
     #[test]

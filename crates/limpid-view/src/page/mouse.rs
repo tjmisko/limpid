@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{
-    feedback::StopRef,
+    editor::paint::cell_size,
+    feedback::{BoxGesture, StopRef, boxes::scaled_theme},
+    layout::field::box_inner,
     nav::FeedbackAction,
     paint::{self, Rect},
 };
@@ -63,11 +65,16 @@ pub(super) struct Mouse {
     position: Option<(f32, f32)>,
     gesture: Option<Gesture>,
     last_click: Option<Click>,
+    box_click: Option<BoxClick>,
 }
 
 enum Gesture {
     Selecting {
         anchor: Range<usize>,
+        origin: (f32, f32),
+        dragging: bool,
+    },
+    BoxSelecting {
         origin: (f32, f32),
         dragging: bool,
     },
@@ -82,10 +89,16 @@ struct Click {
     time_ms: u64,
 }
 
+struct BoxClick {
+    position: (f32, f32),
+    time_ms: u64,
+}
+
 impl Mouse {
     pub(super) fn interrupt(&mut self) {
         self.gesture = None;
         self.last_click = None;
+        self.box_click = None;
     }
 }
 
@@ -323,6 +336,178 @@ impl DocPage {
         self.box_open() || self.review_open() || self.nav.in_prompt()
     }
 
+    fn block_under_pointer(&self, x: f32, y: f32) -> Option<Range<usize>> {
+        if y < 0.0 || y >= self.viewport_height {
+            return None;
+        }
+        let layout = self.layout.as_ref()?;
+        let reach = cursor::band_reach(layout.gutter, self.scale);
+        if x < layout.column_x - reach || x >= layout.column_x + layout.column_width + reach {
+            return None;
+        }
+        let y = self.scroll + y;
+        fn walk(
+            block: &crate::layout::LaidBlock,
+            column_x: f32,
+            x: f32,
+            y: f32,
+            found: &mut Option<Range<usize>>,
+        ) {
+            let rect = block.rect;
+            if x >= column_x + rect.x
+                && x < column_x + rect.right()
+                && y >= rect.y
+                && y < rect.bottom()
+            {
+                *found = Some(block.src.clone());
+            }
+            for child in block.children() {
+                walk(child, column_x, x, y, found);
+            }
+        }
+        let mut found = None;
+        for block in &layout.blocks {
+            walk(block, layout.column_x, x, y, &mut found);
+        }
+        found
+    }
+
+    fn box_outer(&self) -> Option<Rect> {
+        let src = self.feedback.as_ref()?.borrow().box_src()?;
+        let layout = self.layout.as_ref()?;
+        let stop = cursor::collect_stops(layout)
+            .into_iter()
+            .find(|stop| stop.src == src)?;
+        Some(Rect::new(
+            stop.rect.x + layout.column_x,
+            stop.rect.y - self.scroll,
+            stop.rect.w,
+            stop.rect.h,
+        ))
+    }
+
+    fn box_cell(&mut self, (x, y): (f32, f32), clamp: bool) -> Option<(u16, u16)> {
+        let outer = self.box_outer()?;
+        let inner = box_inner(outer, self.scale);
+        if !clamp && (x < inner.x || x >= inner.right() || y < inner.y || y >= inner.bottom()) {
+            return None;
+        }
+        let x = x.clamp(inner.x, (inner.right() - 0.01).max(inner.x));
+        let y = y.clamp(inner.y, (inner.bottom() - 0.01).max(inner.y));
+        let theme = scaled_theme(&self.theme, self.scale);
+        let (width, height) = cell_size(&mut self.fonts.borrow_mut(), &theme);
+        let column = ((x - inner.x) / width).floor().max(0.0) as u16;
+        let row = ((y - inner.y) / height).floor().max(0.0) as u16;
+        Some((row, column))
+    }
+
+    fn box_pointer(&mut self, event: PointerEvent, now_ms: u64) -> bool {
+        match event {
+            PointerEvent::Cancel => {
+                self.mouse.interrupt();
+                self.mouse.position = None;
+                false
+            }
+            PointerEvent::Moved { x, y } => {
+                self.mouse.position = Some((x, y));
+                self.drag_box()
+            }
+            PointerEvent::Button {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+            } => self.press_box(now_ms),
+            PointerEvent::Button {
+                button: MouseButton::Left,
+                state: ElementState::Released,
+            } => self.release_box(now_ms),
+            PointerEvent::Button { .. } => {
+                self.mouse.gesture = None;
+                false
+            }
+            PointerEvent::Wheel { .. } | PointerEvent::Scroll { .. } => false,
+        }
+    }
+
+    fn press_box(&mut self, now_ms: u64) -> bool {
+        let Some(position) = self.mouse.position else {
+            return false;
+        };
+        let Some((row, column)) = self.box_cell(position, false) else {
+            return false;
+        };
+        let previous = self.mouse.box_click.take();
+        let copied = previous.is_some_and(|click| {
+            now_ms.saturating_sub(click.time_ms) <= DOUBLE_CLICK_MS
+                && (position.0 - click.position.0).hypot(position.1 - click.position.1)
+                    <= DRAG_DISTANCE * self.scale
+        });
+        let Some(feedback) = self.feedback.clone() else {
+            return false;
+        };
+        if copied {
+            self.mouse.gesture = None;
+            let changed = feedback
+                .borrow_mut()
+                .pointer(BoxGesture::SelectWord, row, column);
+            self.sync_feedback();
+            return changed;
+        }
+        let changed = feedback
+            .borrow_mut()
+            .pointer(BoxGesture::Click, row, column);
+        self.mouse.gesture = Some(Gesture::BoxSelecting {
+            origin: position,
+            dragging: false,
+        });
+        self.sync_feedback();
+        changed
+    }
+
+    fn drag_box(&mut self) -> bool {
+        let Some((origin, dragging)) = self.mouse.gesture.as_ref().and_then(|gesture| {
+            if let Gesture::BoxSelecting { origin, dragging } = gesture {
+                Some((*origin, *dragging))
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
+        let Some(position) = self.mouse.position else {
+            return false;
+        };
+        if !dragging
+            && (position.0 - origin.0).hypot(position.1 - origin.1) < DRAG_DISTANCE * self.scale
+        {
+            return false;
+        }
+        let Some((row, column)) = self.box_cell(position, true) else {
+            return false;
+        };
+        let Some(feedback) = self.feedback.clone() else {
+            return false;
+        };
+        let changed = feedback.borrow_mut().pointer(BoxGesture::Drag, row, column);
+        if let Some(Gesture::BoxSelecting { dragging, .. }) = self.mouse.gesture.as_mut() {
+            *dragging = true;
+        }
+        self.sync_feedback();
+        changed
+    }
+
+    fn release_box(&mut self, now_ms: u64) -> bool {
+        let Some(Gesture::BoxSelecting { origin, dragging }) = self.mouse.gesture.take() else {
+            return false;
+        };
+        if !dragging {
+            self.mouse.box_click = Some(BoxClick {
+                position: origin,
+                time_ms: now_ms,
+            });
+        }
+        true
+    }
+
     fn on_divider(&self, x: f32, y: f32) -> bool {
         self.layout
             .as_ref()
@@ -433,6 +618,9 @@ impl DocPage {
                 _ => return switched,
             }
         }
+        if self.box_open() {
+            return self.box_pointer(event, now_ms) || switched;
+        }
         if self.mouse_blocked() {
             self.mouse.interrupt();
             return switched;
@@ -503,6 +691,18 @@ impl DocPage {
                 .with_nav(|nav, env, _| nav.jump_section(env, block))
                 .unwrap_or(false);
         }
+        if let Some(src) = self.block_under_pointer(x, y) {
+            let opens = self.feedback.as_ref().is_some_and(|feedback| {
+                matches!(
+                    feedback.borrow().classify(&src),
+                    StopRef::Reply(_) | StopRef::Comment(_)
+                )
+            });
+            if opens {
+                self.feedback_at(FeedbackAction::OpenReply, Some(src));
+                return true;
+            }
+        }
         let Some(src) = self.block_at_pointer(x, y) else {
             return false;
         };
@@ -566,6 +766,7 @@ impl DocPage {
             return false;
         };
         match gesture {
+            Gesture::BoxSelecting { .. } => false,
             Gesture::Resizing { offset } => {
                 let max_width = self.viewport_width / 2.0;
                 let width = (x - *offset)

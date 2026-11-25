@@ -191,6 +191,46 @@ impl TextBox {
         self.cursor = self.text.len();
     }
 
+    pub fn click_at(&mut self, row: usize, column: usize) {
+        let offset = self.offset_at(row, column);
+        self.click_offset(offset);
+    }
+
+    pub fn click_offset(&mut self, offset: usize) {
+        self.cursor = offset.min(self.text.len());
+        self.anchor = None;
+    }
+
+    pub fn drag_to(&mut self, row: usize, column: usize) {
+        let offset = self.offset_at(row, column);
+        self.drag_to_offset(offset);
+    }
+
+    pub fn drag_to_offset(&mut self, offset: usize) {
+        let offset = offset.min(self.text.len());
+        if self.anchor.is_none() {
+            self.anchor = Some(self.cursor);
+        }
+        self.cursor = offset;
+        if self.anchor == Some(self.cursor) {
+            self.anchor = None;
+        }
+    }
+
+    pub fn select_word_at(&mut self, row: usize, column: usize) {
+        let offset = self.offset_at(row, column);
+        self.select_word_offset(offset);
+    }
+
+    pub fn select_word_offset(&mut self, offset: usize) {
+        let Some(range) = self.word_bounds(offset) else {
+            self.click_offset(offset);
+            return;
+        };
+        self.anchor = Some(range.start);
+        self.cursor = range.end;
+    }
+
     pub fn copy(&self) -> Option<String> {
         self.selected_text().map(str::to_owned)
     }
@@ -323,6 +363,32 @@ impl TextBox {
         }
     }
 
+    fn word_bounds(&self, at: usize) -> Option<Range<usize>> {
+        let at = at.min(self.text.len());
+        let grapheme = self
+            .next_grapheme(at)
+            .map(|(_, grapheme)| grapheme)
+            .or_else(|| self.prev_grapheme(at).map(|(_, grapheme)| grapheme))?;
+        if is_space(grapheme) {
+            return None;
+        }
+        let mut start = at;
+        while let Some((index, grapheme)) = self.prev_grapheme(start) {
+            if is_space(grapheme) {
+                break;
+            }
+            start = index;
+        }
+        let mut end = at;
+        while let Some((index, grapheme)) = self.next_grapheme(end) {
+            if is_space(grapheme) {
+                break;
+            }
+            end = index + grapheme.len();
+        }
+        (start < end).then_some(start..end)
+    }
+
     fn prev_boundary(&self, at: usize) -> usize {
         self.text[..at]
             .grapheme_indices(true)
@@ -412,6 +478,26 @@ impl TextBox {
             .grapheme_indices(true)
             .nth(column)
             .map_or(end, |(offset, _)| start + offset)
+    }
+
+    pub fn offset_at_display(&self, row: usize, column: usize, cols: usize) -> usize {
+        let cols = cols.max(1);
+        let mut top = 0;
+        for line_index in 0..self.line_count() {
+            let start = self.line_start(line_index);
+            let end = self.line_end(line_index);
+            let graphemes: Vec<(usize, &str)> =
+                self.text[start..end].grapheme_indices(true).collect();
+            let rows = graphemes.len().div_ceil(cols).max(1);
+            if row < top + rows {
+                let local = (row - top) * cols + column;
+                return graphemes
+                    .get(local)
+                    .map_or(end, |(offset, _)| start + offset);
+            }
+            top += rows;
+        }
+        self.text.len()
     }
 
     pub fn offset_from_row_col(&self, row: usize, column: usize) -> usize {
@@ -636,5 +722,41 @@ mod tests {
         assert_eq!(box_.offset_at(1, 1), "aé\n🙂".len());
         assert_eq!(box_.offset_from_row_col(1, 9), "aé\n🙂b".len());
         assert_eq!(box_.row_column("aé\n🙂".len()), (1, 1));
+    }
+
+    #[test]
+    fn should_hit_test_wrapped_display_rows() {
+        let box_ = TextBox::new("abcd\nef");
+        assert_eq!(box_.offset_at_display(0, 0, 2), 0);
+        assert_eq!(box_.offset_at_display(0, 1, 2), 1);
+        assert_eq!(box_.offset_at_display(1, 0, 2), 2);
+        assert_eq!(box_.offset_at_display(2, 1, 2), 6);
+        assert_eq!(box_.offset_at_display(3, 0, 2), box_.text().len());
+    }
+
+    #[test]
+    fn should_place_the_cursor_and_extend_a_selection_from_a_click_and_drag() {
+        let mut box_ = TextBox::new("aé\n🙂b");
+        box_.click_at(0, 1);
+        assert_eq!(box_.cursor(), 1);
+        assert_eq!(box_.selection(), None);
+        box_.drag_to(1, 1);
+        assert_eq!(box_.selection(), Some(1.."aé\n🙂".len()));
+        assert_eq!(box_.selected_text(), Some("é\n🙂"));
+        box_.click_at(1, 1);
+        assert_eq!(box_.cursor(), "aé\n🙂".len());
+        assert_eq!(box_.selection(), None);
+    }
+
+    #[test]
+    fn should_select_the_word_under_a_word_click() {
+        let mut box_ = TextBox::new("one two é🙂");
+        box_.select_word_at(0, 5);
+        assert_eq!(box_.selected_text(), Some("two"));
+        box_.select_word_at(0, 8);
+        assert_eq!(box_.selected_text(), Some("é🙂"));
+        box_.select_word_at(0, 3);
+        assert_eq!(box_.selection(), None, "a space is not a word");
+        assert_eq!(box_.cursor(), 3);
     }
 }

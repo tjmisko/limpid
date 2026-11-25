@@ -4,7 +4,7 @@
 //! for reuse until their individual idle deadlines, so sequential edits do
 //! not pay for another Neovim startup.
 
-use super::boxes::{EditorPort, EditorSpawner, default_spawner, nvim_spawner};
+use super::boxes::{BoxGesture, EditorPort, EditorSpawner, default_spawner, nvim_spawner};
 use crate::editor::{BoxKind, EditorConfig, EditorError, EditorEvent, Grid};
 use std::{
     cell::RefCell,
@@ -154,6 +154,14 @@ impl EditorHost {
             && session.idle_since.is_none()
         {
             session.port.input_key(key, text, modifiers);
+        }
+    }
+
+    pub fn pointer(&mut self, id: OwnerId, gesture: BoxGesture, row: u16, column: u16) {
+        if let Some(session) = self.session_mut(id)
+            && session.idle_since.is_none()
+        {
+            session.port.pointer(gesture, row, column);
         }
     }
 

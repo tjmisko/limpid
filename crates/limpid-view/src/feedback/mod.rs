@@ -25,7 +25,7 @@ use crate::{
     theme::Theme,
     window::TICK_INTERVAL,
 };
-pub use boxes::NativePort;
+pub use boxes::{BoxGesture, NativePort};
 use boxes::{BoxLimits, EditorSpawner, OpenBox};
 use fields::{
     BoxPlan, BoxTarget, CommentEntry, DocIndex, FILE_KEY_PREFIX, Pending, QUOTE_CHARS, Synthetic,
@@ -515,6 +515,20 @@ impl Feedback {
         self.host
             .borrow_mut()
             .input_key(self.owner, key, text, modifiers);
+    }
+
+    pub fn pointer(&mut self, gesture: BoxGesture, row: u16, column: u16) -> bool {
+        let Some(open) = self.open.as_mut() else {
+            return false;
+        };
+        if open.message.take().is_some() {
+            self.stale = true;
+            self.fit_box_to_content();
+        }
+        self.host
+            .borrow_mut()
+            .pointer(self.owner, gesture, row, column);
+        self.drain_editor()
     }
 
     /// Text committed by an input method: typed into the box literally.

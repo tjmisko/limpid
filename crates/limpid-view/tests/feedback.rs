@@ -27,7 +27,10 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::{
+    event::ElementState,
+    keyboard::{Key, ModifiersState, NamedKey},
+};
 
 #[derive(Default)]
 struct Script {
@@ -1151,6 +1154,186 @@ fn should_edit_save_and_leave_a_reply_with_the_native_editor() {
     world.command("w");
     let saved = AgentReplies::load(&sidecar_path(&world.file)).unwrap();
     assert_eq!(saved.replies["q1"], "native answer");
+}
+
+fn click_at(page: &mut DocPage, position: (f32, f32)) {
+    page.pointer(limpid_view::window::PointerEvent::Moved {
+        x: position.0,
+        y: position.1,
+    });
+    for state in [ElementState::Pressed, ElementState::Released] {
+        page.pointer(limpid_view::window::PointerEvent::Button {
+            button: winit::event::MouseButton::Left,
+            state,
+        });
+        page.tick();
+        paint(page);
+    }
+}
+
+fn drag_to(page: &mut DocPage, from: (f32, f32), to: (f32, f32)) {
+    page.pointer(limpid_view::window::PointerEvent::Moved {
+        x: from.0,
+        y: from.1,
+    });
+    page.pointer(limpid_view::window::PointerEvent::Button {
+        button: winit::event::MouseButton::Left,
+        state: ElementState::Pressed,
+    });
+    page.tick();
+    page.pointer(limpid_view::window::PointerEvent::Moved { x: to.0, y: to.1 });
+    page.pointer(limpid_view::window::PointerEvent::Button {
+        button: winit::event::MouseButton::Left,
+        state: ElementState::Released,
+    });
+    page.tick();
+    paint(page);
+}
+
+fn box_cell(page: &DocPage, row: u16, column: u16) -> (f32, f32) {
+    use limpid_view::{
+        editor::paint::cell_size, layout::field::box_inner, text::Fonts, theme::Theme,
+    };
+    let layout = page.layout().unwrap();
+    let src = page.feedback().unwrap().box_src().unwrap();
+    let block = layout.blocks.iter().find(|block| block.src == src).unwrap();
+    let outer = limpid_view::paint::Rect::new(
+        layout.column_x + block.rect.x,
+        block.rect.y - page.scroll(),
+        block.rect.w,
+        block.rect.h,
+    );
+    let inner = box_inner(outer, layout.scale());
+    let theme = limpid_view::feedback::boxes::scaled_theme(
+        &Theme::from_settings(&Settings::default(), Scheme::Dark),
+        layout.scale(),
+    );
+    let (width, height) = cell_size(&mut Fonts::new(), &theme);
+    (
+        inner.x + (f32::from(column) + 0.5) * width,
+        inner.y + (f32::from(row) + 0.5) * height,
+    )
+}
+
+fn native_type(page: &mut DocPage, text: &str) {
+    let none = ModifiersState::empty();
+    for character in text.chars() {
+        let text = character.to_string();
+        let key = if character == ' ' {
+            Key::Named(NamedKey::Space)
+        } else {
+            Key::Character(text.as_str().into())
+        };
+        page.editor_key(&key, Some(&text), none);
+    }
+    page.tick();
+    paint(page);
+}
+
+fn native_save_and_quit(page: &mut DocPage) {
+    page.editor_key(
+        &Key::Character("s".into()),
+        Some("s"),
+        ModifiersState::CONTROL,
+    );
+    page.tick();
+    page.editor_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty());
+    page.tick();
+    paint(page);
+}
+
+#[test]
+fn should_open_a_reply_or_comment_in_place_when_it_is_clicked() {
+    use winit::event::MouseButton;
+    for (name, key, kind) in [
+        ("click-reply", "enter", BoxKind::Reply),
+        ("click-comment", "c", BoxKind::Comment),
+    ] {
+        let mut world = world_from(
+            name,
+            "# Title\n\nbody\n\n## Questions\n\n1. Which?\n   - Yes\n",
+            false,
+            "",
+            None,
+        );
+        if key == "c" {
+            world.press("j");
+        } else {
+            world.field(1);
+        }
+        world.press(key);
+        world.say(EditorEvent::Save("saved text".into()));
+        world.say(EditorEvent::Quit { discard: false });
+        paint(&mut world.page);
+        let index = world
+            .page
+            .doc()
+            .blocks
+            .iter()
+            .position(|block| matches!(block.kind, BlockKind::Annotation { .. }))
+            .unwrap();
+        let layout = world.page.layout().unwrap();
+        let rect = layout.blocks[index].rect;
+        let position = (
+            layout.column_x + rect.x + 10.0,
+            rect.y + rect.h / 2.0 - world.page.scroll(),
+        );
+        world
+            .page
+            .pointer(limpid_view::window::PointerEvent::Moved {
+                x: position.0,
+                y: position.1,
+            });
+        world
+            .page
+            .pointer(limpid_view::window::PointerEvent::Button {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+            });
+        assert!(world.page.box_open(), "{name}");
+        assert_eq!(
+            world.script.borrow().opened.last().map(|opened| opened.1),
+            Some(kind),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn should_place_the_cursor_select_a_drag_and_select_a_word_with_the_native_box_mouse() {
+    use limpid_view::feedback::boxes::native_spawner;
+    for (name, action, typed, expected) in [
+        ("mouse-click", "click", "X", "Xone two"),
+        ("mouse-drag", "drag", "X", "X two"),
+        ("mouse-word", "word", "X", "one X"),
+    ] {
+        let mut world = world(name, false, "", Some(native_spawner()));
+        world.field(1);
+        world.press("enter");
+        native_type(&mut world.page, "one two");
+        match action {
+            "click" => {
+                let at = box_cell(&world.page, 0, 0);
+                click_at(&mut world.page, at);
+            }
+            "drag" => {
+                let from = box_cell(&world.page, 0, 0);
+                let to = box_cell(&world.page, 0, 3);
+                drag_to(&mut world.page, from, to);
+            }
+            _ => {
+                let at = box_cell(&world.page, 0, 4);
+                click_at(&mut world.page, at);
+                click_at(&mut world.page, at);
+            }
+        }
+        native_type(&mut world.page, typed);
+        native_save_and_quit(&mut world.page);
+        world.press("j");
+        world.command("w");
+        let saved = AgentReplies::load(&sidecar_path(&world.file)).unwrap();
+        assert_eq!(saved.replies["q1"], expected, "{name}");
+    }
 }
 
 #[test]
