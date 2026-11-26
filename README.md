@@ -55,6 +55,8 @@ their source.
 
 ```sh
 limpid notes.md
+limpid                         # pick a recent page in a new window
+limpid a.md b.md c.md          # open a.md; :n and :N step through the rest
 cat response.md | limpid -
 limpid page.html               # needs limpid-host
 limpid --out response.html response.md
@@ -69,7 +71,18 @@ opens in the native viewer. `--viewer view|host` or `LIMPID_VIEWER` overrides
 the choice.
 
 Open files are watched: save the file and the page reloads in place, keeping
-your place by the block at the top of the window. `--out` writes a
+your place by the block at the top of the window.
+
+A window keeps every page you open in it, as Vim keeps buffers. `:open`,
+`:recent` and `:e PATH` add a page; the one you left stays open, hidden, with
+its scroll, search, zoom and unsaved replies. `:ls` lists them, `:b N`, `:bn`,
+`:bp` and `:b NAME` switch, `F6`, `Ctrl-^` or `:b#` flip back to the last one,
+and `:bd` closes one (refused while it has unsaved changes; `:bd!` drops them).
+`Ctrl-o` and `Ctrl-i` walk back and forward through the places you jumped from
+(searches, `gg`, `G`, `{`, `}`, the outline and buffer switches), across pages;
+`:jumps` lists them. Several files on the command line form the argument list:
+`:args` lists it, `:n`, `:N`, `:first` and `:last` move through it, and the
+status bar shows `[2/5]`. `--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`
 and `--light` select separate viewers. The native viewer listens on
@@ -156,9 +169,13 @@ the text, including wrapped lines, up to the viewport limit; longer text
 scrolls inside the editor.
 
 Edits stay on the page until you save. `:` on the page opens limpid's command
-line: `:w` saves, `:q` quits and refuses while unsaved changes remain, `:wq`
-saves, sends the answers, and quits, `:q!` quits and discards, and `:qa`
-closes every limpid window. `/` searches; `n` and `N` center the current
+line: `:w` saves, `:q` (and `q`, `Ctrl-q`, `Ctrl-w`) closes the window and
+refuses while this page or a hidden one has unsaved changes, `:wq` saves this
+page and closes, and `:q!` closes and discards what is unsaved. Closing sends
+the saved answers of every page in the window; with no live agent session the
+window closes anyway, keeps them on disk for `limpid recover`, and says they
+were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
+limpid window. `/` searches; `n` and `N` center the current
 match like Vim's `nzz`. `v` and `y` select and copy, `Y` copies the page,
 `t` or `F1` toggles the contents rail, `r` reloads, and `+`, `-` and `0` zoom.
 `h` and `l` scroll a focused table or code block sideways. Every key can be
