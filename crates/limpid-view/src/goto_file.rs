@@ -165,6 +165,63 @@ mod tests {
         );
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// The whole chain on a real disk: the page's meta file names the session
+    /// `cwd`, a subdirectory of a git repository; relative paths resolve
+    /// against it, bare names through the repository, and the prompt quote
+    /// is ignored.
+    #[test]
+    fn should_resolve_against_the_session_repository_when_the_page_is_an_agent_page() {
+        let root = std::env::temp_dir().join(format!("limpid-gf-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let sub = repo.join("crates/app");
+        std::fs::create_dir_all(sub.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(sub.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(repo.join("docs/guide.md"), "# Guide\n").unwrap();
+        std::fs::write(repo.join("prompt.md"), "# Prompt\n").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let page = cache.join("claude-x.md");
+        let markdown = "# Turn 1\n\n> look at `prompt.md`\n\n\
+                        Edit `src/main.rs:3` and read `guide.md`.\n";
+        std::fs::write(&page, markdown).unwrap();
+        std::fs::write(
+            page.with_extension("meta.json"),
+            format!(r#"{{"title":"T","cwd":"{}"}}"#, sub.display()),
+        )
+        .unwrap();
+        let doc = limpid_core::doc::parse(
+            markdown,
+            Mode::Agent,
+            &limpid_core::settings::Settings::default(),
+        );
+        let whole = 0..markdown.len();
+        let found = FileRefsFinder.find(&doc, whole, Some(&page), Mode::Agent);
+        let paths: Vec<_> = found.targets.iter().map(|t| t.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [sub.join("src/main.rs"), repo.join("docs/guide.md")],
+            "{found:?}"
+        );
+        assert_eq!(found.targets[0].line, Some(3));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn should_show_line_and_differing_mentions_when_building_a_row() {
         let mut t = target("/a/b.rs", Some(7));
