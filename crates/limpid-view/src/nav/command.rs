@@ -67,6 +67,8 @@ pub enum ListKind {
     Jumps,
     /// `:args`
     Args,
+    /// `gf` found several files.
+    Files,
 }
 
 /// A move through the argument list.

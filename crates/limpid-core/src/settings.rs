@@ -138,6 +138,10 @@ pub struct View {
     /// `"remember"` starts a window at the zoom last used; a number starts
     /// every window at that factor.
     pub zoom: ZoomSetting,
+    /// What `gf` runs for a file limpid does not render, split on whitespace
+    /// (no shell) with `{path}`, `{line}` and `{col}` filled in. `None` uses
+    /// the system opener.
+    pub open_command: Option<String>,
 }
 
 /// How a new window picks its starting zoom.
@@ -201,6 +205,7 @@ impl Default for View {
             keys: BTreeMap::new(),
             watch_interval_ms: 300,
             zoom: ZoomSetting::Remember,
+            open_command: None,
         }
     }
 }
@@ -762,6 +767,18 @@ mod tests {
     fn should_fix_zoom_when_set_to_a_number() {
         let settings = Settings::parse("[view]\nzoom = 1.25").unwrap();
         assert_eq!(settings.view.zoom, ZoomSetting::Fixed(1.25));
+    }
+
+    #[test]
+    fn should_parse_open_command_when_set_and_default_to_none_when_absent() {
+        let settings =
+            Settings::parse("[view]\nopen_command = \"wezterm start -- nvim +{line} {path}\"")
+                .unwrap();
+        assert_eq!(
+            settings.view.open_command.as_deref(),
+            Some("wezterm start -- nvim +{line} {path}")
+        );
+        assert_eq!(Settings::parse("").unwrap().view.open_command, None);
     }
 
     #[test]

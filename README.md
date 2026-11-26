@@ -178,6 +178,7 @@ were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
 limpid window. `/` searches; `n` and `N` center the current
 match like Vim's `nzz`. `v` and `y` select and copy, `Y` copies the page,
 `t` or `F1` toggles the contents rail, `r` reloads, and `+`, `-` and `0` zoom.
+`gf` opens the file a block (or the visual selection) names: Markdown opens as a buffer, anything else runs `[view] open_command`, and several matches show a picker.
 `h` and `l` scroll a focused table or code block sideways. Every key can be
 remapped under `[view.keys]`.
 
@@ -272,6 +273,7 @@ theme = "auto"               # auto | dark | light
 scroll_fraction = 0.5        # Ctrl-d / Ctrl-u move this fraction of the window
 watch_interval_ms = 300      # how often an open file is checked; 0 turns watching off
 zoom = "remember"            # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 2, for a fixed start
+# open_command = "wezterm start -- nvim +{line} {path}"  # what gf runs for non-Markdown files; split on spaces, no shell; {path} {line} {col}; default xdg-open / open
 
 [view.keys]                  # optional remaps, e.g. next_block = "n", half_page_down = "ctrl+f"
 

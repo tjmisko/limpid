@@ -84,6 +84,8 @@ pub enum Request {
     Reload,
     Zoom(ZoomStep),
     ToggleRail,
+    /// `gf`: open the files named in this source range.
+    GotoFile(Range<usize>),
     /// `:!cmd`: run `cmd` in the user's shell.
     Shell(String),
     Pick(PickScope),
@@ -709,6 +711,18 @@ impl Nav {
             Action::ScrollLeft => out.redraw = self.scroll_code(env, -1.0),
             Action::ScrollRight => out.redraw = self.scroll_code(env, 1.0),
             Action::ToggleRail => out.requests.push(Request::ToggleRail),
+            Action::GotoFile => {
+                let range = match self.selection_range(env.layout) {
+                    Some(range) => Some(range),
+                    None => self.cursor.src.clone(),
+                };
+                self.visual_anchor = None;
+                match range {
+                    Some(range) => out.requests.push(Request::GotoFile(range)),
+                    None => self.flash("gf: no file path here", now_ms),
+                }
+                out.redraw = true;
+            }
             Action::ZoomIn => out.requests.push(Request::Zoom(ZoomStep::In)),
             Action::ZoomOut => out.requests.push(Request::Zoom(ZoomStep::Out)),
             Action::ZoomReset => out.requests.push(Request::Zoom(ZoomStep::Reset)),
@@ -2402,6 +2416,27 @@ mod tests {
         assert_eq!(world.clipboard.copied, vec!["two\n\nthree\n\nfour\n"]);
         assert_eq!(world.nav.state(), StateName::Page);
         assert_eq!(world.message(), "Yanked 3 blocks");
+    }
+
+    #[test]
+    fn should_request_goto_file_for_the_focused_block_when_pressing_g_f() {
+        let mut world = World::new("one\n\ntwo\n", 600.0);
+        world.press("j");
+        let src = world.nav.cursor().src.clone().unwrap();
+        let out = world.keys(&["g", "f"]);
+        assert_eq!(out.requests, vec![Request::GotoFile(src)]);
+        assert_eq!(world.nav.state(), StateName::Page);
+    }
+
+    #[test]
+    fn should_request_goto_file_for_the_selection_and_leave_visual_when_pressing_g_f() {
+        let mut world = World::new("one\n\ntwo\n\nthree\n\nfour\n", 600.0);
+        world.keys(&["j", "v", "j", "j"]);
+        let expected = world.nav.selection_range(&world.layout).unwrap();
+        let out = world.keys(&["g", "f"]);
+        assert_eq!(out.requests, vec![Request::GotoFile(expected.clone())]);
+        assert!(expected.len() > 5, "the range spans several blocks");
+        assert_eq!(world.nav.state(), StateName::Page);
     }
 
     #[test]

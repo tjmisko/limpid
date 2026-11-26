@@ -646,6 +646,8 @@ impl Buffers {
                 self.show(id);
                 true
             }
+            // The page that listed the files opens the one chosen.
+            WindowRequest::Chose(ListKind::Files, _) => false,
             WindowRequest::Chose(ListKind::Args, row) => {
                 self.open_arg(row, factory);
                 true
@@ -682,6 +684,7 @@ impl Buffers {
                 let (rows, _) = self.jump_rows();
                 self.current_mut().show_list(ListKind::Jumps, rows);
             }
+            BufferCommand::List(ListKind::Files) => {}
             BufferCommand::List(ListKind::Args) => {
                 if self.args.is_empty() {
                     self.message("The argument list is empty");

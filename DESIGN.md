@@ -145,6 +145,7 @@ theme = "auto"                 # auto | dark | light
 scroll_fraction = 0.5
 watch_interval_ms = 300        # 0 turns watching off
 zoom = "remember"              # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 2, for a fixed start
+# open_command = "wezterm start -- nvim +{line} {path}"  # what gf runs for non-Markdown files; split on spaces, no shell; {path} {line} {col}; default xdg-open / open
 
 [style]                        # beats the matching [view] key when set
 # font_size = 20               # older spelling of view.font_size; view.font_size wins when both are set (default 20)
@@ -305,6 +306,7 @@ Code blocks carry a hover copy button.
 | `S` | Show the composed reply message for review |
 | `Ctrl-Enter` (in review) | Send the reply |
 | `t` or `F1` | Toggle the rail |
+| `gf` | Open the file named in the focused block or visual selection (picker when several) |
 
 Key ownership is one explicit state, shown in the status line: the page, an
 editor box (every key is Neovim's), the `:` command line, or the `/` search

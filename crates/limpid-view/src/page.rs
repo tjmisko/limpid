@@ -13,6 +13,7 @@ use crate::{
         Feedback, FeedbackHandle, Focus,
         review::{self, ReviewKey},
     },
+    goto_file::{self, FileRefsFinder, Opener, SpawnOpener, TargetFinder},
     layout::{Layout, LayoutOptions, boxes::default_env, lay_out_in, rail::RailFollow},
     nav::{
         ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Position,
@@ -33,6 +34,7 @@ use crate::{
 };
 use limpid_core::{
     doc::{Block, Doc, Mode, parse},
+    file_refs::Target,
     settings::{RailMode, Settings, ViewTheme},
     transport::{Handoff, Scheme},
 };
@@ -299,6 +301,11 @@ pub struct DocPage {
     shell: Shell,
     /// `:open`, `:recent` and `:ls`: the picker, drawn over this document.
     overlay: Overlay,
+    /// `gf`: how targets are found and external files opened.
+    finder: Box<dyn TargetFinder>,
+    opener: Box<dyn Opener>,
+    /// The files the `gf` picker is showing, by row.
+    goto_targets: Vec<Target>,
     /// What the page asks of its window; taken with [`Page::take_requests`].
     outbox: Vec<WindowRequest>,
     /// The last status message, carried to the next buffer when this one
@@ -560,6 +567,9 @@ impl DocPage {
             loader: Loader::new(Mode::File, settings),
             shell: Shell::default(),
             overlay: Overlay::default(),
+            finder: Box::new(FileRefsFinder),
+            opener: Box::new(SpawnOpener),
+            goto_targets: Vec::new(),
             outbox: Vec::new(),
             last_message: None,
             pending_position: None,
@@ -1085,6 +1095,7 @@ impl DocPage {
             Request::Reload => self.reload(),
             Request::Zoom(step) => self.zoom_by(step),
             Request::ToggleRail => self.toggle_rail(),
+            Request::GotoFile(range) => self.goto_file(range),
             Request::Shell(command) => self.start_shell(&command),
             Request::Pick(scope) => self.start_picker(scope),
             Request::Buffer(command) => self.buffer_command(command),
@@ -1110,6 +1121,55 @@ impl DocPage {
             other => other,
         };
         self.outbox.push(WindowRequest::Command(command));
+    }
+
+    /// `gf`: open the file named in `range`, or list the candidates.
+    fn goto_file(&mut self, range: std::ops::Range<usize>) {
+        if self.remote_page {
+            self.flash("gf: paths on a remote page are not on this machine");
+            return;
+        }
+        let found = self
+            .finder
+            .find(&self.doc, range, self.path.as_deref(), self.mode);
+        match found.targets.len() {
+            0 => match found.first_mention {
+                Some(mention) => self.flash(format!("E447: Can't find file \"{mention}\"")),
+                None => self.flash("gf: no file path here"),
+            },
+            1 => self.open_target(&found.targets[0]),
+            _ => {
+                if self.overlay.is_open() {
+                    return;
+                }
+                let list = FixedList {
+                    heading: "Files".into(),
+                    rows: found.targets.iter().map(goto_file::row_for).collect(),
+                    selected: 0,
+                    noun: "files".into(),
+                };
+                self.goto_targets = found.targets;
+                self.show_list(ListKind::Files, list);
+            }
+        }
+    }
+
+    /// A file limpid renders opens as a buffer here; anything else goes to
+    /// `view.open_command`.
+    fn open_target(&mut self, target: &Target) {
+        if limpid_core::recent::is_openable(&target.path) {
+            self.open_here(&target.path);
+            return;
+        }
+        let argv = goto_file::expand_command(
+            self.settings.view.open_command.as_deref(),
+            target,
+            goto_file::current_os(),
+        );
+        match self.opener.open(&argv) {
+            Ok(()) => self.flash(format!("Opened {}", target.label)),
+            Err(error) => self.flash(error),
+        }
     }
 
     /// `:!cmd`: run `cmd` in the user's shell; the output opens in a new page.
@@ -1147,6 +1207,12 @@ impl DocPage {
         match done {
             OverlayDone::Dismissed => {}
             OverlayDone::Open(path) => self.open_here(&path),
+            OverlayDone::Row(ListKind::Files, row) => {
+                let targets = std::mem::take(&mut self.goto_targets);
+                if let Some(target) = targets.get(row) {
+                    self.open_target(target);
+                }
+            }
             OverlayDone::Row(kind, row) => self.outbox.push(WindowRequest::Chose(kind, row)),
             OverlayDone::Command(command) => self.buffer_command(command),
         }
@@ -3738,6 +3804,150 @@ mod tests {
         assert!(delivered.exists());
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(next.parent().unwrap()).unwrap();
+    }
+
+    use crate::goto_file::Found;
+
+    struct CannedFinder(Found);
+
+    impl TargetFinder for CannedFinder {
+        fn find(&self, _: &Doc, _: std::ops::Range<usize>, _: Option<&Path>, _: Mode) -> Found {
+            self.0.clone()
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct RecordingOpener(Rc<RefCell<Vec<Vec<String>>>>);
+
+    impl Opener for RecordingOpener {
+        fn open(&self, argv: &[String]) -> Result<(), String> {
+            self.0.borrow_mut().push(argv.to_vec());
+            Ok(())
+        }
+    }
+
+    fn target(path: &str, label: &str, line: Option<u32>) -> Target {
+        Target {
+            path: path.into(),
+            label: label.into(),
+            line,
+            col: None,
+            mentions: vec![label.into()],
+        }
+    }
+
+    fn goto_page(found: Found) -> (DocPage, RecordingOpener) {
+        let mut page = chrome_page("see src/a.rs\n");
+        paint(&mut page, 600, 300, 1.0);
+        let opener = RecordingOpener::default();
+        page.finder = Box::new(CannedFinder(found));
+        page.opener = Box::new(opener.clone());
+        (page, opener)
+    }
+
+    #[test]
+    fn should_flash_e447_naming_the_mention_when_nothing_resolves() {
+        let (mut page, _) = goto_page(Found {
+            targets: vec![],
+            first_mention: Some("src/gone.rs".into()),
+        });
+        type_line(&mut page, "gf");
+        assert_eq!(
+            page.take_message().as_deref(),
+            Some("E447: Can't find file \"src/gone.rs\"")
+        );
+    }
+
+    #[test]
+    fn should_say_there_is_no_path_when_nothing_is_mentioned() {
+        let (mut page, _) = goto_page(Found::default());
+        type_line(&mut page, "gf");
+        assert_eq!(
+            page.take_message().as_deref(),
+            Some("gf: no file path here")
+        );
+    }
+
+    #[test]
+    fn should_open_a_buffer_when_the_one_target_is_markdown() {
+        let dir = std::env::temp_dir().join(format!("limpid-view-gf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("note.md");
+        std::fs::write(&note, "# Note\n").unwrap();
+        let (mut page, opener) = goto_page(Found {
+            targets: vec![target(note.to_str().unwrap(), "note.md", None)],
+            first_mention: Some("note.md".into()),
+        });
+        type_line(&mut page, "gf");
+        let handoff = take_open(&mut page).expect("gf asks the window for the page");
+        assert_eq!(handoff.path, note.canonicalize().unwrap());
+        assert!(opener.0.borrow().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_run_the_opener_with_the_expanded_argv_when_the_one_target_is_not_markdown() {
+        let (mut page, opener) = goto_page(Found {
+            targets: vec![target("/p q/a.rs", "a.rs", Some(9))],
+            first_mention: Some("a.rs:9".into()),
+        });
+        page.settings.view.open_command = Some("ed +{line} {path}".into());
+        type_line(&mut page, "gf");
+        assert_eq!(*opener.0.borrow(), vec![vec!["ed", "+9", "/p q/a.rs"]]);
+        assert_eq!(page.take_message().as_deref(), Some("Opened a.rs"));
+        assert!(take_open(&mut page).is_none());
+    }
+
+    #[test]
+    fn should_list_files_and_open_the_chosen_row_when_several_targets_resolve() {
+        let (mut page, opener) = goto_page(Found {
+            targets: vec![
+                target("/x/a.rs", "a.rs", Some(3)),
+                target("/x/b.rs", "b.rs", None),
+            ],
+            first_mention: Some("a.rs:3".into()),
+        });
+        type_line(&mut page, "gf");
+        assert_eq!(page.overlay.list_kind(), Some(ListKind::Files));
+        assert_eq!(page.goto_targets.len(), 2);
+        assert!(
+            opener.0.borrow().is_empty(),
+            "nothing opens before a choice"
+        );
+        page.overlay.finish_with(Picked::Row(1));
+        page.poll_overlay();
+        assert_eq!(*opener.0.borrow(), vec![vec!["xdg-open", "/x/b.rs"]]);
+        assert!(page.take_requests().is_empty(), "the window is not asked");
+    }
+
+    #[test]
+    fn should_open_nothing_when_the_files_list_is_dismissed() {
+        let (mut page, opener) = goto_page(Found {
+            targets: vec![
+                target("/x/a.rs", "a.rs", None),
+                target("/x/b.rs", "b.rs", None),
+            ],
+            first_mention: None,
+        });
+        type_line(&mut page, "gf");
+        page.overlay.finish_with(Picked::Dismissed);
+        page.poll_overlay();
+        assert!(opener.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn should_refuse_when_the_page_is_remote() {
+        let (mut page, opener) = goto_page(Found {
+            targets: vec![target("/x/a.rs", "a.rs", None)],
+            first_mention: None,
+        });
+        page.remote_page = true;
+        type_line(&mut page, "gf");
+        assert_eq!(
+            page.take_message().as_deref(),
+            Some("gf: paths on a remote page are not on this machine")
+        );
+        assert!(opener.0.borrow().is_empty());
     }
 
     const QUESTIONS_PAGE: &str =

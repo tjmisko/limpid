@@ -3,6 +3,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod editor;
 pub mod feedback;
+pub mod goto_file;
 pub mod helpers;
 pub mod layout;
 pub mod nav;

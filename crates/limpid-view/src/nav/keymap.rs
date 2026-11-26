@@ -49,6 +49,7 @@ pub enum Action {
     Review,
     FirstUnanswered,
     ToggleRail,
+    GotoFile,
     SearchOpen,
     SearchNext,
     SearchPrev,
@@ -105,6 +106,7 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::Review, "review", "shift+s"),
     (Action::FirstUnanswered, "first_unanswered", "shift+q"),
     (Action::ToggleRail, "toggle_rail", "t, f1"),
+    (Action::GotoFile, "goto_file", "g f"),
     (Action::SearchOpen, "search_open", "/"),
     (Action::SearchNext, "search_next", "n"),
     (Action::SearchPrev, "search_prev", "shift+n"),
@@ -817,6 +819,22 @@ mod tests {
     }
 
     #[test]
+    fn should_resolve_goto_file_when_g_f_is_pressed_and_keep_g_g_as_top() {
+        let mut map = map();
+        assert_eq!(press(&mut map, "g", 0), Resolved::Pending);
+        assert_eq!(press(&mut map, "f", 1), action(Action::GotoFile));
+        assert_eq!(press(&mut map, "g", 2), Resolved::Pending);
+        assert_eq!(press(&mut map, "g", 3), action(Action::Top));
+    }
+
+    #[test]
+    fn should_round_trip_goto_file_when_naming_it() {
+        assert_eq!(Action::from_name("goto_file"), Some(Action::GotoFile));
+        assert_eq!(Action::GotoFile.name(), "goto_file");
+        assert_eq!(map().bindings_of(Action::GotoFile), vec!["g f"]);
+    }
+
+    #[test]
     fn should_drop_a_sequence_when_it_times_out() {
         let mut map = map();
         press(&mut map, "g", 1000);
@@ -1023,8 +1041,18 @@ mod tests {
         assert_eq!(press(&mut map, "t", 2), action(Action::Top));
         press(&mut map, "z", 3);
         assert_eq!(press(&mut map, "h", 4), action(Action::AlignTop));
-        // The old `gg` is gone.
-        assert_eq!(press(&mut map, "g", 5), Resolved::Unbound);
+        // The old `gg` is gone: `g` still starts `gf`, but `g g` no longer is Top.
+        assert_eq!(press(&mut map, "g", 5), Resolved::Pending);
+        assert_ne!(press(&mut map, "g", 6), action(Action::Top));
+    }
+
+    #[test]
+    fn should_remap_goto_file_when_overridden() {
+        let overrides = BTreeMap::from([("goto_file".to_owned(), "shift+f".to_owned())]);
+        let mut map = Keymap::new(&overrides).unwrap();
+        assert_eq!(press(&mut map, "shift+f", 0), action(Action::GotoFile));
+        press(&mut map, "g", 1);
+        assert_eq!(press(&mut map, "f", 2), Resolved::Unbound);
     }
 
     #[test]
