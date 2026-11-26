@@ -146,15 +146,34 @@ pub fn save(paths: &Paths, state: &ZoomState) -> io::Result<()> {
         return Ok(());
     };
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!(".zoom-{}", std::process::id()));
+    // The thread id keeps saves from different threads of one process apart.
+    let temporary = dir.join(format!(
+        ".zoom-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     std::fs::write(&temporary, state.render())?;
     std::fs::rename(temporary, file)
 }
 
-/// Records a zoom change for a page. This reads the current file, applies the
-/// change and writes it back; another process writing in between loses, which
-/// is acceptable for a remembered zoom.
+/// Records a zoom change for a page: read the current file, apply the change
+/// and write it back. An exclusive lock on `zoom.lock` beside the state file
+/// holds for the whole read-modify-write, so two windows (in one process or
+/// several) zooming at once both keep their entries.
 pub fn remember(paths: &Paths, path: Option<&Path>, zoom: f32) -> io::Result<()> {
+    let Some(file) = zoom_file(paths) else {
+        return Ok(());
+    };
+    let Some(dir) = file.parent() else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("zoom.lock"))?;
+    lock.lock()?;
     let mut state = ZoomState::read(paths)?;
     state.set(path, zoom);
     save(paths, &state)
@@ -422,6 +441,30 @@ mod tests {
         assert_eq!(ZoomState::load(&paths), ZoomState::default());
         assert!(remember(&paths, None, 1.4).is_err());
         assert!(file.is_dir());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_keep_every_files_entry_when_many_windows_zoom_at_once() {
+        let dir = scratch("concurrent");
+        let paths = paths(&dir);
+        let workers: Vec<_> = (0..16)
+            .map(|at| {
+                let paths = paths.clone();
+                let page = dir.join(format!("{at}.md"));
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        remember(&paths, Some(&page), 1.5).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let state = ZoomState::load(&paths);
+        assert_eq!(state.files.len(), 16);
+        assert_eq!(state.default, Some(1.5));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
