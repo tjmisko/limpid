@@ -135,7 +135,7 @@ command = "limpid-core send"   # or "wl-copy" for clipboard-only delivery
 [view]
 font = "sans-serif"            # family, or sans-serif / serif / monospace
 mono_font = "monospace"
-font_size = 17                 # CSS px at scale 1
+font_size = 20                 # CSS px at scale 1; wins over style.font_size
 line_height = 1.65
 content_width = 860            # px
 rail_width = 220               # px
@@ -146,7 +146,7 @@ scroll_fraction = 0.5
 watch_interval_ms = 300        # 0 turns watching off
 
 [style]                        # beats the matching [view] key when set
-# font_size = 17               # older spelling of view.font_size
+# font_size = 20               # older spelling of view.font_size; view.font_size wins when both are set (default 20)
 # line_height = 1.65           # 1 to 3
 # content_width = 860          # px
 # bg surface raised rule ink muted faint teal blue amber = "#rrggbb"

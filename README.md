@@ -245,7 +245,7 @@ command = "limpid-core send" # or "wl-copy" for clipboard-only delivery
 [view]
 font = "sans-serif"          # family name, or sans-serif / serif / monospace
 mono_font = "monospace"
-font_size = 17               # CSS px at scale 1
+font_size = 20               # CSS px at scale 1; wins over [style] font_size
 line_height = 1.65
 content_width = 860          # px, the page column
 rail_width = 220             # px
