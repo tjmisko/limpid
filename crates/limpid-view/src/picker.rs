@@ -779,29 +779,45 @@ impl PickerPage {
         false
     }
 
-    /// The selected agent page's session and branch, else the search root.
-    fn footer_detail(&self) -> String {
-        let Some(info) = self
-            .entries
-            .get(self.selected)
-            .and_then(|entry| entry.info.as_ref())
-        else {
-            return self.root.display().to_string();
+    /// How many entries there are, or how many match: shown at the end of the
+    /// search box.
+    fn status_text(&self) -> String {
+        let total = if self.scope == PickerScope::RecentOnly {
+            self.recent.len()
+        } else {
+            self.files.len()
         };
-        let mut parts = Vec::new();
-        if let Some(session) = info.session.as_deref() {
-            parts.push(format!(
-                "session {}",
-                session.chars().take(8).collect::<String>()
-            ));
+        if !self.query.is_empty() {
+            return format!(
+                "{} match{} of {} file{}",
+                self.entries.len(),
+                if self.entries.len() == 1 { "" } else { "es" },
+                total,
+                if total == 1 { "" } else { "s" }
+            );
         }
-        if let Some(branch) = info.branch.as_deref() {
-            parts.push(branch.to_owned());
+        match self.scope {
+            PickerScope::RecentOnly => format!("{} recent", self.recent.len()),
+            PickerScope::All if self.files_rx.is_some() => "searching".to_owned(),
+            PickerScope::All => format!("{} files", self.files.len()),
+            PickerScope::RecentFirst if self.recent.is_empty() && self.files_rx.is_some() => {
+                "searching".to_owned()
+            }
+            PickerScope::RecentFirst if self.recent.is_empty() => {
+                format!("{} files", self.files.len())
+            }
+            PickerScope::RecentFirst => format!("{} recent", self.recent.len()),
         }
-        if parts.is_empty() {
-            return self.root.display().to_string();
+    }
+
+    /// The picker's heading: recents when it lists them, else the generic
+    /// open prompt.
+    fn heading(&self) -> &'static str {
+        match self.scope {
+            PickerScope::RecentOnly => "Recents",
+            PickerScope::RecentFirst if !self.recent.is_empty() => "Recents",
+            _ => "Open a page",
         }
-        parts.join(" · ")
     }
 
     fn finish(&mut self, path: Option<PathBuf>) {
@@ -1033,7 +1049,7 @@ impl Page for PickerPage {
         let mut title = TextBlock::new(&mut fonts, title_size, title_line);
         title.set_text(
             &mut fonts,
-            "Open a page",
+            self.heading(),
             TextStyle::sans(self.theme.strong).bold(),
             &self.theme.families,
         );
@@ -1046,26 +1062,6 @@ impl Page for PickerPage {
             self.theme.strong,
         );
 
-        let hint_size = self.theme.font_size * 0.8 * scale;
-        let mut hint = TextBlock::new(&mut fonts, hint_size, hint_size * 1.4);
-        hint.set_text(
-            &mut fonts,
-            "type to search · ↑↓ move · enter open · esc cancel",
-            TextStyle::sans(self.theme.muted),
-            &self.theme.families,
-        );
-        hint.set_width(&mut fonts, None);
-        let hint_width = hint
-            .glyphs()
-            .map(|glyph| glyph.x + glyph.width)
-            .fold(0.0, f32::max);
-        canvas.draw_text(
-            &mut fonts,
-            &hint,
-            (panel.right() - pad - hint_width).max(panel.x + pad),
-            panel.y + pad * 0.9,
-            self.theme.muted,
-        );
         drop(fonts);
 
         let search = Rect::new(
@@ -1100,7 +1096,24 @@ impl Page for PickerPage {
             .map(|glyph| glyph.x + glyph.width)
             .fold(0.0, f32::max);
         let query_x = search.x + 12.0 * scale + prompt_width;
-        let room = (search.right() - 12.0 * scale - query_x).max(0.0);
+        let mut status =
+            TextBlock::new(&mut fonts, self.theme.font_size * 0.8 * scale, search_line);
+        status.set_text(
+            &mut fonts,
+            &self.status_text(),
+            TextStyle::sans(self.theme.muted),
+            &self.theme.families,
+        );
+        status.set_width(&mut fonts, None);
+        let status_width = extent(&status);
+        canvas.draw_text(
+            &mut fonts,
+            &status,
+            search.right() - 12.0 * scale - status_width,
+            search_y,
+            self.theme.muted,
+        );
+        let room = (search.right() - 12.0 * scale - status_width - 16.0 * scale - query_x).max(0.0);
         let text = self.query.text();
         if text.is_empty() {
             let hint = shaped(
@@ -1268,49 +1281,7 @@ impl Page for PickerPage {
 
         let status_size = self.theme.font_size * 0.78 * scale;
         let mut fonts = self.fonts.borrow_mut();
-        let mut status = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
-        let total = if self.scope == PickerScope::RecentOnly {
-            self.recent.len()
-        } else {
-            self.files.len()
-        };
-        let left = if self.query.is_empty() {
-            match self.scope {
-                PickerScope::RecentOnly => format!("{} recent", self.recent.len()),
-                PickerScope::All if self.files_rx.is_some() => "searching".to_owned(),
-                PickerScope::All => format!("{} files", self.files.len()),
-                PickerScope::RecentFirst if self.recent.is_empty() && self.files_rx.is_some() => {
-                    "searching".to_owned()
-                }
-                PickerScope::RecentFirst if self.recent.is_empty() => {
-                    format!("{} files", self.files.len())
-                }
-                PickerScope::RecentFirst => format!("{} recent", self.recent.len()),
-            }
-        } else {
-            format!(
-                "{} match{} of {} file{}",
-                self.entries.len(),
-                if self.entries.len() == 1 { "" } else { "es" },
-                total,
-                if total == 1 { "" } else { "s" }
-            )
-        };
-        status.set_text(
-            &mut fonts,
-            &left,
-            TextStyle::sans(self.theme.muted),
-            &self.theme.families,
-        );
-        status.set_width(&mut fonts, None);
-        canvas.draw_text(
-            &mut fonts,
-            &status,
-            panel.x + pad,
-            panel.bottom() - pad * 0.7 - status_size * 1.4,
-            self.theme.muted,
-        );
-        let root = self.footer_detail();
+        let root = self.root.display().to_string();
         let mut right = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
         right.set_text(
             &mut fonts,
@@ -1590,11 +1561,13 @@ mod tests {
     }
 
     #[test]
-    fn should_show_session_and_branch_in_the_footer_when_an_agent_page_is_selected() {
+    fn should_count_recents_in_the_status_and_name_the_heading_recents() {
         let mut page = page_with_agent_rows();
-        assert_eq!(page.footer_detail(), "session 2e5492e9 · main");
-        page.move_by(1);
-        assert_eq!(page.footer_detail(), "/tmp");
+        assert_eq!(page.status_text(), "2 recent");
+        assert_eq!(page.heading(), "Recents");
+        page.query.insert("zzz");
+        page.rebuild();
+        assert_eq!(page.status_text(), "0 matches of 0 files");
     }
 
     #[test]
