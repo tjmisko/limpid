@@ -1,5 +1,6 @@
 use crate::{
     nav::{
+        command::{self, Command as Typed, LineEditor},
         keymap::KeyInput,
         yank::{Paste, SystemClipboard},
     },
@@ -407,6 +408,14 @@ fn fit(label: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
+fn spawn_scan(root: PathBuf) -> Receiver<Vec<PathBuf>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(capture_files(root));
+    });
+    receiver
+}
+
 fn capture_files(root: PathBuf) -> Vec<PathBuf> {
     let files = capture_with_rg(&root).unwrap_or_else(|| walk_files(&root));
     let mut files: Vec<PathBuf> = files
@@ -604,6 +613,20 @@ pub struct PickerPage {
     modifiers: ModifiersState,
     done: Box<dyn FnMut(Option<PathBuf>)>,
     finished: bool,
+    mode: PickerMode,
+    /// The `:` line while `mode` is `Command`.
+    line: LineEditor,
+    /// A message for the status slot, cleared by the next key.
+    notice: Option<String>,
+}
+
+/// Where keys go. Escape leaves `Search` for `Normal`, as in the page view,
+/// and `:` there opens the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerMode {
+    Search,
+    Normal,
+    Command,
 }
 
 impl PickerPage {
@@ -628,16 +651,7 @@ impl PickerPage {
                 Some((path.clone(), info))
             })
             .collect();
-        let files_rx = if scope == PickerScope::RecentOnly {
-            None
-        } else {
-            let (sender, receiver) = mpsc::channel();
-            let scan_root = root.clone();
-            std::thread::spawn(move || {
-                let _ = sender.send(capture_files(scan_root));
-            });
-            Some(receiver)
-        };
+        let files_rx = (scope != PickerScope::RecentOnly).then(|| spawn_scan(root.clone()));
         let home = paths.home;
         let mut picker = Self {
             root,
@@ -659,9 +673,166 @@ impl PickerPage {
             modifiers: ModifiersState::empty(),
             done,
             finished: false,
+            mode: PickerMode::Search,
+            line: LineEditor::default(),
+            notice: None,
         };
         picker.rebuild();
         picker
+    }
+
+    /// `:open` and `:recent`: change what the picker lists, then go back to
+    /// searching it.
+    fn switch_scope(&mut self, scope: PickerScope) {
+        self.mode = PickerMode::Search;
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
+        if scope != PickerScope::RecentOnly && self.files.is_empty() && self.files_rx.is_none() {
+            self.files_rx = Some(spawn_scan(self.root.clone()));
+        }
+        self.rebuild();
+    }
+
+    fn jump_to(&mut self, index: usize) -> bool {
+        let Some(last) = self.entries.len().checked_sub(1) else {
+            return false;
+        };
+        let index = index.min(last);
+        if index == self.selected {
+            return false;
+        }
+        self.selected = index;
+        true
+    }
+
+    fn run_command(&mut self) -> bool {
+        let command = command::parse(self.line.text());
+        self.line.clear();
+        self.mode = PickerMode::Normal;
+        match command {
+            Typed::Empty => {}
+            Typed::Quit | Typed::QuitForce | Typed::QuitAll | Typed::WriteQuit => {
+                return self.cancel();
+            }
+            Typed::Open => self.switch_scope(PickerScope::All),
+            Typed::Recent => self.switch_scope(PickerScope::RecentOnly),
+            Typed::Write | Typed::Export | Typed::Shell(_) => {
+                self.notice = Some("Not available in the picker".into());
+            }
+            Typed::Unknown(name) => {
+                self.notice = Some(format!("Not a command: {name}"));
+            }
+        }
+        true
+    }
+
+    fn command_key(&mut self, input: &KeyInput) -> bool {
+        let chord = &input.chord;
+        if chord.ctrl {
+            match chord.key.as_str() {
+                "c" | "q" => return self.cancel(),
+                "w" => self.line.delete_word(),
+                "v" if !chord.alt => {
+                    let Ok(text) = SystemClipboard.paste() else {
+                        return false;
+                    };
+                    self.line.paste(&text, false);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match chord.key.as_str() {
+            "escape" => {
+                self.line.clear();
+                self.mode = PickerMode::Normal;
+            }
+            "enter" => return self.run_command(),
+            "backspace" => {
+                if !self.line.backspace() {
+                    self.mode = PickerMode::Normal;
+                }
+            }
+            _ => match &input.text {
+                Some(text) if !chord.alt => self.line.insert(text),
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    fn normal_key(&mut self, input: &KeyInput) -> bool {
+        let chord = &input.chord;
+        if chord.ctrl {
+            return match chord.key.as_str() {
+                "n" => self.move_by(1),
+                "p" => self.move_by(-1),
+                "c" | "q" => self.cancel(),
+                _ => false,
+            };
+        }
+        match chord.key.as_str() {
+            "j" | "down" => self.move_by(1),
+            "k" | "up" => self.move_by(-1),
+            "g" if chord.shift => self.jump_to(usize::MAX),
+            "g" => self.jump_to(0),
+            "enter" => self.choose(),
+            "q" => self.cancel(),
+            "i" | "a" | "/" => {
+                self.mode = PickerMode::Search;
+                true
+            }
+            ":" => {
+                self.line.clear();
+                self.mode = PickerMode::Command;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn search_key(&mut self, input: &KeyInput) -> bool {
+        let chord = &input.chord;
+        if chord.ctrl {
+            match chord.key.as_str() {
+                "n" => return self.move_by(1),
+                "p" => return self.move_by(-1),
+                "c" | "q" => return self.cancel(),
+                "v" if !chord.alt => {
+                    let mut paste = SystemClipboard;
+                    let Ok(text) = paste.paste() else {
+                        return false;
+                    };
+                    if !self.query.paste(&text) {
+                        return false;
+                    }
+                    self.rebuild();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match chord.key.as_str() {
+            "escape" => {
+                self.mode = PickerMode::Normal;
+                true
+            }
+            "enter" => self.choose(),
+            "up" => self.move_by(-1),
+            "down" => self.move_by(1),
+            "tab" if chord.shift => self.move_by(-1),
+            "tab" => self.move_by(1),
+            _ => match self.query.edit(input) {
+                Edit::Text => {
+                    self.rebuild();
+                    true
+                }
+                Edit::Cursor => true,
+                Edit::None => false,
+            },
+        }
     }
 
     fn label(&self, path: &Path) -> String {
@@ -782,6 +953,9 @@ impl PickerPage {
     /// How many entries there are, or how many match: shown at the end of the
     /// search box.
     fn status_text(&self) -> String {
+        if let Some(notice) = &self.notice {
+            return notice.clone();
+        }
         let total = if self.scope == PickerScope::RecentOnly {
             self.recent.len()
         } else {
@@ -1080,7 +1254,12 @@ impl Page for PickerPage {
         prompt.set_text(
             &mut fonts,
             "› ",
-            TextStyle::mono(self.theme.teal).bold(),
+            TextStyle::mono(if self.mode == PickerMode::Search {
+                self.theme.teal
+            } else {
+                self.theme.faint
+            })
+            .bold(),
             &self.theme.families,
         );
         prompt.set_width(&mut fonts, None);
@@ -1089,7 +1268,11 @@ impl Page for PickerPage {
             &prompt,
             search.x + 12.0 * scale,
             search_y,
-            self.theme.teal,
+            if self.mode == PickerMode::Search {
+                self.theme.teal
+            } else {
+                self.theme.faint
+            },
         );
         let prompt_width = prompt
             .glyphs()
@@ -1131,7 +1314,9 @@ impl Page for PickerPage {
                 2.0 * scale,
                 search_line * 0.8,
             );
-            canvas.fill_rect(caret, self.theme.teal);
+            if self.mode == PickerMode::Search {
+                canvas.fill_rect(caret, self.theme.teal);
+            }
         } else {
             let cursor = self.query.cursor();
             let mut before = &text[..cursor];
@@ -1197,16 +1382,17 @@ impl Page for PickerPage {
                 2.0 * scale,
                 search_line * 0.8,
             );
-            canvas.fill_rect(caret, self.theme.teal);
+            if self.mode == PickerMode::Search {
+                canvas.fill_rect(caret, self.theme.teal);
+            }
         }
         drop(fonts);
 
-        let footer_height = 28.0 * scale;
         let list = Rect::new(
             search.x,
             search.bottom() + 12.0 * scale,
             search.w,
-            (panel.bottom() - pad - footer_height - 12.0 * scale - search.bottom()).max(0.0),
+            (panel.bottom() - pad - 12.0 * scale - search.bottom()).max(0.0),
         );
         let row_height = (self.theme.font_size * 1.8 * scale).max(22.0 * scale);
         let visible = ((list.h / row_height).floor() as usize).max(1);
@@ -1279,28 +1465,17 @@ impl Page for PickerPage {
             }
         }
 
-        let status_size = self.theme.font_size * 0.78 * scale;
-        let mut fonts = self.fonts.borrow_mut();
-        let root = self.root.display().to_string();
-        let mut right = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
-        right.set_text(
-            &mut fonts,
-            &root,
-            TextStyle::sans(self.theme.faint),
-            &self.theme.families,
-        );
-        right.set_width(&mut fonts, None);
-        let right_width = right
-            .glyphs()
-            .map(|glyph| glyph.x + glyph.width)
-            .fold(0.0, f32::max);
-        canvas.draw_text(
-            &mut fonts,
-            &right,
-            (panel.right() - pad - right_width).max(panel.x + pad),
-            panel.bottom() - pad * 0.7 - status_size * 1.4,
-            self.theme.faint,
-        );
+        if self.mode == PickerMode::Command {
+            let mut fonts = self.fonts.borrow_mut();
+            command::paint_bar(
+                canvas,
+                &mut fonts,
+                &self.theme,
+                scale,
+                0.0,
+                self.line.text(),
+            );
+        }
     }
 
     fn key(&mut self, event: &KeyEvent) -> bool {
@@ -1310,42 +1485,13 @@ impl Page for PickerPage {
         let Some(input) = KeyInput::from_winit(&event.logical_key, self.modifiers) else {
             return false;
         };
-        let chord = &input.chord;
-        if chord.ctrl {
-            match chord.key.as_str() {
-                "n" => return self.move_by(1),
-                "p" => return self.move_by(-1),
-                "c" | "q" => return self.cancel(),
-                "v" if !chord.alt => {
-                    let mut paste = SystemClipboard;
-                    let Ok(text) = paste.paste() else {
-                        return false;
-                    };
-                    if !self.query.paste(&text) {
-                        return false;
-                    }
-                    self.rebuild();
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        match chord.key.as_str() {
-            "escape" => self.cancel(),
-            "enter" => self.choose(),
-            "up" => self.move_by(-1),
-            "down" => self.move_by(1),
-            "tab" if chord.shift => self.move_by(-1),
-            "tab" => self.move_by(1),
-            _ => match self.query.edit(&input) {
-                Edit::Text => {
-                    self.rebuild();
-                    true
-                }
-                Edit::Cursor => true,
-                Edit::None => false,
-            },
-        }
+        let had_notice = self.notice.take().is_some();
+        let handled = match self.mode {
+            PickerMode::Search => self.search_key(&input),
+            PickerMode::Normal => self.normal_key(&input),
+            PickerMode::Command => self.command_key(&input),
+        };
+        handled || had_notice
     }
 
     fn modifiers_changed(&mut self, modifiers: ModifiersState) {
@@ -1490,6 +1636,9 @@ mod tests {
             modifiers: ModifiersState::empty(),
             done,
             finished: false,
+            mode: PickerMode::Search,
+            line: LineEditor::default(),
+            notice: None,
         };
         page.rebuild();
         page
@@ -1586,6 +1735,133 @@ mod tests {
 
     fn key(name: &str) -> KeyInput {
         KeyInput::named(name)
+    }
+
+    fn run_typed(page: &mut PickerPage, line: &str) {
+        page.normal_key(&key(":"));
+        for character in line.chars() {
+            page.command_key(&key(&character.to_string()));
+        }
+        page.command_key(&key("enter"));
+    }
+
+    fn closing_page() -> (PickerPage, Rc<RefCell<Option<Option<PathBuf>>>>) {
+        let closed = Rc::new(RefCell::new(None));
+        let sink = closed.clone();
+        let page = test_page(Box::new(move |path| *sink.borrow_mut() = Some(path)));
+        (page, closed)
+    }
+
+    #[test]
+    fn should_enter_normal_mode_instead_of_closing_when_escape_is_pressed_while_searching() {
+        let (mut page, closed) = closing_page();
+        assert!(page.search_key(&key("escape")));
+        assert_eq!(page.mode, PickerMode::Normal);
+        assert!(closed.borrow().is_none());
+    }
+
+    #[test]
+    fn should_close_when_q_is_pressed_in_normal_mode() {
+        let (mut page, closed) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key("q"));
+        assert_eq!(*closed.borrow(), Some(None));
+    }
+
+    #[test]
+    fn should_stay_open_when_escape_is_pressed_in_normal_mode() {
+        let (mut page, closed) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key("escape"));
+        assert_eq!(page.mode, PickerMode::Normal);
+        assert!(closed.borrow().is_none());
+    }
+
+    #[test]
+    fn should_return_to_searching_when_i_is_pressed_in_normal_mode() {
+        let (mut page, _) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key("i"));
+        assert_eq!(page.mode, PickerMode::Search);
+    }
+
+    #[test]
+    fn should_move_the_selection_with_j_k_and_g_in_normal_mode() {
+        let (mut page, _) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key("j"));
+        assert_eq!(page.selected, 1);
+        page.normal_key(&key("k"));
+        assert_eq!(page.selected, 0);
+        let mut bottom = key("g");
+        bottom.chord.shift = true;
+        page.normal_key(&bottom);
+        assert_eq!(page.selected, 1);
+        page.normal_key(&key("g"));
+        assert_eq!(page.selected, 0);
+    }
+
+    #[test]
+    fn should_open_the_command_line_when_colon_is_pressed_in_normal_mode() {
+        let (mut page, _) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key(":"));
+        assert_eq!(page.mode, PickerMode::Command);
+    }
+
+    #[test]
+    fn should_close_when_the_quit_command_is_run() {
+        let (mut page, closed) = closing_page();
+        page.search_key(&key("escape"));
+        run_typed(&mut page, "q");
+        assert_eq!(*closed.borrow(), Some(None));
+    }
+
+    #[test]
+    fn should_switch_to_the_recent_list_and_search_when_recent_is_run() {
+        let (mut page, _) = closing_page();
+        page.scope = PickerScope::All;
+        page.search_key(&key("escape"));
+        run_typed(&mut page, "recent");
+        assert_eq!(page.scope, PickerScope::RecentOnly);
+        assert_eq!(page.mode, PickerMode::Search);
+        assert_eq!(page.heading(), "Recents");
+    }
+
+    #[test]
+    fn should_switch_to_all_files_and_start_scanning_when_open_is_run() {
+        let (mut page, _) = closing_page();
+        page.scope = PickerScope::RecentOnly;
+        page.search_key(&key("escape"));
+        run_typed(&mut page, "open");
+        assert_eq!(page.scope, PickerScope::All);
+        assert_eq!(page.mode, PickerMode::Search);
+        assert!(page.files_rx.is_some());
+        assert_eq!(page.heading(), "Open a page");
+    }
+
+    #[test]
+    fn should_report_an_unknown_command_in_the_status_when_it_is_run() {
+        let (mut page, closed) = closing_page();
+        page.search_key(&key("escape"));
+        run_typed(&mut page, "frobnicate");
+        assert_eq!(page.mode, PickerMode::Normal);
+        assert_eq!(page.status_text(), "Not a command: frobnicate");
+        assert!(closed.borrow().is_none());
+    }
+
+    #[test]
+    fn should_leave_the_command_line_when_escape_or_backspace_on_an_empty_line() {
+        let (mut page, _) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key(":"));
+        page.command_key(&key("x"));
+        page.command_key(&key("escape"));
+        assert_eq!(page.mode, PickerMode::Normal);
+        assert!(page.line.is_empty());
+        page.normal_key(&key(":"));
+        page.command_key(&key("backspace"));
+        assert_eq!(page.mode, PickerMode::Normal);
     }
 
     #[test]
