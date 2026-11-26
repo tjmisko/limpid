@@ -1695,6 +1695,8 @@ impl DocPage {
     }
 
     fn close_document(&mut self) {
+        // Only what closing says is carried to the buffer shown next.
+        self.last_message = None;
         let Some(feedback) = self.feedback.clone() else {
             self.perform(Request::Close(CloseKind::Window));
             return;
@@ -3813,6 +3815,24 @@ mod tests {
         assert_eq!(page.scroll(), 0.0);
         assert_eq!(focused(&page), "paragraph 0");
         assert!(page.take_jumps().is_empty(), "a restore is not a jump");
+    }
+
+    #[test]
+    fn should_carry_no_stale_message_when_a_page_without_feedback_closes() {
+        let mut page = chrome_page("text\n");
+        paint(&mut page, 500, 300, 1.0);
+        page.flash("Pattern not found: x");
+        page.close_requested();
+        assert_eq!(
+            page.take_message().as_deref(),
+            Some("this page cannot close itself"),
+            "only what closing said"
+        );
+        let mut closable = chrome_page("text\n").with_closer(Box::new(Closed(Rc::default(), true)));
+        paint(&mut closable, 500, 300, 1.0);
+        closable.flash("Pattern not found: x");
+        closable.close_requested();
+        assert_eq!(closable.take_message(), None);
     }
 
     #[test]
