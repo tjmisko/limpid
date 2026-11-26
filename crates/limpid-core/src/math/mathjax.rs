@@ -31,9 +31,8 @@ const ENTRY_POINT: &str = "limpidTex2Svg";
 /// Height of an `ex` as a fraction of the font size: 8.5 px at 17 px.
 pub const EX_PER_EM: f32 = 0.5;
 
-/// The font size used when the caller does not supply a usable
-/// `view.font_size`.
-pub const DEFAULT_FONT_SIZE_PX: f32 = 17.0;
+/// The font size used when the caller does not supply a usable one.
+pub const DEFAULT_FONT_SIZE_PX: f32 = crate::settings::DEFAULT_FONT_SIZE as f32;
 
 /// Heap limit of the JavaScript engine.
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -57,7 +56,7 @@ pub struct MathJaxBackend {
 }
 
 impl MathJaxBackend {
-    /// `font_size_px` is `view.font_size`; `math.timeout_seconds` limits the
+    /// `font_size_px` is `Settings::font_size`; `math.timeout_seconds` limits the
     /// whole of one `render` call (the batch), as in the latex backend, not
     /// each formula.
     pub fn new(font_size_px: f32, settings: &MathSettings) -> Self {
@@ -393,9 +392,9 @@ mod tests {
     #[test]
     fn should_use_the_default_font_size_when_it_is_not_positive() {
         let settings = MathSettings::default();
-        assert_eq!(MathJaxBackend::new(0.0, &settings).ex_px(), 8.5);
-        assert_eq!(MathJaxBackend::new(f32::NAN, &settings).ex_px(), 8.5);
-        assert_eq!(MathJaxBackend::new(-3.0, &settings).ex_px(), 8.5);
+        assert_eq!(MathJaxBackend::new(0.0, &settings).ex_px(), 10.0);
+        assert_eq!(MathJaxBackend::new(f32::NAN, &settings).ex_px(), 10.0);
+        assert_eq!(MathJaxBackend::new(-3.0, &settings).ex_px(), 10.0);
     }
 
     #[test]
