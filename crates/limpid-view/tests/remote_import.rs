@@ -17,12 +17,13 @@ use limpid_core::{
 };
 use limpid_view::{
     feedback::Feedback,
+    nav::CloseKind,
     nav::keymap::KeyInput,
-    page::{DocPage, mode_for},
+    page::{Closer, DocPage, mode_for},
     window::Page,
 };
 use serde_json::json;
-use std::{fs, path::PathBuf};
+use std::{cell::Cell, fs, path::PathBuf, rc::Rc};
 
 const MARKDOWN: &str = "# Pick a store\n\nUnicode: café 日本語\n\n## Questions\n\n1. Which store?\n   - SQLite\n   - Postgres\n\nA closing paragraph.\n";
 
@@ -205,16 +206,31 @@ fn should_save_but_not_submit_when_writing_and_quitting_a_remote_preview() {
     )
     .unwrap();
     let title = page.title();
-    let mut page = page.with_feedback(Feedback::new(handoff, title, &settings));
+    let closed = Rc::new(Cell::new(false));
+    let mut page = page
+        .with_feedback(Feedback::new(handoff, title, &settings))
+        .with_closer(Box::new(Flag(closed.clone())));
     shot(&mut page, 900, 600, 1.0);
     for key in [":", "w", "q", "enter"] {
         page.handle_input(&KeyInput::named(key));
         shot(&mut page, 900, 600, 1.0);
     }
+    // The window carries out the quit `:wq` asked for: it closes the page.
+    common::act_as_window(&mut page);
     let status = page.nav().status_view(page.elapsed_ms()).message;
     assert!(status.contains("not sent"), "{status}");
+    assert!(!closed.get(), "a remote page without a route stays open");
     assert!(!marker.exists(), "no local delivery ran");
     let _ = fs::remove_dir_all(root);
+}
+
+struct Flag(Rc<Cell<bool>>);
+
+impl Closer for Flag {
+    fn close(&self, _kind: CloseKind) -> bool {
+        self.0.set(true);
+        true
+    }
 }
 
 fn magenta_count(image: &limpid_view::snapshot::Image) -> usize {

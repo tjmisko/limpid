@@ -16,7 +16,7 @@ use limpid_view::{
         Feedback,
         boxes::{EditorPort, EditorSpawner},
     },
-    nav::{CloseKind, keymap::KeyInput},
+    nav::{CloseKind, UNSAVED_REFUSAL, keymap::KeyInput},
     page::{Closer, DocPage},
     window::Page,
 };
@@ -599,6 +599,12 @@ impl World {
         self.press(":");
         self.type_line(line);
         self.press("enter");
+        self.act_as_window();
+    }
+
+    fn act_as_window(&mut self) {
+        common::act_as_window(&mut self.page);
+        paint(&mut self.page);
     }
 
     fn field(&mut self, number: usize) {
@@ -673,12 +679,17 @@ fn should_treat_a_digit_as_a_count_when_the_question_has_no_options() {
 }
 
 #[test]
-fn should_save_and_send_when_quitting_with_a_pending_reply() {
+fn should_refuse_q_with_a_pending_reply_and_send_once_after_w() {
     let delivered = scratch("quit-send").join("message.txt");
     let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
     let mut world = world("quit-send", false, &settings, None);
     world.field(1);
     world.press("1");
+    world.command("q");
+    assert_eq!(world.closed.get(), None, "unsaved: :q refuses");
+    assert_eq!(world.flash(), UNSAVED_REFUSAL);
+    assert!(!delivered.exists(), "a refused close sends nothing");
+    world.command("w");
     world.command("q");
     assert_eq!(world.closed.get(), Some(CloseKind::Window));
     let message = std::fs::read_to_string(&delivered).unwrap();
@@ -803,13 +814,17 @@ fn should_deliver_and_close_when_writing_and_quitting() {
 }
 
 #[test]
-fn should_stay_open_and_keep_the_save_when_delivery_fails() {
+fn should_close_say_not_sent_and_keep_the_save_when_delivery_fails() {
     let mut world = world("sendfail", false, "[reply]\ncommand = \"exit 7\"\n", None);
     world.field(1);
     world.press("1");
     world.command("wq");
-    assert_eq!(world.closed.get(), None);
-    assert!(world.flash().contains("saved"), "{}", world.flash());
+    assert_eq!(world.closed.get(), Some(CloseKind::Window), "closes anyway");
+    assert!(
+        world.flash().starts_with("Not sent, kept on disk"),
+        "{}",
+        world.flash()
+    );
     assert!(sidecar_path(&world.file).exists());
 }
 

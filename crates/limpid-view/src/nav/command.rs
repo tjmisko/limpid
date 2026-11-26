@@ -20,12 +20,12 @@ pub enum Command {
     Quit,
     /// `:q!`
     QuitForce,
-    /// `:qa`
-    QuitAll,
     /// `:w`
     Write,
-    /// `:wq`
-    WriteQuit,
+    /// `:wq` and `:x`; `force` for `:wq!` and `:x!`.
+    WriteQuit {
+        force: bool,
+    },
     /// Save and export feedback, keeping the window open.
     Export,
     /// `:!cmd`, run by the user's shell.
@@ -78,6 +78,22 @@ pub enum BufferCommand {
     },
     /// `:ls`
     List(ListKind),
+    /// `:q` once the current page has nothing unsaved; `:q!` with `force`.
+    /// Refused while a hidden buffer has unsaved changes, unless `force`.
+    /// `write` is `:wq`: the current page is saved as it closes instead of
+    /// refusing, and `force` spares it.
+    Quit {
+        force: bool,
+        write: bool,
+    },
+    /// `:qa`, `:qa!`: `:q` for every window.
+    QuitAll {
+        force: bool,
+    },
+    /// `:wa`: save every modified buffer in every window.
+    WriteAll,
+    /// `:wqa`, `:xa`: `:wa`, then `:qa`.
+    WriteQuitAll,
 }
 
 /// `:b`'s argument: `#`, a number, or a name.
@@ -128,6 +144,16 @@ fn parse_buffer_command(name: &str) -> Option<Command> {
         "ls" | "buffers" | "files" if no_argument => {
             Some(Command::Buffer(BufferCommand::List(ListKind::Buffers)))
         }
+        "qa" | "qall" | "quita" | "quitall" if no_argument => {
+            Some(Command::Buffer(BufferCommand::QuitAll { force: false }))
+        }
+        "qa!" | "qall!" | "quita!" | "quitall!" if no_argument => {
+            Some(Command::Buffer(BufferCommand::QuitAll { force: true }))
+        }
+        "wa" | "wall" if no_argument => Some(Command::Buffer(BufferCommand::WriteAll)),
+        "wqa" | "wqall" | "xa" | "xall" if no_argument => {
+            Some(Command::Buffer(BufferCommand::WriteQuitAll))
+        }
         _ => None,
     }
 }
@@ -145,19 +171,19 @@ pub fn parse(line: &str) -> Command {
         "" => Command::Empty,
         "q" | "quit" => Command::Quit,
         "q!" | "quit!" => Command::QuitForce,
-        "qa" | "qall" => Command::QuitAll,
         "w" | "write" => Command::Write,
         "export" => Command::Export,
         "open" => Command::Open,
         "recent" => Command::Recent,
-        "wq" | "x" => Command::WriteQuit,
+        "wq" | "x" | "xit" | "exit" => Command::WriteQuit { force: false },
+        "wq!" | "x!" | "xit!" | "exit!" => Command::WriteQuit { force: true },
         other => Command::Unknown(other.to_owned()),
     }
 }
 
 /// What the prompt shows while it is empty.
 pub const COMMAND_PLACEHOLDER: &str =
-    "q    w    wq    e    ls    b N    b#    bd    open    recent    q!    qa    !cmd";
+    "q    w    wq    wa    e    ls    b N    b#    bd    open    recent    q!    qa    !cmd";
 
 /// The text being typed on a prompt line. Edits happen at the end of the line
 /// only, as in a shell without cursor keys.
@@ -339,9 +365,9 @@ mod tests {
     fn should_parse_the_known_commands_when_the_line_is_exact() {
         assert_eq!(parse("q"), Command::Quit);
         assert_eq!(parse("q!"), Command::QuitForce);
-        assert_eq!(parse("qa"), Command::QuitAll);
         assert_eq!(parse("w"), Command::Write);
-        assert_eq!(parse("wq"), Command::WriteQuit);
+        assert_eq!(parse("wq"), Command::WriteQuit { force: false });
+        assert_eq!(parse("x"), Command::WriteQuit { force: false });
         assert_eq!(parse("export"), Command::Export);
         assert_eq!(parse("open"), Command::Open);
         assert_eq!(parse("recent"), Command::Recent);
@@ -350,7 +376,7 @@ mod tests {
     #[test]
     fn should_ignore_colons_and_space_when_parsing() {
         assert_eq!(parse(":q"), Command::Quit);
-        assert_eq!(parse("  ::wq  "), Command::WriteQuit);
+        assert_eq!(parse("  ::wq  "), Command::WriteQuit { force: false });
         assert_eq!(parse(": q!"), Command::QuitForce);
     }
 
@@ -361,7 +387,8 @@ mod tests {
         assert_eq!(parse("frobnicate"), Command::Unknown("frobnicate".into()));
         assert_eq!(parse("Q"), Command::Unknown("Q".into()));
         assert_eq!(parse("q !"), Command::Unknown("q !".into()));
-        assert_eq!(parse("wq!"), Command::Unknown("wq!".into()));
+        assert_eq!(parse("wq !"), Command::Unknown("wq !".into()));
+        assert_eq!(parse("qa 2"), Command::Unknown("qa 2".into()));
     }
 
     #[test]
@@ -439,6 +466,23 @@ mod tests {
             parse("bdelete2"),
             delete(Some(BufferTarget::Number(2)), false)
         );
+    }
+
+    #[test]
+    fn should_parse_the_window_wide_quit_and_write_commands() {
+        let buffer = Command::Buffer;
+        assert_eq!(parse("qa"), buffer(BufferCommand::QuitAll { force: false }));
+        assert_eq!(
+            parse("qall"),
+            buffer(BufferCommand::QuitAll { force: false })
+        );
+        assert_eq!(parse("qa!"), buffer(BufferCommand::QuitAll { force: true }));
+        assert_eq!(parse("wa"), buffer(BufferCommand::WriteAll));
+        assert_eq!(parse("wall"), buffer(BufferCommand::WriteAll));
+        assert_eq!(parse("wqa"), buffer(BufferCommand::WriteQuitAll));
+        assert_eq!(parse("xa"), buffer(BufferCommand::WriteQuitAll));
+        assert_eq!(parse("wq!"), Command::WriteQuit { force: true });
+        assert_eq!(parse("x!"), Command::WriteQuit { force: true });
     }
 
     #[test]

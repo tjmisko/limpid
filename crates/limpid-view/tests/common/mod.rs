@@ -5,11 +5,31 @@
 
 use limpid_core::{settings::Settings, transport::Scheme};
 use limpid_view::{
+    nav::{UNSAVED_REFUSAL, command::BufferCommand},
     page::{DocPage, SharedFonts},
     snapshot::{Image, render, write_png},
     text::Fonts,
+    window::{Page, WindowRequest},
 };
 use std::{cell::RefCell, fs::File, path::PathBuf, rc::Rc};
+
+/// What a window holding only `page` does with the `:q`, `:q!` and `:wq`
+/// the page asked for: refuse `:q` while the page is modified, drop unsaved
+/// changes for `:q!`, and close it (closing saves, then sends).
+pub fn act_as_window(page: &mut DocPage) {
+    for request in page.take_requests() {
+        let WindowRequest::Command(BufferCommand::Quit { force, write }) = request else {
+            continue;
+        };
+        if force && !write {
+            page.discard_unsaved();
+        } else if !write && page.modified() {
+            page.show_message(UNSAVED_REFUSAL.into());
+            continue;
+        }
+        page.close_requested();
+    }
+}
 
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 

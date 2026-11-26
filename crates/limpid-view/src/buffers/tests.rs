@@ -21,6 +21,8 @@ struct Log {
     period: Option<Duration>,
     requests: Vec<WindowRequest>,
     last_message: Option<String>,
+    writes: usize,
+    write_error: Option<String>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -87,6 +89,15 @@ impl Page for Fake {
         let mut log = self.log.borrow_mut();
         log.discards += 1;
         log.modified = false;
+    }
+    fn write(&mut self) -> Result<(), String> {
+        let mut log = self.log.borrow_mut();
+        if let Some(error) = log.write_error.clone() {
+            return Err(error);
+        }
+        log.writes += 1;
+        log.modified = false;
+        Ok(())
     }
 }
 
@@ -294,6 +305,251 @@ fn should_say_there_is_no_alternate_and_stay_when_only_one_buffer_exists() {
     );
 }
 
+// The quit and write table.
+
+#[test]
+fn should_refuse_q_with_e37_when_the_current_buffer_is_modified() {
+    let mut world = World::new();
+    world.first.borrow_mut().modified = true;
+    world.run(BufferCommand::Quit {
+        force: false,
+        write: false,
+    });
+    assert_eq!(world.buffers.len(), 1);
+    assert_eq!(world.first.borrow().closes, 0);
+    assert_eq!(
+        world.first.borrow().messages,
+        vec![crate::nav::UNSAVED_REFUSAL.to_owned()]
+    );
+}
+
+#[test]
+fn should_refuse_q_with_e162_naming_a_modified_hidden_buffer() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.first.borrow_mut().modified = true;
+    world.run(BufferCommand::Quit {
+        force: false,
+        write: false,
+    });
+    let b = world.log("/nowhere/b.md");
+    assert_eq!(b.borrow().closes, 0, "nothing closes, nothing sends");
+    assert_eq!(world.first.borrow().closes, 0);
+    assert_eq!(
+        b.borrow().messages,
+        vec!["E162: No write since last change for buffer 1 \"a\" (add ! to override)".to_owned()]
+    );
+}
+
+#[test]
+fn should_close_every_buffer_and_the_window_on_q_when_nothing_is_unsaved() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.buffers.handle(
+        WindowRequest::Command(BufferCommand::Quit {
+            force: false,
+            write: false,
+        }),
+        &mut world.factory,
+    );
+    assert_eq!(
+        world.first.borrow().closes,
+        1,
+        "the hidden buffer closes too"
+    );
+    assert_eq!(world.log("/nowhere/b.md").borrow().closes, 1);
+    assert!(world.buffers.reap());
+    assert!(world.buffers.is_empty(), "the window closes");
+}
+
+#[test]
+fn should_discard_unsaved_changes_in_every_buffer_then_close_on_q_bang() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.first.borrow_mut().modified = true;
+    world.log("/nowhere/b.md").borrow_mut().modified = true;
+    world.buffers.handle(
+        WindowRequest::Command(BufferCommand::Quit {
+            force: true,
+            write: false,
+        }),
+        &mut world.factory,
+    );
+    for log in [world.first.clone(), world.log("/nowhere/b.md")] {
+        assert_eq!(log.borrow().discards, 1);
+        assert_eq!(log.borrow().closes, 1, "saved feedback is still sent");
+    }
+    assert!(world.buffers.reap());
+}
+
+#[test]
+fn should_save_the_current_buffer_instead_of_refusing_on_wq() {
+    let mut world = World::new();
+    world.first.borrow_mut().modified = true;
+    world.run(BufferCommand::Quit {
+        force: false,
+        write: true,
+    });
+    assert_eq!(world.first.borrow().closes, 1, "closing saves and sends");
+    assert!(world.buffers.is_empty());
+}
+
+#[test]
+fn should_refuse_wq_naming_a_modified_hidden_buffer() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.first.borrow_mut().modified = true;
+    world.run(BufferCommand::Quit {
+        force: false,
+        write: true,
+    });
+    assert_eq!(world.log("/nowhere/b.md").borrow().closes, 0);
+    assert!(world.log("/nowhere/b.md").borrow().messages[0].starts_with("E162"));
+}
+
+#[test]
+fn should_keep_the_current_buffers_changes_and_discard_the_rest_on_wq_bang() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.first.borrow_mut().modified = true;
+    world.log("/nowhere/b.md").borrow_mut().modified = true;
+    world.run(BufferCommand::Quit {
+        force: true,
+        write: true,
+    });
+    assert_eq!(world.first.borrow().discards, 1, "the hidden buffer drops");
+    let current = world.log("/nowhere/b.md");
+    assert_eq!(current.borrow().discards, 0, "the current one is saved");
+    assert_eq!(current.borrow().closes, 1);
+}
+
+#[test]
+fn should_pass_qa_wa_and_wqa_up_to_the_app() {
+    let mut world = World::new();
+    for (command, request) in [
+        (
+            BufferCommand::QuitAll { force: false },
+            AppRequest::QuitAll { force: false },
+        ),
+        (
+            BufferCommand::QuitAll { force: true },
+            AppRequest::QuitAll { force: true },
+        ),
+        (BufferCommand::WriteAll, AppRequest::WriteAll),
+        (BufferCommand::WriteQuitAll, AppRequest::WriteQuitAll),
+    ] {
+        world.run(command);
+        assert_eq!(world.buffers.take_app_requests(), vec![request]);
+    }
+    assert_eq!(world.first.borrow().closes, 0, "the app decides");
+}
+
+/// Two windows: the asking one with `a` and `b`, another with `c`.
+struct Two {
+    asking: World,
+    other: Buffers,
+    c: Shared,
+}
+
+fn two_windows() -> Two {
+    let mut asking = World::new();
+    asking.open("/nowhere/b.md");
+    let (page, c) = fake("c", "/nowhere/c.md");
+    Two {
+        asking,
+        other: Buffers::new(page),
+        c,
+    }
+}
+
+impl Two {
+    fn run(&mut self, request: AppRequest) -> Option<String> {
+        let mut windows = [&mut self.asking.buffers, &mut self.other];
+        crate::window::app_request(&mut windows, request)
+    }
+}
+
+#[test]
+fn should_refuse_qa_naming_a_modified_buffer_in_another_window() {
+    let mut two = two_windows();
+    two.c.borrow_mut().modified = true;
+    let message = two.run(AppRequest::QuitAll { force: false });
+    assert_eq!(
+        message.as_deref(),
+        Some("E162: No write since last change for buffer 1 \"c\" (add ! to override)")
+    );
+    assert_eq!(two.c.borrow().closes, 0);
+    assert_eq!(two.asking.first.borrow().closes, 0);
+}
+
+#[test]
+fn should_refuse_qa_with_e37_when_the_asking_buffer_is_modified() {
+    let mut two = two_windows();
+    two.asking.log("/nowhere/b.md").borrow_mut().modified = true;
+    let message = two.run(AppRequest::QuitAll { force: false });
+    assert_eq!(message.as_deref(), Some(crate::nav::UNSAVED_REFUSAL));
+}
+
+#[test]
+fn should_close_every_buffer_of_every_window_on_qa() {
+    let mut two = two_windows();
+    assert_eq!(two.run(AppRequest::QuitAll { force: false }), None);
+    assert_eq!(two.c.borrow().closes, 1);
+    assert_eq!(two.asking.first.borrow().closes, 1);
+    assert_eq!(two.asking.log("/nowhere/b.md").borrow().closes, 1);
+    assert!(two.other.reap() && two.asking.buffers.reap());
+}
+
+#[test]
+fn should_discard_everywhere_then_close_on_qa_bang() {
+    let mut two = two_windows();
+    two.c.borrow_mut().modified = true;
+    assert_eq!(two.run(AppRequest::QuitAll { force: true }), None);
+    assert_eq!(two.c.borrow().discards, 1);
+    assert_eq!(two.c.borrow().closes, 1);
+}
+
+#[test]
+fn should_write_only_modified_buffers_in_every_window_on_wa() {
+    let mut two = two_windows();
+    two.c.borrow_mut().modified = true;
+    two.asking.first.borrow_mut().modified = true;
+    let message = two.run(AppRequest::WriteAll);
+    assert_eq!(message.as_deref(), Some("Wrote 2 buffers"));
+    assert_eq!(two.c.borrow().writes, 1);
+    assert_eq!(two.asking.first.borrow().writes, 1);
+    assert_eq!(two.asking.log("/nowhere/b.md").borrow().writes, 0);
+    assert_eq!(two.c.borrow().closes, 0, ":wa never closes or sends");
+    assert_eq!(
+        two.run(AppRequest::WriteAll).as_deref(),
+        Some("Nothing to write")
+    );
+}
+
+#[test]
+fn should_write_then_quit_everything_on_wqa() {
+    let mut two = two_windows();
+    two.c.borrow_mut().modified = true;
+    assert_eq!(two.run(AppRequest::WriteQuitAll), None);
+    assert_eq!(two.c.borrow().writes, 1);
+    assert_eq!(two.c.borrow().closes, 1);
+    assert_eq!(two.asking.first.borrow().closes, 1);
+}
+
+#[test]
+fn should_stop_wqa_and_close_nothing_when_a_write_fails() {
+    let mut two = two_windows();
+    two.c.borrow_mut().modified = true;
+    two.c.borrow_mut().write_error = Some("disk full".into());
+    let message = two.run(AppRequest::WriteQuitAll);
+    assert_eq!(
+        message.as_deref(),
+        Some("E212: Cannot write buffer 1 \"c\": disk full")
+    );
+    assert_eq!(two.c.borrow().closes, 0);
+    assert_eq!(two.asking.first.borrow().closes, 0);
+}
+
 #[test]
 fn should_refuse_to_delete_a_modified_buffer_unless_forced() {
     let mut world = World::new();
@@ -468,4 +724,240 @@ fn should_only_repaint_for_the_current_page_when_a_hidden_one_changes() {
     let ticked = world.buffers.tick(Instant::now());
     assert_eq!(world.first.borrow().ticks, 1);
     assert!(!ticked.repaint);
+}
+
+/// The quit rules end to end, with real pages, real feedback and an agent
+/// session listening on its socket.
+#[cfg(unix)]
+mod sending {
+    use super::*;
+    use crate::{
+        feedback::Feedback,
+        nav::{CloseKind, FeedbackAction},
+        page::{Closer, DocPage},
+        text::Fonts,
+    };
+    use limpid_core::{replies::AgentReplies, settings::Settings};
+    use std::{
+        cell::Cell,
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        sync::{Arc, Mutex},
+    };
+
+    const PAGE: &str = "# Plan\n\n## Questions\n\n1. Which store?\n   - SQLite\n   - Postgres\n";
+
+    struct Flag(Rc<Cell<bool>>);
+
+    impl Closer for Flag {
+        fn close(&self, _kind: CloseKind) -> bool {
+            self.0.set(true);
+            true
+        }
+        fn closing(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    /// An agent session: accepts every frame and records its message.
+    fn session(socket: &Path) -> Arc<Mutex<Vec<String>>> {
+        let listener = UnixListener::bind(socket).unwrap();
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let sink = frames.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    break;
+                };
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let frame: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                sink.lock()
+                    .unwrap()
+                    .push(frame["message"].as_str().unwrap_or("").to_owned());
+                let _ = (&stream).write_all(b"{\"ok\":true}\n");
+            }
+        });
+        frames
+    }
+
+    struct Agent {
+        dir: PathBuf,
+        page: PathBuf,
+        frames: Arc<Mutex<Vec<String>>>,
+        /// The `reply.command` fallback writes here if the socket is not used.
+        fallback: PathBuf,
+    }
+
+    impl Drop for Agent {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn agent(name: &str, saved_reply: Option<&str>) -> Agent {
+        let dir = std::env::temp_dir().join(format!("limpid-buf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("page.md");
+        std::fs::write(&page, PAGE).unwrap();
+        let socket = dir.join("agent.sock");
+        std::fs::write(
+            page.with_extension("meta.json"),
+            serde_json::json!({"agent": "claude", "feedback_sock": socket}).to_string(),
+        )
+        .unwrap();
+        if let Some(reply) = saved_reply {
+            let mut saved = AgentReplies::default();
+            saved.replies.insert("q1".into(), reply.into());
+            saved
+                .save(&limpid_core::replies::sidecar_path(&page))
+                .unwrap();
+        }
+        let frames = session(&socket);
+        let fallback = dir.join("fallback.txt");
+        Agent {
+            dir,
+            page,
+            frames,
+            fallback,
+        }
+    }
+
+    impl Agent {
+        fn settings(&self) -> Settings {
+            Settings::parse(&format!(
+                "[reply]\ncommand = \"cat >> '{}'\"\n",
+                self.fallback.display()
+            ))
+            .unwrap()
+        }
+
+        /// A page with feedback; `pick` leaves that option of q1 unsaved.
+        fn open(&self, pick: Option<u8>) -> Box<dyn Page> {
+            let settings = self.settings();
+            let page = DocPage::open(
+                &self.page,
+                &settings,
+                Scheme::Dark,
+                Rc::new(RefCell::new(Fonts::new())),
+            )
+            .unwrap();
+            let handoff = Handoff {
+                path: self.page.clone(),
+                theme: Scheme::Dark,
+                pane: None,
+                source: None,
+                source_hash: None,
+                source_backed: false,
+            };
+            let mut feedback = Feedback::new(handoff, page.title(), &settings);
+            let doc = page.doc().clone();
+            feedback.index_document(&doc.blocks, &doc.source);
+            if let Some(option) = pick {
+                let src = feedback.field_src("q1").expect("q1 is a question");
+                feedback.act(FeedbackAction::PickOption(option), Some(&src));
+            }
+            let page = page
+                .with_feedback(feedback)
+                .with_closer(Box::new(Flag(Rc::default())));
+            Box::new(page)
+        }
+
+        fn frames(&self) -> Vec<String> {
+            self.frames.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn should_send_saved_feedback_once_when_q_closes_with_a_live_session() {
+        let agent = agent("live", Some("Postgres"));
+        let mut buffers = Buffers::new(agent.open(None));
+        buffers.quit(false, false);
+        assert!(buffers.reap(), "the window closes");
+        assert!(buffers.is_empty());
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1, "sent once: {frames:?}");
+        assert!(frames[0].contains("Postgres"), "{}", frames[0]);
+        assert!(!agent.fallback.exists(), "the live socket took it");
+    }
+
+    #[test]
+    fn should_send_nothing_when_q_closes_a_page_without_feedback() {
+        let agent = agent("empty", None);
+        let mut buffers = Buffers::new(agent.open(None));
+        buffers.quit(false, false);
+        assert!(buffers.reap());
+        assert!(agent.frames().is_empty());
+        assert!(!agent.fallback.exists());
+    }
+
+    #[test]
+    fn should_refuse_q_and_send_nothing_while_changes_are_unsaved() {
+        let agent = agent("unsaved", Some("Postgres"));
+        let mut buffers = Buffers::new(agent.open(Some(1)));
+        assert!(buffers.current().modified());
+        buffers.quit(false, false);
+        assert!(!buffers.reap(), "the window stays");
+        assert_eq!(buffers.len(), 1);
+        assert!(agent.frames().is_empty(), "a refused close sends nothing");
+        assert!(buffers.current().modified(), "the edit is kept");
+    }
+
+    #[test]
+    fn should_drop_unsaved_edits_and_still_send_saved_feedback_on_q_bang() {
+        let agent = agent("force", Some("Postgres"));
+        let mut buffers = Buffers::new(agent.open(Some(1)));
+        buffers.quit(true, false);
+        assert!(buffers.reap(), "the window closes");
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert!(frames[0].contains("Postgres"), "saved: {}", frames[0]);
+        assert!(!frames[0].contains("SQLite"), "the unsaved pick is gone");
+    }
+
+    #[test]
+    fn should_save_then_send_on_w_and_q() {
+        let agent = agent("write-quit", None);
+        let mut buffers = Buffers::new(agent.open(Some(2)));
+        buffers.current_mut().write().unwrap();
+        assert!(!buffers.current().modified(), ":w clears modified");
+        assert!(agent.frames().is_empty(), ":w never sends");
+        buffers.quit(false, false);
+        assert!(buffers.reap());
+        let frames = agent.frames();
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].contains("Postgres"), "{}", frames[0]);
+    }
+
+    #[test]
+    fn should_close_say_not_sent_and_keep_feedback_on_disk_when_the_session_is_gone() {
+        let agent = agent("gone", Some("Postgres"));
+        // The session went away, and the fallback command fails too.
+        std::fs::remove_file(agent.dir.join("agent.sock")).unwrap();
+        std::fs::create_dir_all(&agent.fallback).unwrap();
+        let mut buffers = Buffers::new(agent.open(None));
+        let (other, other_log) = fake("other", "/nowhere/other.md");
+        buffers.push(other);
+        buffers.delete(None, false).unwrap();
+        assert!(buffers.reap());
+        assert_eq!(buffers.ids(), vec![2], "the page closed anyway");
+        let messages = other_log.borrow().messages.clone();
+        assert!(
+            messages
+                .last()
+                .is_some_and(|message| message.starts_with("Not sent, kept on disk")),
+            "{messages:?}"
+        );
+        let saved = limpid_core::replies::saved_replies(&Handoff {
+            path: agent.page.clone(),
+            theme: Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+        })
+        .unwrap();
+        assert!(saved.has_feedback(), "recover and a reopen still find it");
+    }
 }

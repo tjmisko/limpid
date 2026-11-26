@@ -823,7 +823,7 @@ impl PickerPage {
         self.mode = PickerMode::Normal;
         match command {
             Typed::Empty => {}
-            Typed::Quit | Typed::QuitForce | Typed::QuitAll | Typed::WriteQuit => {
+            Typed::Quit | Typed::QuitForce | Typed::WriteQuit { .. } => {
                 return self.cancel();
             }
             Typed::Open => self.switch_scope(PickerScope::All),

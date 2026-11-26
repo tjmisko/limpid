@@ -126,6 +126,8 @@ impl Viewer {
             self.press(&character.to_string());
         }
         self.press("enter");
+        common::act_as_window(&mut self.page);
+        shot(&mut self.page, 900, 700, 1.0);
     }
 
     fn status(&self) -> String {

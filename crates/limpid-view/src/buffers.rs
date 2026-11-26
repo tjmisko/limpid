@@ -42,9 +42,19 @@ pub struct Ticked {
     pub next: Option<Duration>,
 }
 
+/// A command that reaches past this window, for the app to carry out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppRequest {
+    QuitAll { force: bool },
+    WriteAll,
+    WriteQuitAll,
+}
+
 pub struct Buffers {
     /// In order of their numbers.
     list: Vec<Buffer>,
+    /// Commands for the app, taken with [`Buffers::take_app_requests`].
+    app_requests: Vec<AppRequest>,
     current: BufferId,
     alternate: Option<BufferId>,
     next_id: BufferId,
@@ -67,6 +77,7 @@ impl Buffers {
                 path,
                 last_tick: None,
             }],
+            app_requests: Vec::new(),
             current: 1,
             alternate: None,
             next_id: 2,
@@ -426,8 +437,85 @@ impl Buffers {
                 let rows = self.list_rows();
                 self.current_mut().show_list(ListKind::Buffers, rows);
             }
+            BufferCommand::Quit { force, write } => self.quit(force, write),
+            BufferCommand::QuitAll { force } => {
+                self.app_requests.push(AppRequest::QuitAll { force });
+            }
+            BufferCommand::WriteAll => self.app_requests.push(AppRequest::WriteAll),
+            BufferCommand::WriteQuitAll => self.app_requests.push(AppRequest::WriteQuitAll),
         }
         true
+    }
+
+    pub fn take_app_requests(&mut self) -> Vec<AppRequest> {
+        std::mem::take(&mut self.app_requests)
+    }
+
+    /// Why `:q` must refuse: a buffer with unsaved changes, current first.
+    /// vim's E37 for the current buffer, E162 naming a hidden one.
+    pub fn quit_refusal(&self, write: bool) -> Option<String> {
+        let buffer = if write {
+            self.list
+                .iter()
+                .find(|buffer| buffer.id != self.current && buffer.page.modified())?
+        } else {
+            self.first_modified()?
+        };
+        if buffer.id == self.current {
+            return Some(crate::nav::UNSAVED_REFUSAL.to_owned());
+        }
+        Some(format!(
+            "E162: No write since last change for buffer {} (add ! to override)",
+            self.describe(buffer.id)
+        ))
+    }
+
+    /// `:q` and `:q!` for the window: refuse while any buffer has unsaved
+    /// changes (unless `force`), else close every buffer, which saves and
+    /// sends as closing a page does. The window closes once they all have.
+    ///
+    /// `write` is `:wq`: the current buffer is saved as it closes rather
+    /// than refused or discarded.
+    pub fn quit(&mut self, force: bool, write: bool) {
+        if !force && let Some(refusal) = self.quit_refusal(write) {
+            self.message(refusal);
+            return;
+        }
+        let keep = write.then_some(self.current);
+        self.close_all(force, keep);
+    }
+
+    /// Close every buffer; `discard` drops unsaved changes first (`:q!`).
+    /// `keep` is spared the discard: it is saved as it closes.
+    pub fn close_all(&mut self, discard: bool, keep: Option<BufferId>) {
+        for buffer in &mut self.list {
+            if discard && Some(buffer.id) != keep {
+                buffer.page.discard_unsaved();
+            }
+            buffer.page.close_requested();
+        }
+    }
+
+    /// `:w` for each modified buffer. Returns how many were saved, or the
+    /// first failure, naming its buffer.
+    pub fn write_modified(&mut self) -> Result<usize, String> {
+        let mut wrote = 0;
+        let ids: Vec<BufferId> = self
+            .list
+            .iter()
+            .filter(|buffer| buffer.page.modified())
+            .map(|buffer| buffer.id)
+            .collect();
+        for id in ids {
+            let name = self.describe(id);
+            let buffer = self.get_mut(id).expect("listed buffers exist");
+            buffer
+                .page
+                .write()
+                .map_err(|error| format!("E212: Cannot write buffer {name}: {error}"))?;
+            wrote += 1;
+        }
+        Ok(wrote)
     }
 
     /// Drain and carry out what every buffer asked for. Hidden pages ask too,

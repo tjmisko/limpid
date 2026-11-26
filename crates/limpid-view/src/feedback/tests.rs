@@ -1349,14 +1349,21 @@ fn should_write_the_open_box_before_closing() {
 }
 
 #[test]
-fn should_keep_the_feedback_saved_when_delivery_fails() {
+fn should_close_and_keep_the_feedback_saved_when_delivery_fails() {
     let mut h = harness_with("fail", QUESTIONS, false, "[reply]\ncommand = \"exit 3\"\n");
     h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
-    let result = h.fb.write_and_send();
-    let ActionResult::Failed(message) = result else {
-        panic!("expected failure, got {result:?}");
+    let result = h.fb.close();
+    // No live session: the page closes anyway, and says it was not sent.
+    let ActionResult::Done(message) = result else {
+        panic!("expected the page to close, got {result:?}");
     };
-    assert!(message.contains("saved"), "{message}");
+    assert!(message.starts_with("Not sent, kept on disk"), "{message}");
+    let saved = limpid_core::replies::saved_replies(&h.fb.handoff().clone()).unwrap();
+    assert!(saved.has_feedback(), "recover and a reopen still find it");
+    assert!(
+        limpid_core::replies::feedback_changed(h.fb.handoff()).unwrap(),
+        "nothing was recorded as delivered"
+    );
     assert!(limpid_core::replies::sidecar_path(&h.page).exists());
     assert!(!h.fb.has_unsaved(), "the save went through");
 }

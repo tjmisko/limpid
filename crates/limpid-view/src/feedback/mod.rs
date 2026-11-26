@@ -1084,7 +1084,7 @@ impl Feedback {
             Ok(replies::Delivery::NoFeedback) => {
                 ActionResult::Nothing("no feedback to send".into())
             }
-            Err(error) => ActionResult::Failed(format!("not sent (saved): {error}")),
+            Err(error) => ActionResult::Failed(format!("Not sent, kept on disk: {error}")),
         }
     }
 
@@ -1514,7 +1514,13 @@ impl Feedback {
                 self.closing = false;
                 return ActionResult::Failed(format!("not saved: {error}"));
             }
-            self.send()
+            // The feedback is saved either way. An agent session that is gone
+            // does not hold the page open: `limpid recover` and a reopen
+            // still find what was saved.
+            match self.send() {
+                ActionResult::Failed(error) => ActionResult::Done(error),
+                other => other,
+            }
         };
         match &result {
             ActionResult::Done(_) | ActionResult::Nothing(_) if notify => self.closed = true,
@@ -1530,6 +1536,12 @@ impl Feedback {
 
     pub fn has_unsaved(&self) -> bool {
         self.pending.has_unsaved() || self.open.is_some()
+    }
+
+    /// Where question `id` sits in the source, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn field_src(&self, id: &str) -> Option<Range<usize>> {
+        self.index.field(id).map(|field| field.src.clone())
     }
 
     /// `:q!` and `:bd!`: close the open box and drop the edits that are not

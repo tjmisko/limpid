@@ -50,6 +50,9 @@ impl Default for NavOptions {
     }
 }
 
+/// What `:q` says while the page has unsaved changes (vim's E37).
+pub const UNSAVED_REFUSAL: &str = "E37: No write since last change (add ! to override)";
+
 /// Which window a close request is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseKind {
@@ -605,7 +608,7 @@ impl Nav {
             Action::ZoomOut => out.requests.push(Request::Zoom(ZoomStep::Out)),
             Action::ZoomReset => out.requests.push(Request::Zoom(ZoomStep::Reset)),
             Action::Reload => out.requests.push(Request::Reload),
-            Action::Quit => self.quit(now_ms, io, out),
+            Action::Quit => self.quit(false, now_ms, io, out),
             Action::AlternateBuffer => out.requests.push(Request::Buffer(BufferCommand::Go(
                 command::BufferTarget::Alternate,
             ))),
@@ -707,13 +710,18 @@ impl Nav {
             .is_some_and(|block| block.scroll_code_x(delta))
     }
 
-    fn quit(&mut self, now_ms: u64, io: &mut Io, out: &mut Outcome) {
-        let result = io.actions.close();
-        let done = matches!(result, ActionResult::Done(_) | ActionResult::Nothing(_));
-        self.report(result, now_ms, "not available in this viewer yet");
-        if done {
-            out.requests.push(Request::Close(CloseKind::Window));
+    /// `:q`, `q`: refused while this page has unsaved changes (vim's E37);
+    /// otherwise the window closes, which sends saved feedback. `force` is
+    /// `:q!`, which drops unsaved changes first.
+    fn quit(&mut self, force: bool, now_ms: u64, io: &mut Io, out: &mut Outcome) {
+        if !force && io.actions.has_unsaved() {
+            self.flash(UNSAVED_REFUSAL, now_ms);
+            return;
         }
+        out.requests.push(Request::Buffer(BufferCommand::Quit {
+            force,
+            write: false,
+        }));
     }
 
     fn open_prompt(&mut self, mode: Mode) {
@@ -828,9 +836,8 @@ impl Nav {
     fn run_command(&mut self, line: &str, now_ms: u64, io: &mut Io, out: &mut Outcome) {
         match command::parse(line) {
             Command::Empty => {}
-            Command::Quit => self.quit(now_ms, io, out),
-            Command::QuitForce => out.requests.push(Request::Close(CloseKind::Window)),
-            Command::QuitAll => out.requests.push(Request::Close(CloseKind::All)),
+            Command::Quit => self.quit(false, now_ms, io, out),
+            Command::QuitForce => self.quit(true, now_ms, io, out),
             Command::Export => {
                 let result = io.actions.export();
                 self.report(result, now_ms, "no feedback to export");
@@ -839,15 +846,11 @@ impl Nav {
                 let result = io.actions.write();
                 self.report(result, now_ms, "nothing to save");
             }
-            Command::WriteQuit => {
-                let result = io.actions.write_and_send();
-                // With no feedback there is nothing to send, so it just closes.
-                let done = matches!(result, ActionResult::Done(_) | ActionResult::Nothing(_));
-                self.report(result, now_ms, "nothing to save");
-                if done {
-                    out.requests.push(Request::Close(CloseKind::Window));
-                }
-            }
+            // Closing saves what is unsaved, then sends it, so `:wq` is a
+            // quit that saves this page instead of refusing.
+            Command::WriteQuit { force } => out
+                .requests
+                .push(Request::Buffer(BufferCommand::Quit { force, write: true })),
             Command::Shell(command) => out.requests.push(Request::Shell(command)),
             Command::Open => out.requests.push(Request::Pick(PickScope::All)),
             Command::Recent => out.requests.push(Request::Pick(PickScope::Recent)),
@@ -1556,22 +1559,35 @@ mod tests {
         assert_eq!(world.nav.state(), StateName::Command);
         world.typed("q");
         let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+        assert_eq!(
+            outcome.requests,
+            vec![Request::Buffer(BufferCommand::Quit {
+                force: false,
+                write: false
+            })]
+        );
         assert_eq!(world.nav.state(), StateName::Page);
     }
 
     #[test]
-    fn should_close_on_q_with_unsaved_changes_but_not_wake_a_box() {
+    fn should_refuse_q_but_not_q_bang_when_there_are_unsaved_changes() {
         let mut world = World::new("a\n", 600.0);
         world.actions.unsaved = true;
         world.press(":");
         world.typed("q");
         let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+        assert!(outcome.requests.is_empty(), "a refused :q asks for nothing");
+        assert_eq!(world.message(), UNSAVED_REFUSAL);
         world.press(":");
         world.typed("q!");
         let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+        assert_eq!(
+            outcome.requests,
+            vec![Request::Buffer(BufferCommand::Quit {
+                force: true,
+                write: false
+            })]
+        );
     }
 
     #[test]
@@ -1590,12 +1606,17 @@ mod tests {
     #[test]
     fn should_quit_on_q_ctrl_q_and_ctrl_w_when_nothing_is_unsaved() {
         let mut world = World::new("a\n", 600.0);
-        let outcome = world.press("q");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
-        let outcome = world.press("ctrl+q");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
-        let outcome = world.press("ctrl+w");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+        for key in ["q", "ctrl+q", "ctrl+w"] {
+            let outcome = world.press(key);
+            assert_eq!(
+                outcome.requests,
+                vec![Request::Buffer(BufferCommand::Quit {
+                    force: false,
+                    write: false
+                })],
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -1678,21 +1699,40 @@ mod tests {
     }
 
     #[test]
-    fn should_close_on_plain_q_when_there_are_unsaved_changes() {
+    fn should_refuse_plain_q_ctrl_q_and_ctrl_w_when_there_are_unsaved_changes() {
         let mut world = World::new("a\n", 600.0);
         world.actions.unsaved = true;
-        let outcome = world.press("q");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+        for key in ["q", "ctrl+q", "ctrl+w"] {
+            let outcome = world.press(key);
+            assert!(outcome.requests.is_empty(), "{key}");
+            assert_eq!(world.message(), UNSAVED_REFUSAL);
+        }
     }
 
     #[test]
-    fn should_close_every_window_when_running_qa() {
+    fn should_ask_the_window_to_quit_all_when_running_qa_and_qa_bang() {
+        // Whether any buffer anywhere is unsaved is the app's call.
         let mut world = World::new("a\n", 600.0);
         world.actions.unsaved = true;
-        world.press(":");
-        world.typed("qa");
-        let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::All)]);
+        for (line, force) in [("qa", false), ("qa!", true)] {
+            world.press(":");
+            world.typed(line);
+            let outcome = world.press("enter");
+            assert_eq!(
+                outcome.requests,
+                vec![Request::Buffer(BufferCommand::QuitAll { force })]
+            );
+        }
+        for (line, command) in [
+            ("wa", BufferCommand::WriteAll),
+            ("wqa", BufferCommand::WriteQuitAll),
+            ("xa", BufferCommand::WriteQuitAll),
+        ] {
+            world.press(":");
+            world.typed(line);
+            let outcome = world.press("enter");
+            assert_eq!(outcome.requests, vec![Request::Buffer(command)], "{line}");
+        }
     }
 
     #[test]
@@ -1706,36 +1746,51 @@ mod tests {
         world.press(":");
         world.typed("wq");
         let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
-        assert_eq!(world.message(), "nothing to save");
+        assert_eq!(
+            outcome.requests,
+            vec![Request::Buffer(BufferCommand::Quit {
+                force: false,
+                write: true
+            })]
+        );
     }
 
     #[test]
-    fn should_close_after_wq_when_there_is_no_feedback_to_send() {
+    fn should_ask_to_quit_saving_this_page_on_wq_even_with_unsaved_changes() {
+        // Closing saves the page, so `:wq` does not refuse.
         let mut world = World::new("a\n", 600.0);
-        world.actions.write_result = Some(ActionResult::Nothing("no feedback to send".into()));
-        world.press(":");
-        world.typed("wq");
-        let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
-        assert_eq!(world.message(), "no feedback to send");
+        world.actions.unsaved = true;
+        for line in ["wq", "x"] {
+            world.press(":");
+            world.typed(line);
+            let outcome = world.press("enter");
+            assert_eq!(
+                outcome.requests,
+                vec![Request::Buffer(BufferCommand::Quit {
+                    force: false,
+                    write: true
+                })],
+                "{line}"
+            );
+        }
     }
 
     #[test]
-    fn should_close_after_wq_only_when_the_send_succeeded() {
+    fn should_ask_to_quit_with_force_on_wq_bang_and_x_bang() {
         let mut world = World::new("a\n", 600.0);
-        world.actions.write_result = Some(ActionResult::Done("sent".into()));
-        world.press(":");
-        world.typed("wq");
-        let outcome = world.press("enter");
-        assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
-        assert_eq!(world.message(), "sent");
-        world.actions.write_result = Some(ActionResult::Failed("no pane".into()));
-        world.press(":");
-        world.typed("wq");
-        let outcome = world.press("enter");
-        assert!(outcome.requests.is_empty());
-        assert_eq!(world.message(), "no pane");
+        for line in ["wq!", "x!"] {
+            world.press(":");
+            world.typed(line);
+            let outcome = world.press("enter");
+            assert_eq!(
+                outcome.requests,
+                vec![Request::Buffer(BufferCommand::Quit {
+                    force: true,
+                    write: true
+                })],
+                "{line}"
+            );
+        }
     }
 
     #[test]

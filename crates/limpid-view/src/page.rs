@@ -1375,6 +1375,21 @@ impl Page for DocPage {
         (self.title.clone(), project)
     }
 
+    fn write(&mut self) -> Result<(), String> {
+        let Some(feedback) = self.feedback.clone() else {
+            return Ok(());
+        };
+        let result = feedback.borrow_mut().write();
+        self.sync_feedback();
+        match result {
+            ActionResult::Failed(error) => Err(error),
+            ActionResult::Done(_)
+            | ActionResult::Nothing(_)
+            | ActionResult::Pending(_)
+            | ActionResult::Unsupported => Ok(()),
+        }
+    }
+
     fn discard_unsaved(&mut self) {
         let Some(feedback) = self.feedback.clone() else {
             return;
@@ -3074,18 +3089,36 @@ mod tests {
     }
 
     #[test]
-    fn should_ask_the_closer_when_running_q_and_qa() {
+    fn should_pass_q_and_qa_up_to_the_window_and_close_through_the_closer() {
         let seen = Rc::new(Cell::new(None));
         let mut page = chrome_page("text\n").with_closer(Box::new(Closed(seen.clone(), true)));
         paint(&mut page, 500, 300, 1.0);
         press(&mut page, ":");
         type_line(&mut page, "q");
         press(&mut page, "enter");
-        assert_eq!(seen.get(), Some(CloseKind::Window));
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Command(BufferCommand::Quit {
+                force: false,
+                write: false
+            })]
+        );
+        assert_eq!(
+            seen.get(),
+            None,
+            "the window decides, then closes each page"
+        );
         press(&mut page, ":");
         type_line(&mut page, "qa");
         press(&mut page, "enter");
-        assert_eq!(seen.get(), Some(CloseKind::All));
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Command(BufferCommand::QuitAll {
+                force: false
+            })]
+        );
+        page.close_requested();
+        assert_eq!(seen.get(), Some(CloseKind::Window));
     }
 
     #[test]
@@ -3093,12 +3126,12 @@ mod tests {
         let seen = Rc::new(Cell::new(None));
         let mut page = chrome_page("text\n").with_closer(Box::new(Closed(seen, false)));
         paint(&mut page, 500, 300, 1.0);
-        press(&mut page, "ctrl+q");
+        page.close_requested();
         let message = page.nav().status_view(page.now_ms()).message;
         assert_eq!(message, "this page cannot close itself");
         let mut loose = chrome_page("text\n");
         paint(&mut loose, 500, 300, 1.0);
-        press(&mut loose, "ctrl+q");
+        loose.close_requested();
         assert_eq!(
             loose.nav().status_view(loose.now_ms()).message,
             "this page cannot close itself"

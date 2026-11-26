@@ -2,7 +2,7 @@
 //! redraw coalescing, scale and resize handling.
 
 use crate::{
-    buffers::Buffers,
+    buffers::{AppRequest, Buffers},
     nav::command::{BufferCommand, ListKind},
     paint::Canvas,
     picker::FixedList,
@@ -106,6 +106,10 @@ pub trait Page {
     /// `:bd!` and `:q!`: drop unsaved working changes. Saved feedback stays,
     /// and is still sent when the page closes.
     fn discard_unsaved(&mut self) {}
+    /// `:wa`: save the page's unsaved changes locally. Never sends.
+    fn write(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What a page asks of the window it is in.
@@ -346,13 +350,53 @@ impl App {
     }
 
     /// Carry out what pages asked of their windows, drop closed buffers, and
-    /// close the windows left with none.
+    /// close the windows left with none. Commands that reach every window
+    /// (`:qa`, `:wa`) run here, and may close more.
     fn reap_closing(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.windows.len();
-        let factory = &mut self.factory;
-        self.windows.retain(|_, open| !open.settle(factory));
+        loop {
+            let factory = &mut self.factory;
+            let mut app_requests = Vec::new();
+            self.windows.retain(|id, open| {
+                let empty = open.settle(factory);
+                app_requests.extend(
+                    open.buffers
+                        .take_app_requests()
+                        .into_iter()
+                        .map(|request| (*id, request)),
+                );
+                !empty
+            });
+            if app_requests.is_empty() {
+                break;
+            }
+            for (from, request) in app_requests {
+                self.app_request(from, request);
+            }
+        }
         if self.windows.len() != before {
             self.exit_if_finished(event_loop);
+        }
+    }
+
+    fn app_request(&mut self, from: WindowId, request: AppRequest) {
+        let mut windows: Vec<&mut Buffers> = Vec::new();
+        // The window that asked comes first, so its buffers are named first.
+        let mut asking = None;
+        for (id, open) in self.windows.iter_mut() {
+            if *id == from {
+                asking = Some(&mut open.buffers);
+            } else {
+                windows.push(&mut open.buffers);
+            }
+        }
+        if let Some(asking) = asking {
+            windows.insert(0, asking);
+        }
+        let message = app_request(&mut windows, request);
+        if let (Some(message), Some(open)) = (message, self.windows.get_mut(&from)) {
+            open.buffers.message(message);
+            open.request_redraw();
         }
     }
 
@@ -361,6 +405,55 @@ impl App {
             event_loop.exit();
         }
     }
+}
+
+/// Carry out `:qa`, `:wa` or `:wqa` over `windows`, the asking window first.
+/// Returns what to tell the asking window.
+pub fn app_request(windows: &mut [&mut Buffers], request: AppRequest) -> Option<String> {
+    match request {
+        AppRequest::WriteAll => Some(match write_all(windows) {
+            Ok(0) => "Nothing to write".to_owned(),
+            Ok(1) => "Wrote 1 buffer".to_owned(),
+            Ok(count) => format!("Wrote {count} buffers"),
+            Err(error) => error,
+        }),
+        AppRequest::QuitAll { force } => quit_all(windows, force),
+        AppRequest::WriteQuitAll => match write_all(windows) {
+            Ok(_) => quit_all(windows, false),
+            Err(error) => Some(error),
+        },
+    }
+}
+
+fn write_all(windows: &mut [&mut Buffers]) -> Result<usize, String> {
+    let mut wrote = 0;
+    for buffers in windows.iter_mut() {
+        wrote += buffers.write_modified()?;
+    }
+    Ok(wrote)
+}
+
+/// `:qa`: refuse, naming the first buffer with unsaved changes, unless
+/// `force`; else `:q` (or `:q!`) for every window.
+fn quit_all(windows: &mut [&mut Buffers], force: bool) -> Option<String> {
+    if !force {
+        let refusal = windows.iter().enumerate().find_map(|(at, buffers)| {
+            let buffer = buffers.first_modified()?;
+            let name = buffers.describe(buffer.id);
+            Some((at, buffer.id == buffers.current_id(), name))
+        });
+        if let Some((at, current, name)) = refusal {
+            return Some(if at == 0 && current {
+                crate::nav::UNSAVED_REFUSAL.to_owned()
+            } else {
+                format!("E162: No write since last change for buffer {name} (add ! to override)")
+            });
+        }
+    }
+    for buffers in windows.iter_mut() {
+        buffers.close_all(force, None);
+    }
+    None
 }
 
 impl ApplicationHandler<UserEvent> for App {

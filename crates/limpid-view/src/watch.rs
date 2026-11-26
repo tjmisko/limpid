@@ -298,6 +298,10 @@ impl Page for WatchedPage {
         self.page.discard_unsaved();
     }
 
+    fn write(&mut self) -> Result<(), String> {
+        self.page.write()
+    }
+
     fn wants_ticks(&self) -> bool {
         self.page.wants_ticks()
             || self.watcher.enabled()
