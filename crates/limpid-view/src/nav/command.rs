@@ -63,6 +63,8 @@ pub enum BufferTarget {
 pub enum ListKind {
     /// `:ls`
     Buffers,
+    /// `:jumps`
+    Jumps,
 }
 
 /// What the window does for a buffer command. The page only passes these up.
@@ -76,8 +78,12 @@ pub enum BufferCommand {
         target: Option<BufferTarget>,
         force: bool,
     },
-    /// `:ls`
+    /// `:ls`, `:jumps`
     List(ListKind),
+    /// `ctrl+o` (negative) and `ctrl+i`: steps through the jumplist.
+    Jump(i64),
+    /// `:clearjumps`
+    ClearJumps,
     /// `:q` once the current page has nothing unsaved; `:q!` with `force`.
     /// Refused while a hidden buffer has unsaved changes, unless `force`.
     /// `write` is `:wq`: the current page is saved as it closes instead of
@@ -144,6 +150,10 @@ fn parse_buffer_command(name: &str) -> Option<Command> {
         "ls" | "buffers" | "files" if no_argument => {
             Some(Command::Buffer(BufferCommand::List(ListKind::Buffers)))
         }
+        "ju" | "jumps" if no_argument => {
+            Some(Command::Buffer(BufferCommand::List(ListKind::Jumps)))
+        }
+        "cle" | "clearjumps" if no_argument => Some(Command::Buffer(BufferCommand::ClearJumps)),
         "qa" | "qall" | "quita" | "quitall" if no_argument => {
             Some(Command::Buffer(BufferCommand::QuitAll { force: false }))
         }
@@ -483,6 +493,15 @@ mod tests {
         assert_eq!(parse("xa"), buffer(BufferCommand::WriteQuitAll));
         assert_eq!(parse("wq!"), Command::WriteQuit { force: true });
         assert_eq!(parse("x!"), Command::WriteQuit { force: true });
+    }
+
+    #[test]
+    fn should_parse_the_jumplist_commands() {
+        let buffer = Command::Buffer;
+        assert_eq!(parse("jumps"), buffer(BufferCommand::List(ListKind::Jumps)));
+        assert_eq!(parse("ju"), buffer(BufferCommand::List(ListKind::Jumps)));
+        assert_eq!(parse("clearjumps"), buffer(BufferCommand::ClearJumps));
+        assert_eq!(parse("cle"), buffer(BufferCommand::ClearJumps));
     }
 
     #[test]

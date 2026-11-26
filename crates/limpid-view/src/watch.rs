@@ -7,7 +7,7 @@
 
 use crate::{
     helpers::{self, HelperJob, HelperKind, Helpers, Locate},
-    nav::command::ListKind,
+    nav::{Position, command::ListKind},
     page::DocPage,
     paint::Canvas,
     picker::FixedList,
@@ -300,6 +300,18 @@ impl Page for WatchedPage {
 
     fn write(&mut self) -> Result<(), String> {
         self.page.write()
+    }
+
+    fn take_jumps(&mut self) -> Vec<Position> {
+        self.page.take_jumps()
+    }
+
+    fn position(&self) -> Option<Position> {
+        self.page.position()
+    }
+
+    fn restore(&mut self, position: Position) {
+        self.page.restore(position);
     }
 
     fn wants_ticks(&self) -> bool {

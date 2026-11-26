@@ -50,6 +50,14 @@ impl Default for NavOptions {
     }
 }
 
+/// A place in a page for the jumplist: the cursor's top-level block, which
+/// survives a relayout, and the scroll offset in device pixels.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Position {
+    pub block: usize,
+    pub scroll: f32,
+}
+
 /// What `:q` says while the page has unsaved changes (vim's E37).
 pub const UNSAVED_REFUSAL: &str = "E37: No write since last change (add ! to override)";
 
@@ -221,6 +229,9 @@ pub struct Nav {
     mode: Mode,
     line: LineEditor,
     visual_anchor: Option<Range<usize>>,
+    /// Where the cursor was before each jump since the page last asked;
+    /// taken with [`Nav::take_jumps`] for the window's jumplist.
+    jumps: Vec<Position>,
     operator: Option<Operator>,
     /// First visible row of the key reference.
     help_scroll: usize,
@@ -245,6 +256,7 @@ impl Nav {
             mode: Mode::Page,
             line: LineEditor::default(),
             visual_anchor: None,
+            jumps: Vec::new(),
             operator: None,
             help_scroll: 0,
         }
@@ -305,8 +317,52 @@ impl Nav {
     }
 
     pub fn jump_section(&mut self, env: &mut Env, block: usize) -> bool {
+        let from = self.position_in(env);
         let cleared = self.clear();
-        self.cursor.go_to_section(env, block) || cleared
+        let moved = self.cursor.go_to_section(env, block);
+        self.note_jump(from, env);
+        moved || cleared
+    }
+
+    /// Where the cursor is: its top-level block and the scroll offset.
+    pub fn position(&self, layout: &Layout, scroll: f32) -> Position {
+        let stops = collect_stops(layout);
+        let block = self.cursor.locate(&stops).map_or(0, |at| stops[at].top);
+        Position { block, scroll }
+    }
+
+    fn position_in(&self, env: &Env) -> Position {
+        self.position(env.layout, *env.scroll)
+    }
+
+    /// Remember `from` as a jump if the cursor has left its block since.
+    fn note_jump(&mut self, from: Position, env: &Env) {
+        if self.position_in(env).block != from.block {
+            self.jumps.push(from);
+        }
+    }
+
+    /// The jumps made since the last call, oldest first.
+    pub fn take_jumps(&mut self) -> Vec<Position> {
+        std::mem::take(&mut self.jumps)
+    }
+
+    /// Put the cursor back at `position`: on the first stop of its block,
+    /// with the scroll it had, then nudged so the cursor shows.
+    pub fn restore(&mut self, env: &mut Env, position: Position) -> bool {
+        self.clear();
+        env.lay_out_through(position.block);
+        let stops = collect_stops(env.layout);
+        let stop = stops
+            .iter()
+            .find(|stop| stop.top == position.block)
+            .or_else(|| stops.iter().rfind(|stop| stop.top <= position.block));
+        if let Some(stop) = stop {
+            self.cursor.src = Some(stop.src.clone());
+        }
+        env.set_scroll(position.scroll);
+        self.reveal_cursor(env);
+        true
     }
 
     /// Copy using the supplied clipboard, without invoking page actions.
@@ -589,6 +645,42 @@ impl Nav {
         let steps = i64::from(count.unwrap_or(1).max(1));
         let nth = count.map(|count| count as usize);
         let fraction = env.layout.theme().scroll_fraction;
+        // Long moves are jumps, kept for ctrl+o; j, k and scrolling are not.
+        let jump_from = matches!(
+            action,
+            Action::Top
+                | Action::Bottom
+                | Action::SectionNext
+                | Action::SectionPrev
+                | Action::SearchNext
+                | Action::SearchPrev
+        )
+        .then(|| self.position_in(env));
+        if action == Action::FirstUnanswered {
+            // The page moves the cursor once the feedback layer finds the
+            // question, so record where it was now.
+            let from = self.position_in(env);
+            self.jumps.push(from);
+        }
+        self.run_action(action, steps, count, nth, fraction, now_ms, env, io, out);
+        if let Some(from) = jump_from {
+            self.note_jump(from, env);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_action(
+        &mut self,
+        action: Action,
+        steps: i64,
+        count: Option<u32>,
+        nth: Option<usize>,
+        fraction: f32,
+        now_ms: u64,
+        env: &mut Env,
+        io: &mut Io,
+        out: &mut Outcome,
+    ) {
         match action {
             Action::NextBlock => out.redraw = self.cursor.move_by(env, steps),
             Action::PrevBlock => out.redraw = self.cursor.move_by(env, -steps),
@@ -609,6 +701,12 @@ impl Nav {
             Action::ZoomReset => out.requests.push(Request::Zoom(ZoomStep::Reset)),
             Action::Reload => out.requests.push(Request::Reload),
             Action::Quit => self.quit(false, now_ms, io, out),
+            Action::JumpBack => out
+                .requests
+                .push(Request::Buffer(BufferCommand::Jump(-steps))),
+            Action::JumpForward => out
+                .requests
+                .push(Request::Buffer(BufferCommand::Jump(steps))),
             Action::AlternateBuffer => out.requests.push(Request::Buffer(BufferCommand::Go(
                 command::BufferTarget::Alternate,
             ))),
@@ -827,7 +925,11 @@ impl Nav {
         let text = self.line.text().to_owned();
         self.close_prompt();
         match mode {
-            Mode::Search => self.search_submit(&text, forward, now_ms, env),
+            Mode::Search => {
+                let from = self.position_in(env);
+                self.search_submit(&text, forward, now_ms, env);
+                self.note_jump(from, env);
+            }
             Mode::Command => self.run_command(&text, now_ms, io, out),
             Mode::Page | Mode::Help => {}
         }
@@ -1528,6 +1630,83 @@ mod tests {
     }
 
     // Commands.
+
+    fn jump_blocks(world: &mut World) -> Vec<usize> {
+        world
+            .nav
+            .take_jumps()
+            .into_iter()
+            .map(|position| position.block)
+            .collect()
+    }
+
+    #[test]
+    fn should_record_where_the_cursor_was_when_gg_g_and_sections_jump() {
+        let mut world = World::new("# One\n\na\n\n# Two\n\nb\n\n# Three\n\nc\n", 600.0);
+        world.press("j");
+        assert!(jump_blocks(&mut world).is_empty(), "j is not a jump");
+        world.press("shift+g");
+        assert_eq!(jump_blocks(&mut world), vec![1]);
+        world.keys(&["g", "g"]);
+        assert_eq!(jump_blocks(&mut world), vec![5]);
+        world.press("}");
+        assert_eq!(jump_blocks(&mut world), vec![0]);
+        world.press("{");
+        assert_eq!(jump_blocks(&mut world).len(), 1);
+    }
+
+    #[test]
+    fn should_record_a_jump_when_a_search_lands_elsewhere_but_not_for_j_k_or_scrolling() {
+        let mut world = World::new(&paragraphs(40), 300.0);
+        world.keys(&["j", "k", "ctrl+d", "ctrl+u"]);
+        assert!(jump_blocks(&mut world).is_empty());
+        let before = world.nav.position(&world.layout, world.scroll).block;
+        world.press("/");
+        world.typed("paragraph 30");
+        world.press("enter");
+        assert_eq!(jump_blocks(&mut world), vec![before]);
+        world.press("n");
+        let after_n = jump_blocks(&mut world);
+        assert!(after_n.len() <= 1, "{after_n:?}");
+    }
+
+    #[test]
+    fn should_not_record_a_jump_when_gg_is_already_at_the_top() {
+        let mut world = World::new("a\n\nb\n", 600.0);
+        world.keys(&["g", "g"]);
+        assert!(jump_blocks(&mut world).is_empty());
+    }
+
+    #[test]
+    fn should_ask_the_window_to_walk_the_jumplist_on_ctrl_o_and_ctrl_i() {
+        let mut world = World::new("a\n", 600.0);
+        let jump = |steps| vec![Request::Buffer(BufferCommand::Jump(steps))];
+        assert_eq!(world.press("ctrl+o").requests, jump(-1));
+        assert_eq!(world.press("ctrl+i").requests, jump(1));
+        world.press("3");
+        assert_eq!(world.press("ctrl+o").requests, jump(-3));
+        assert!(world.press("tab").requests.is_empty(), "tab is not ctrl+i");
+    }
+
+    #[test]
+    fn should_restore_the_cursor_to_a_recorded_block() {
+        let mut world = World::new(&paragraphs(40), 300.0);
+        world.press("shift+g");
+        let restored = Position {
+            block: 3,
+            scroll: 0.0,
+        };
+        let mut env = Env {
+            doc: &world.doc,
+            layout: &mut world.layout,
+            fonts: &mut world.fonts,
+            scroll: &mut world.scroll,
+            viewport: world.viewport,
+        };
+        world.nav.restore(&mut env, restored);
+        assert_eq!(world.focused(), "paragraph 3");
+        assert_eq!(world.scroll, 0.0);
+    }
 
     #[test]
     fn should_ask_for_the_alternate_buffer_on_each_alternate_key_and_b_hash() {

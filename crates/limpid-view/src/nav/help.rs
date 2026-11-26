@@ -84,6 +84,8 @@ fn describe(action: Action) -> &'static str {
         Action::Reload => "Reload",
         Action::Quit => "Quit",
         Action::AlternateBuffer => "Switch to the alternate buffer (:b#)",
+        Action::JumpBack => "Back to the previous jump (e.g. 2 Ctrl-o)",
+        Action::JumpForward => "Forward to the next jump",
         Action::Help => "Toggle this keymap",
         Action::Clear => "Clear selection and search highlight",
         Action::PickOption(_) => "Pick a question option",
@@ -177,7 +179,7 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
         what: describe(Action::PickOption(1)),
     });
     rows.push(Row {
-        keys: ":e PATH  :ls  :b N  :bn  :bp  :bd".into(),
+        keys: ":e PATH  :ls  :b N  :bn  :bp  :bd  :jumps".into(),
         what: "Open / list / switch / next / previous / close buffers",
     });
     rows.push(Row {

@@ -14,8 +14,8 @@ use crate::{
     },
     layout::{Layout, LayoutOptions, boxes::default_env, lay_out_in, rail::RailFollow},
     nav::{
-        ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request,
-        ZoomStep,
+        ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Position,
+        Request, ZoomStep,
         command::{BufferCommand, ListKind, PickScope},
         cursor::{self, Env, StopKind},
         help,
@@ -303,6 +303,9 @@ pub struct DocPage {
     /// The last status message, carried to the next buffer when this one
     /// closes.
     last_message: Option<String>,
+    /// Where `ctrl+o` or `ctrl+i` put the cursor, applied at the next paint
+    /// once the document is laid out.
+    pending_position: Option<Position>,
     /// The first document has not arrived yet; the page shows its background.
     loading: bool,
     /// Parses made on the calling thread (the loader counts the others).
@@ -558,6 +561,7 @@ impl DocPage {
             overlay: Overlay::default(),
             outbox: Vec::new(),
             last_message: None,
+            pending_position: None,
             loading: false,
             sync_parses: 1,
         };
@@ -1375,6 +1379,22 @@ impl Page for DocPage {
         (self.title.clone(), project)
     }
 
+    fn take_jumps(&mut self) -> Vec<Position> {
+        self.nav.take_jumps()
+    }
+
+    fn position(&self) -> Option<Position> {
+        if let Some(position) = self.pending_position {
+            return Some(position);
+        }
+        let layout = self.layout.as_ref()?;
+        Some(self.nav.position(layout, self.scroll))
+    }
+
+    fn restore(&mut self, position: Position) {
+        self.pending_position = Some(position);
+    }
+
     fn write(&mut self) -> Result<(), String> {
         let Some(feedback) = self.feedback.clone() else {
             return Ok(());
@@ -1475,6 +1495,11 @@ impl DocPage {
         self.ensure_to(self.scroll + self.viewport_height * 2.0);
         self.scroll_to(self.scroll);
         self.with_nav(|nav, env, _| nav.init(env));
+        if !self.loading
+            && let Some(position) = self.pending_position.take()
+        {
+            self.with_nav(|nav, env, _| nav.restore(env, position));
+        }
         if std::mem::take(&mut self.reveal_cursor) {
             self.with_nav(|nav, env, _| nav.reveal_cursor(env));
             self.ensure_to(self.scroll + self.viewport_height * 2.0);
@@ -3751,6 +3776,25 @@ mod tests {
             page.take_requests(),
             vec![WindowRequest::Chose(ListKind::Buffers, 0)]
         );
+    }
+
+    #[test]
+    fn should_report_a_jump_and_return_to_it_after_the_next_paint() {
+        let source: String = (0..60).map(|n| format!("paragraph {n}\n\n")).collect();
+        let mut page = chrome_page(&source);
+        paint(&mut page, 600, 300, 1.0);
+        press(&mut page, "shift+g");
+        paint(&mut page, 600, 300, 1.0);
+        let jumps = page.take_jumps();
+        assert_eq!(jumps.len(), 1);
+        assert_eq!(jumps[0].block, 0);
+        assert!(page.scroll() > 0.0);
+        page.restore(jumps[0]);
+        assert_eq!(page.position(), Some(jumps[0]), "pending until painted");
+        paint(&mut page, 600, 300, 1.0);
+        assert_eq!(page.scroll(), 0.0);
+        assert_eq!(focused(&page), "paragraph 0");
+        assert!(page.take_jumps().is_empty(), "a restore is not a jump");
     }
 
     #[test]

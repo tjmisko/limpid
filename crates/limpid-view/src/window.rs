@@ -3,7 +3,10 @@
 
 use crate::{
     buffers::{AppRequest, Buffers},
-    nav::command::{BufferCommand, ListKind},
+    nav::{
+        Position,
+        command::{BufferCommand, ListKind},
+    },
     paint::Canvas,
     picker::FixedList,
 };
@@ -110,6 +113,17 @@ pub trait Page {
     fn write(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// Where the cursor was before each jump since the last call, for the
+    /// window's jumplist.
+    fn take_jumps(&mut self) -> Vec<Position> {
+        Vec::new()
+    }
+    /// Where the cursor is now.
+    fn position(&self) -> Option<Position> {
+        None
+    }
+    /// Put the cursor back at `position` (`ctrl+o`, `ctrl+i`).
+    fn restore(&mut self, _position: Position) {}
 }
 
 /// What a page asks of the window it is in.

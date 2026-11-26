@@ -4,6 +4,9 @@
 //! [`Buffers`] holds no window, so the rules run without a display. The
 //! window paints and feeds input to [`Buffers::current_mut`] only.
 
+mod jumps;
+pub use jumps::{Jump, JumpList};
+
 use crate::{
     nav::command::{BufferCommand, BufferTarget, ListKind},
     picker::{FixedList, ListRow},
@@ -55,6 +58,9 @@ pub struct Buffers {
     list: Vec<Buffer>,
     /// Commands for the app, taken with [`Buffers::take_app_requests`].
     app_requests: Vec<AppRequest>,
+    /// Where the cursor jumped from, across buffers; survives buffer
+    /// switches but not the window.
+    jumps: JumpList,
     current: BufferId,
     alternate: Option<BufferId>,
     next_id: BufferId,
@@ -78,6 +84,7 @@ impl Buffers {
                 last_tick: None,
             }],
             app_requests: Vec::new(),
+            jumps: JumpList::default(),
             current: 1,
             alternate: None,
             next_id: 2,
@@ -194,7 +201,7 @@ impl Buffers {
         factory: &mut PageFactory,
     ) -> Result<BufferId, String> {
         if let Some(id) = self.find_path(&handoff.path) {
-            self.switch_to(id);
+            self.show(id);
             return Ok(id);
         }
         let page = factory(handoff)?;
@@ -204,8 +211,86 @@ impl Buffers {
         {
             buffer.path = Some(buffer_key(&handoff.path));
         }
-        self.switch_to(id);
+        self.show(id);
         Ok(id)
+    }
+
+    pub fn jumps(&self) -> &JumpList {
+        &self.jumps
+    }
+
+    /// Where the current buffer's cursor is, as a jump.
+    fn here(&self) -> Jump {
+        Jump {
+            buffer: self.current,
+            position: self.current().position().unwrap_or_default(),
+        }
+    }
+
+    /// [`Buffers::switch_to`] as the user asked for it: leaving a buffer is a
+    /// jump, so `ctrl+o` comes back.
+    pub fn show(&mut self, id: BufferId) -> bool {
+        if id == self.current || self.index_of(id).is_none() {
+            return false;
+        }
+        let here = self.here();
+        self.jumps.record(here);
+        self.switch_to(id)
+    }
+
+    /// `ctrl+o` (negative `steps`) and `ctrl+i`.
+    pub fn jump(&mut self, steps: i64) -> bool {
+        let ids = self.ids();
+        let alive = |id| ids.contains(&id);
+        let count = steps.unsigned_abs() as usize;
+        let target = if steps < 0 {
+            let here = self.here();
+            self.jumps.back(here, count, alive)
+        } else {
+            self.jumps.forward(count, alive)
+        };
+        match target {
+            Some(jump) => self.land(jump),
+            None => false,
+        }
+    }
+
+    fn land(&mut self, jump: Jump) -> bool {
+        self.switch_to(jump.buffer);
+        self.current_mut().restore(jump.position);
+        true
+    }
+
+    /// `:jumps`: the alive entries, oldest first, with `>` where `ctrl+o`
+    /// and `ctrl+i` stand and the distance from there. Also returns the
+    /// entry each row shows.
+    pub fn jump_rows(&self) -> (FixedList, Vec<usize>) {
+        let at = self.jumps.at();
+        let mut indices = Vec::new();
+        let mut rows = Vec::new();
+        for (index, jump) in self.jumps.entries().iter().enumerate() {
+            let Some(buffer) = self.get(jump.buffer) else {
+                continue;
+            };
+            let (title, _) = buffer.page.buffer_label();
+            let marker = if index == at { '>' } else { ' ' };
+            rows.push(ListRow {
+                label: format!("{marker}{:>3}  {title}", index.abs_diff(at)),
+                detail: Some(format!("block {}", jump.position.block + 1)),
+            });
+            indices.push(index);
+        }
+        let selected = indices
+            .iter()
+            .position(|&index| index >= at)
+            .unwrap_or(indices.len().saturating_sub(1));
+        let list = FixedList {
+            heading: "Jumps".into(),
+            noun: if rows.len() == 1 { "jump" } else { "jumps" }.into(),
+            rows,
+            selected,
+        };
+        (list, indices)
     }
 
     /// The buffer `target` names.
@@ -282,7 +367,7 @@ impl Buffers {
     /// `:b`, `:bn` and the rest. Returns whether the current buffer changed.
     pub fn go(&mut self, target: &BufferTarget) -> bool {
         match self.resolve(target) {
-            Ok(id) => self.switch_to(id),
+            Ok(id) => self.show(id),
             Err(message) => {
                 self.message(message);
                 true
@@ -414,8 +499,16 @@ impl Buffers {
                 let Some(id) = self.list.get(row).map(|buffer| buffer.id) else {
                     return false;
                 };
-                self.switch_to(id);
+                self.show(id);
                 true
+            }
+            WindowRequest::Chose(ListKind::Jumps, row) => {
+                let (_, indices) = self.jump_rows();
+                let jump = indices.get(row).and_then(|&index| self.jumps.go_to(index));
+                match jump {
+                    Some(jump) => self.land(jump),
+                    None => false,
+                }
             }
         }
     }
@@ -437,6 +530,12 @@ impl Buffers {
                 let rows = self.list_rows();
                 self.current_mut().show_list(ListKind::Buffers, rows);
             }
+            BufferCommand::List(ListKind::Jumps) => {
+                let (rows, _) = self.jump_rows();
+                self.current_mut().show_list(ListKind::Jumps, rows);
+            }
+            BufferCommand::Jump(steps) => return self.jump(steps),
+            BufferCommand::ClearJumps => self.jumps.clear(),
             BufferCommand::Quit { force, write } => self.quit(force, write),
             BufferCommand::QuitAll { force } => {
                 self.app_requests.push(AppRequest::QuitAll { force });
@@ -523,6 +622,14 @@ impl Buffers {
     pub fn drain_requests(&mut self, factory: &mut PageFactory) -> bool {
         let mut changed = false;
         loop {
+            for buffer in &mut self.list {
+                for position in buffer.page.take_jumps() {
+                    self.jumps.record(Jump {
+                        buffer: buffer.id,
+                        position,
+                    });
+                }
+            }
             let requests: Vec<WindowRequest> = self
                 .list
                 .iter_mut()

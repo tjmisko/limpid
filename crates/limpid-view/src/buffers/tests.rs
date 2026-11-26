@@ -1,5 +1,5 @@
 use super::*;
-use crate::paint::Canvas;
+use crate::{nav::Position, paint::Canvas};
 use limpid_core::transport::Scheme;
 use std::{cell::RefCell, rc::Rc};
 use winit::event::KeyEvent;
@@ -23,6 +23,9 @@ struct Log {
     last_message: Option<String>,
     writes: usize,
     write_error: Option<String>,
+    position: Position,
+    restored: Vec<Position>,
+    jumps: Vec<Position>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -89,6 +92,17 @@ impl Page for Fake {
         let mut log = self.log.borrow_mut();
         log.discards += 1;
         log.modified = false;
+    }
+    fn take_jumps(&mut self) -> Vec<Position> {
+        std::mem::take(&mut self.log.borrow_mut().jumps)
+    }
+    fn position(&self) -> Option<Position> {
+        Some(self.log.borrow().position)
+    }
+    fn restore(&mut self, position: Position) {
+        let mut log = self.log.borrow_mut();
+        log.restored.push(position);
+        log.position = position;
     }
     fn write(&mut self) -> Result<(), String> {
         let mut log = self.log.borrow_mut();
@@ -960,4 +974,133 @@ mod sending {
         .unwrap();
         assert!(saved.has_feedback(), "recover and a reopen still find it");
     }
+}
+
+// The jumplist across buffers.
+
+fn block(block: usize) -> Position {
+    Position {
+        block,
+        scroll: block as f32 * 20.0,
+    }
+}
+
+impl World {
+    /// The page in buffer `path` jumps from `from` to `to`.
+    fn page_jumps(&mut self, path: &str, from: usize, to: usize) {
+        let log = self.log(path);
+        log.borrow_mut().jumps.push(block(from));
+        log.borrow_mut().position = block(to);
+        self.buffers.drain_requests(&mut self.factory);
+    }
+
+    fn jump(&mut self, steps: i64) {
+        self.run(BufferCommand::Jump(steps));
+    }
+
+    fn at(&self) -> (BufferId, usize) {
+        let id = self.buffers.current_id();
+        let path = self.buffers.get(id).unwrap().path.clone().unwrap();
+        let log = self.log(&path.to_string_lossy());
+        let block = log.borrow().position.block;
+        (id, block)
+    }
+}
+
+#[test]
+fn should_walk_back_and_forward_through_jumps_across_buffers() {
+    let mut world = World::new();
+    world.page_jumps("/nowhere/a.md", 0, 9);
+    world.open("/nowhere/b.md");
+    world.page_jumps("/nowhere/b.md", 0, 4);
+    assert_eq!(world.at(), (2, 4));
+    world.jump(-1);
+    assert_eq!(world.at(), (2, 0), "back within b");
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 9), "back to a, where b was opened from");
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 0));
+    world.jump(1);
+    world.jump(1);
+    world.jump(1);
+    assert_eq!(world.at(), (2, 4), "forward returns to where it started");
+}
+
+#[test]
+fn should_drop_the_entries_ahead_when_a_new_jump_follows_going_back() {
+    let mut world = World::new();
+    world.page_jumps("/nowhere/a.md", 0, 5);
+    world.page_jumps("/nowhere/a.md", 5, 9);
+    world.jump(-2);
+    assert_eq!(world.at(), (1, 0));
+    world.page_jumps("/nowhere/a.md", 0, 7);
+    world.jump(1);
+    assert_eq!(world.at(), (1, 7), "nothing ahead to go to");
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 0));
+}
+
+#[test]
+fn should_skip_a_closed_buffer_when_walking_the_jumplist() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.page_jumps("/nowhere/b.md", 0, 3);
+    world.open("/nowhere/c.md");
+    world.run(BufferCommand::Delete {
+        target: Some(BufferTarget::Number(2)),
+        force: false,
+    });
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 0), "b's entries are skipped");
+}
+
+#[test]
+fn should_record_a_buffer_switch_as_a_jump() {
+    let mut world = World::new();
+    world.first.borrow_mut().position = block(6);
+    world.open("/nowhere/b.md");
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 6));
+    assert_eq!(world.first.borrow().restored, vec![block(6)]);
+}
+
+#[test]
+fn should_not_record_the_alternate_switch_of_a_jump_itself() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    let before = world.buffers.jumps().entries().len();
+    world.jump(-1);
+    world.jump(1);
+    assert_eq!(
+        world.buffers.jumps().entries().len(),
+        before + 1,
+        "only `here`"
+    );
+}
+
+#[test]
+fn should_list_jumps_with_the_cursor_marked_and_go_to_the_chosen_one() {
+    let mut world = World::new();
+    world.page_jumps("/nowhere/a.md", 0, 5);
+    world.open("/nowhere/b.md");
+    world.run(BufferCommand::List(ListKind::Jumps));
+    let lists = world.log("/nowhere/b.md").borrow().lists.clone();
+    let list = lists.last().unwrap();
+    let labels: Vec<&str> = list.rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, vec!["   2  a", "   1  a"]);
+    assert_eq!(list.rows[1].detail.as_deref(), Some("block 6"));
+    world
+        .buffers
+        .handle(WindowRequest::Chose(ListKind::Jumps, 0), &mut world.factory);
+    assert_eq!(world.at(), (1, 0));
+}
+
+#[test]
+fn should_empty_the_jumplist_on_clearjumps() {
+    let mut world = World::new();
+    world.page_jumps("/nowhere/a.md", 0, 5);
+    world.run(BufferCommand::ClearJumps);
+    assert!(world.buffers.jumps().entries().is_empty());
+    world.jump(-1);
+    assert_eq!(world.at(), (1, 5), "nowhere to go");
 }

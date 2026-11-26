@@ -64,6 +64,9 @@ pub enum Action {
     Quit,
     /// Switch to the alternate buffer (vim's `ctrl+^`).
     AlternateBuffer,
+    /// Back and forward through the jumplist (vim's `ctrl+o`, `ctrl+i`).
+    JumpBack,
+    JumpForward,
     Help,
     Clear,
     /// A digit on a focused question. Not remappable: digits are counts
@@ -120,6 +123,9 @@ const TABLE: &[(Action, &str, &str)] = &[
         "alternate_buffer",
         "f6, ctrl+^, ctrl+6",
     ),
+    // `tab` is a key of its own here, not ctrl+i, and stays unbound.
+    (Action::JumpBack, "jump_back", "ctrl+o"),
+    (Action::JumpForward, "jump_forward", "ctrl+i"),
     (Action::Help, "help", "?"),
     (Action::Clear, "clear", "escape"),
 ];
@@ -995,6 +1001,14 @@ mod tests {
         );
         assert_eq!(press(&mut map, "f6", 1), Resolved::Unbound);
         assert_eq!(press(&mut map, "ctrl+^", 2), Resolved::Unbound);
+    }
+
+    #[test]
+    fn should_bind_ctrl_o_and_ctrl_i_to_the_jumplist_and_leave_tab_alone() {
+        let mut map = map();
+        assert_eq!(press(&mut map, "ctrl+o", 0), action(Action::JumpBack));
+        assert_eq!(press(&mut map, "ctrl+i", 0), action(Action::JumpForward));
+        assert_eq!(press(&mut map, "tab", 0), Resolved::Unbound);
     }
 
     #[test]
