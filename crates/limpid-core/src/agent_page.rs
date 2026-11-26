@@ -41,15 +41,14 @@ fn markdown_for(kind: &str, turns: &[(usize, &Turn)]) -> String {
 }
 
 pub fn first_line(source: &str) -> String {
-    source
+    let line = source
         .lines()
         .map(|line| line.trim_start_matches('#').trim())
         .map(|line| line.trim_matches(['*', '_', '`', '>', '#', ' ']))
+        .map(crate::page_meta::clean_title)
         .find(|line| !line.is_empty())
-        .unwrap_or("Response")
-        .chars()
-        .take(80)
-        .collect()
+        .unwrap_or_else(|| "Response".to_owned());
+    crate::page_meta::shorten(&line, 80)
 }
 
 pub fn build(

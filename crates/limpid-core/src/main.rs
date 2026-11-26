@@ -205,6 +205,11 @@ struct PageMeta {
     title: String,
     #[serde(default)]
     feedback_sock: Option<String>,
+    /// Working directory and branch the session was in when the page was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
 }
 
 fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
@@ -270,6 +275,7 @@ fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error
         return Err("Codex transcript belongs to a different session".into());
     }
     let turns = limpid_core::codex::parse_rollout(&input);
+    let cwd = limpid_core::page_meta::transcript_context(&source).0;
     write_agent_page(
         "codex",
         &turns.turns,
@@ -278,6 +284,7 @@ fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error
         Some(identity),
         Some(source),
         None,
+        cwd,
         paths,
     )
 }
@@ -413,6 +420,16 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
         }
         _ => return Err("unsupported agent".into()),
     };
+    // The hook runs in the agent's working directory unless it says otherwise.
+    let cwd = value
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|dir| dir.to_string_lossy().into_owned())
+        });
     write_agent_page(
         agent,
         &turns,
@@ -421,6 +438,7 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
         session,
         source,
         feedback_sock,
+        cwd,
         paths,
     )
 }
@@ -472,6 +490,9 @@ fn transcript(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn 
         }
         _ => return Err(USAGE.into()),
     };
+    let cwd = source
+        .as_deref()
+        .and_then(|path| limpid_core::page_meta::transcript_context(path).0);
     write_agent_page(
         agent,
         &turns,
@@ -480,6 +501,7 @@ fn transcript(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn 
         session,
         source,
         feedback_sock,
+        cwd,
         paths,
     )
 }
@@ -493,6 +515,7 @@ fn write_agent_page(
     session_id: Option<String>,
     source: Option<PathBuf>,
     feedback_sock: Option<String>,
+    cwd: Option<String>,
     paths: &Paths,
 ) -> Result<(), Box<dyn Error>> {
     let settings = load_settings(paths)?;
@@ -527,6 +550,10 @@ fn write_agent_page(
             source,
             title: page.title.clone(),
             feedback_sock,
+            branch: cwd
+                .as_deref()
+                .and_then(|cwd| limpid_core::page_meta::git_branch(Path::new(cwd))),
+            cwd,
         })?,
     )?;
     println!("{}", destination.display());

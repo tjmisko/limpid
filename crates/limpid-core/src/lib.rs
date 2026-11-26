@@ -7,6 +7,7 @@ pub mod highlight;
 pub mod html;
 pub mod math;
 pub mod opencode;
+pub mod page_meta;
 pub mod paths;
 pub mod pi;
 pub mod recent;
