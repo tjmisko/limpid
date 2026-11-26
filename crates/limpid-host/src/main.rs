@@ -176,6 +176,9 @@ fn open_request(
     {
         return Err("handoff target must be a local HTML file".into());
     }
+    if let Err(error) = limpid_core::recent::record(&paths(), &path) {
+        eprintln!("limpid-host: could not record recent file: {error}");
+    }
     let source_backed = if request.source_backed {
         "&source-backed=1"
     } else {

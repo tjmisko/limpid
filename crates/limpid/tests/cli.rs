@@ -347,8 +347,12 @@ fn missing_markdown_fails_fast() {
 }
 
 #[test]
-fn missing_target_and_help_report_usage() {
-    let missing = Command::new(env!("CARGO_BIN_EXE_limpid")).output().unwrap();
+fn missing_export_target_and_help_report_usage() {
+    let missing = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .arg("--out")
+        .arg("out.html")
+        .output()
+        .unwrap();
     assert!(!missing.status.success());
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("usage"),

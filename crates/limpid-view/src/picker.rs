@@ -1,0 +1,1424 @@
+use crate::{
+    nav::{
+        keymap::KeyInput,
+        yank::{Paste, SystemClipboard},
+    },
+    paint::{Canvas, Rect},
+    text::{Fonts, Span, TextBlock, TextStyle},
+    theme::{Color, Theme},
+    window::{Page, PointerEvent},
+};
+use limpid_core::{paths::Paths, recent, transport::Scheme};
+use std::{
+    cell::RefCell,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    rc::Rc,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    time::Duration,
+};
+use winit::{
+    event::{ElementState, KeyEvent, MouseButton},
+    keyboard::ModifiersState,
+};
+
+const PANEL_WIDTH: f32 = 880.0;
+const PANEL_MARGIN: f32 = 36.0;
+const MAX_RESULTS: usize = 200;
+const SEARCH_LIMIT: usize = 20_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PickerScope {
+    #[default]
+    RecentFirst,
+    All,
+    RecentOnly,
+}
+
+impl PickerScope {
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "default" | "recent-first" => Ok(Self::RecentFirst),
+            "all" => Ok(Self::All),
+            "recent" | "recent-only" => Ok(Self::RecentOnly),
+            other => Err(format!(
+                "unknown picker mode {other:?}; use default, all or recent"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RecentFirst => "default",
+            Self::All => "all",
+            Self::RecentOnly => "recent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    None,
+    Cursor,
+    Text,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct QueryLine {
+    text: String,
+    cursor: usize,
+}
+
+impl QueryLine {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    fn insert(&mut self, typed: &str) -> bool {
+        let clean: String = typed
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect();
+        if clean.is_empty() {
+            return false;
+        }
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
+        true
+    }
+
+    fn paste(&mut self, pasted: &str) -> bool {
+        let folded = crate::nav::command::fold_lines(pasted, false);
+        self.insert(&folded)
+    }
+
+    fn backspace(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        let start = self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(at, _)| at);
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        true
+    }
+
+    fn delete(&mut self) -> bool {
+        let Some(end) = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map(|character| self.cursor + character.len_utf8())
+        else {
+            return false;
+        };
+        self.text.replace_range(self.cursor..end, "");
+        true
+    }
+
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.cursor];
+        let trimmed = before.trim_end_matches(char::is_whitespace).len();
+        if trimmed == 0 {
+            0
+        } else {
+            before[..trimmed]
+                .rfind(char::is_whitespace)
+                .map_or(0, |at| at + 1)
+        }
+    }
+
+    fn delete_word(&mut self) -> bool {
+        let start = self.word_start();
+        if start == self.cursor {
+            return false;
+        }
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        true
+    }
+
+    fn delete_to_start(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        self.text.replace_range(..self.cursor, "");
+        self.cursor = 0;
+        true
+    }
+
+    fn delete_to_end(&mut self) -> bool {
+        if self.cursor == self.text.len() {
+            return false;
+        }
+        self.text.truncate(self.cursor);
+        true
+    }
+
+    fn left(&mut self) -> bool {
+        let Some(start) = self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(at, _)| at)
+        else {
+            return false;
+        };
+        self.cursor = start;
+        true
+    }
+
+    fn right(&mut self) -> bool {
+        let Some(width) = self.text[self.cursor..].chars().next().map(char::len_utf8) else {
+            return false;
+        };
+        self.cursor += width;
+        true
+    }
+
+    fn word_left(&mut self) -> bool {
+        let start = self.word_start();
+        if start == self.cursor {
+            return false;
+        }
+        self.cursor = start;
+        true
+    }
+
+    fn word_right(&mut self) -> bool {
+        let mut at = self.cursor;
+        let mut in_word = false;
+        for (offset, character) in self.text[self.cursor..].char_indices() {
+            if character.is_whitespace() {
+                if in_word {
+                    at = self.cursor + offset;
+                    break;
+                }
+            } else {
+                in_word = true;
+                at = self.cursor + offset + character.len_utf8();
+            }
+        }
+        if at == self.cursor {
+            return false;
+        }
+        self.cursor = at;
+        true
+    }
+
+    fn home(&mut self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        self.cursor = 0;
+        true
+    }
+
+    fn end(&mut self) -> bool {
+        if self.cursor == self.text.len() {
+            return false;
+        }
+        self.cursor = self.text.len();
+        true
+    }
+
+    fn edit(&mut self, input: &KeyInput) -> Edit {
+        let chord = &input.chord;
+        if chord.ctrl {
+            return match chord.key.as_str() {
+                "a" | "home" => cursor_edit(self.home()),
+                "e" | "end" => cursor_edit(self.end()),
+                "b" => cursor_edit(self.left()),
+                "f" => cursor_edit(self.right()),
+                "h" | "backspace" => text_edit(self.backspace()),
+                "d" | "delete" => text_edit(self.delete()),
+                "k" => text_edit(self.delete_to_end()),
+                "u" => text_edit(self.delete_to_start()),
+                "w" => text_edit(self.delete_word()),
+                "left" => cursor_edit(self.word_left()),
+                "right" => cursor_edit(self.word_right()),
+                _ => Edit::None,
+            };
+        }
+        if chord.alt {
+            return match chord.key.as_str() {
+                "b" | "left" => cursor_edit(self.word_left()),
+                "f" | "right" => cursor_edit(self.word_right()),
+                "backspace" => text_edit(self.delete_word()),
+                _ => Edit::None,
+            };
+        }
+        match chord.key.as_str() {
+            "left" => cursor_edit(self.left()),
+            "right" => cursor_edit(self.right()),
+            "home" => cursor_edit(self.home()),
+            "end" => cursor_edit(self.end()),
+            "backspace" => text_edit(self.backspace()),
+            "delete" => text_edit(self.delete()),
+            _ => {
+                if input
+                    .text
+                    .as_deref()
+                    .is_some_and(|typed| self.insert(typed))
+                {
+                    Edit::Text
+                } else {
+                    Edit::None
+                }
+            }
+        }
+    }
+}
+
+fn text_edit(changed: bool) -> Edit {
+    if changed { Edit::Text } else { Edit::None }
+}
+
+fn cursor_edit(changed: bool) -> Edit {
+    if changed { Edit::Cursor } else { Edit::None }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    path: PathBuf,
+    label: String,
+    recent: bool,
+    positions: Vec<usize>,
+}
+
+pub fn fuzzy_score(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
+    if query.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let wanted: Vec<char> = query.chars().map(fold).collect();
+    let text: Vec<char> = candidate.chars().collect();
+    let folded: Vec<char> = text.iter().copied().map(fold).collect();
+    let mut positions = Vec::with_capacity(wanted.len());
+    let mut at = 0;
+    for want in wanted {
+        let offset = folded.get(at..)?.iter().position(|found| *found == want)?;
+        let found = at + offset;
+        positions.push(found);
+        at = found + 1;
+    }
+    let mut score = 0i64;
+    let mut previous = None;
+    for (order, &position) in positions.iter().enumerate() {
+        score += 12;
+        if let Some(previous) = previous {
+            let gap = position.saturating_sub(previous + 1);
+            if gap == 0 {
+                score += 18;
+            } else {
+                score -= gap.min(30) as i64;
+            }
+        }
+        let boundary = position == 0
+            || text
+                .get(position - 1)
+                .is_none_or(|previous| !previous.is_alphanumeric());
+        if boundary {
+            score += 24;
+        }
+        if order == positions.len() - 1
+            && text
+                .get(position + 1)
+                .is_none_or(|next| !next.is_alphanumeric())
+        {
+            score += 8;
+        }
+        previous = Some(position);
+    }
+    score -= text.len() as i64 / 8;
+    Some((score, positions))
+}
+
+fn fold(character: char) -> char {
+    character.to_lowercase().next().unwrap_or(character)
+}
+
+fn relative_label(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    let under_root = path
+        .strip_prefix(root)
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty());
+    let under_home = home.and_then(|home| {
+        path.strip_prefix(home)
+            .ok()
+            .filter(|path| !path.as_os_str().is_empty())
+    });
+    match (under_root, under_home) {
+        (Some(relative), _) => relative.display().to_string(),
+        (None, Some(relative)) => format!("~/{}", relative.display()),
+        (None, None) => path.display().to_string(),
+    }
+}
+
+fn fit(label: &str, max_chars: usize) -> String {
+    let count = label.chars().count();
+    if count <= max_chars || max_chars < 2 {
+        return label.to_owned();
+    }
+    let tail: String = label
+        .chars()
+        .skip(count - (max_chars - 1))
+        .collect::<String>();
+    format!("…{tail}")
+}
+
+fn capture_files(root: PathBuf) -> Vec<PathBuf> {
+    let files = capture_with_rg(&root).unwrap_or_else(|| walk_files(&root));
+    let mut files: Vec<PathBuf> = files
+        .into_iter()
+        .filter(|path| recent::is_openable(path) && path.is_file())
+        .take(SEARCH_LIMIT)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn capture_with_rg(root: &Path) -> Option<Vec<PathBuf>> {
+    let mut command = Command::new("rg");
+    command
+        .arg("--files")
+        .arg("--null")
+        .arg("--hidden")
+        .arg("--glob")
+        .arg("!.git")
+        .arg("--iglob")
+        .arg("*.md")
+        .arg("--iglob")
+        .arg("*.markdown")
+        .arg("--iglob")
+        .arg("*.mdown")
+        .arg("--iglob")
+        .arg("*.mkdn")
+        .arg("--iglob")
+        .arg("*.html")
+        .arg("--iglob")
+        .arg("*.htm")
+        .current_dir(root);
+    let output = command.output().ok()?;
+    if !output.status.success() && output.status.code() != Some(1) {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| root.join(String::from_utf8_lossy(name).as_ref()))
+            .collect(),
+    )
+}
+
+fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    walk(root, &mut files, 0);
+    files
+}
+
+fn shaped(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    size: f32,
+    line: f32,
+    text: &str,
+    color: Color,
+) -> TextBlock {
+    let mut block = TextBlock::new(fonts, size, line);
+    block.set_text(fonts, text, TextStyle::mono(color), &theme.families);
+    block.set_width(fonts, None);
+    block
+}
+
+fn extent(block: &TextBlock) -> f32 {
+    block
+        .glyphs()
+        .map(|glyph| glyph.x + glyph.width)
+        .fold(0.0, f32::max)
+}
+
+fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
+    if files.len() >= SEARCH_LIMIT || depth > 16 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if files.len() >= SEARCH_LIMIT {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        if path.is_dir() {
+            walk(&path, files, depth + 1);
+        } else if recent::is_openable(&path) {
+            files.push(path);
+        }
+    }
+}
+
+pub struct PickerChild {
+    child: Child,
+}
+
+impl Drop for PickerChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+impl PickerChild {
+    pub fn start(scope: PickerScope, scheme: Scheme, root: &Path) -> Result<Self, String> {
+        let sibling = std::env::current_exe()
+            .map_err(|error| error.to_string())?
+            .with_file_name("limpid-view");
+        let executable = if sibling.exists() {
+            sibling
+        } else {
+            PathBuf::from("limpid-view")
+        };
+        let child = Command::new(executable)
+            .arg("--picker")
+            .arg("--picker-mode")
+            .arg(scope.as_str())
+            .arg(match scheme {
+                Scheme::Dark => "--dark",
+                Scheme::Light => "--light",
+            })
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("could not start the picker: {error}"))?;
+        Ok(Self { child })
+    }
+
+    pub fn poll(&mut self) -> Option<Result<Option<PathBuf>, String>> {
+        match self.child.try_wait() {
+            Ok(None) => None,
+            Ok(Some(status)) => {
+                let mut bytes = Vec::new();
+                if let Some(mut stdout) = self.child.stdout.take() {
+                    let _ = stdout.read_to_end(&mut bytes);
+                }
+                if !status.success() {
+                    return Some(Err(format!("the picker exited with {status}")));
+                }
+                let chosen = String::from_utf8_lossy(&bytes);
+                Some(Ok(chosen
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| PathBuf::from(line.trim_end_matches('\r')))))
+            }
+            Err(error) => Some(Err(error.to_string())),
+        }
+    }
+}
+
+pub fn open_selected(path: &Path) -> Result<(), String> {
+    let sibling = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .with_file_name("limpid");
+    let executable = if sibling.exists() {
+        sibling
+    } else {
+        PathBuf::from("limpid")
+    };
+    Command::new(executable)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("could not open {}: {error}", path.display()))
+}
+
+pub struct PickerPage {
+    root: PathBuf,
+    home: Option<PathBuf>,
+    theme: Theme,
+    fonts: Rc<RefCell<Fonts>>,
+    scope: PickerScope,
+    query: QueryLine,
+    recent: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    files_rx: Option<Receiver<Vec<PathBuf>>>,
+    entries: Vec<Entry>,
+    selected: usize,
+    scroll: usize,
+    rows: Vec<(Rect, usize)>,
+    pointer: Option<(f32, f32)>,
+    hover: Option<usize>,
+    modifiers: ModifiersState,
+    done: Box<dyn FnMut(Option<PathBuf>)>,
+    finished: bool,
+}
+
+impl PickerPage {
+    pub fn new(
+        root: PathBuf,
+        scope: PickerScope,
+        theme: Theme,
+        fonts: Rc<RefCell<Fonts>>,
+        done: Box<dyn FnMut(Option<PathBuf>)>,
+    ) -> Self {
+        let paths = Paths {
+            home: limpid_platform::dirs::home(),
+            config: limpid_platform::dirs::config(),
+            cache: limpid_platform::dirs::cache(),
+            data: limpid_platform::dirs::data(),
+        };
+        let recent = recent::load(&paths);
+        let files_rx = if scope == PickerScope::RecentOnly {
+            None
+        } else {
+            let (sender, receiver) = mpsc::channel();
+            let scan_root = root.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(capture_files(scan_root));
+            });
+            Some(receiver)
+        };
+        let home = paths.home;
+        let mut picker = Self {
+            root,
+            home,
+            theme,
+            fonts,
+            scope,
+            query: QueryLine::default(),
+            recent,
+            files: Vec::new(),
+            files_rx,
+            entries: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            rows: Vec::new(),
+            pointer: None,
+            hover: None,
+            modifiers: ModifiersState::empty(),
+            done,
+            finished: false,
+        };
+        picker.rebuild();
+        picker
+    }
+
+    fn label(&self, path: &Path) -> String {
+        relative_label(path, &self.root, self.home.as_deref())
+    }
+
+    fn rebuild(&mut self) {
+        let query = self.query.text().trim();
+        let mut entries = Vec::new();
+        if query.is_empty() {
+            let files = match self.scope {
+                PickerScope::RecentFirst if self.recent.is_empty() => true,
+                PickerScope::RecentFirst => false,
+                PickerScope::All => true,
+                PickerScope::RecentOnly => false,
+            };
+            if files {
+                entries.extend(self.files.iter().take(MAX_RESULTS).map(|path| Entry {
+                    path: path.clone(),
+                    label: self.label(path),
+                    recent: false,
+                    positions: Vec::new(),
+                }));
+            } else {
+                entries.extend(self.recent.iter().map(|path| Entry {
+                    path: path.clone(),
+                    label: self.label(path),
+                    recent: true,
+                    positions: Vec::new(),
+                }));
+            }
+        } else {
+            let mut scored = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let recent = self.recent.iter().map(|path| (path, true));
+            let files = self
+                .files
+                .iter()
+                .filter(|_| self.scope != PickerScope::RecentOnly)
+                .map(|path| (path, false));
+            for (path, is_recent) in recent.chain(files) {
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                let label = self.label(path);
+                let Some((mut score, positions)) = fuzzy_score(query, &label) else {
+                    continue;
+                };
+                if is_recent {
+                    score += 240;
+                }
+                scored.push((
+                    score,
+                    Entry {
+                        path: path.clone(),
+                        label,
+                        recent: is_recent,
+                        positions,
+                    },
+                ));
+            }
+            scored.sort_by(|left, right| {
+                right
+                    .0
+                    .cmp(&left.0)
+                    .then_with(|| left.1.label.cmp(&right.1.label))
+            });
+            entries.extend(scored.into_iter().take(MAX_RESULTS).map(|(_, entry)| entry));
+        }
+        self.entries = entries;
+        self.selected = 0;
+        self.scroll = 0;
+        self.hover = None;
+        self.rows.clear();
+    }
+
+    fn move_by(&mut self, delta: isize) -> bool {
+        if self.entries.is_empty() || delta == 0 {
+            return false;
+        }
+        let last = self.entries.len() - 1;
+        let next = (self.selected as isize + delta).clamp(0, last as isize) as usize;
+        if next == self.selected {
+            return false;
+        }
+        self.selected = next;
+        true
+    }
+
+    fn choose(&mut self) -> bool {
+        if self.finished {
+            return false;
+        }
+        let path = self
+            .entries
+            .get(self.selected)
+            .map(|entry| entry.path.clone());
+        self.finish(path);
+        false
+    }
+
+    fn cancel(&mut self) -> bool {
+        if self.finished {
+            return false;
+        }
+        self.finish(None);
+        false
+    }
+
+    fn finish(&mut self, path: Option<PathBuf>) {
+        self.finished = true;
+        (self.done)(path);
+    }
+
+    fn paint_row(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        entry: &Entry,
+        selected: bool,
+        scale: f32,
+    ) {
+        let mut fonts = self.fonts.borrow_mut();
+        let size = (self.theme.font_size * 0.92 * scale).max(11.0 * scale);
+        let line = size * 1.35;
+        let label_width = rect.w - 72.0 * scale;
+        let max_chars = (label_width / (size * 0.62)).max(4.0) as usize;
+        let fitted = fit(&entry.label, max_chars);
+        let highlighted = fitted == entry.label && !entry.positions.is_empty();
+        let base = if selected {
+            self.theme.strong
+        } else {
+            self.theme.ink
+        };
+        let accent = if selected {
+            self.theme.teal
+        } else {
+            self.theme.amber
+        };
+        let y = rect.y + (rect.h - line) / 2.0;
+        if highlighted {
+            let chars: Vec<char> = entry.label.chars().collect();
+            let matches: std::collections::BTreeSet<usize> =
+                entry.positions.iter().copied().collect();
+            let mut pieces: Vec<(String, TextStyle)> = Vec::new();
+            let mut current = String::new();
+            let mut in_match = false;
+            for (at, character) in chars.iter().enumerate() {
+                let matched = matches.contains(&at);
+                if matched != in_match && !current.is_empty() {
+                    pieces.push((
+                        std::mem::take(&mut current),
+                        TextStyle::mono(if in_match { accent } else { base }),
+                    ));
+                }
+                in_match = matched;
+                current.push(*character);
+            }
+            if !current.is_empty() {
+                pieces.push((
+                    current,
+                    TextStyle::mono(if in_match { accent } else { base }),
+                ));
+            }
+            let spans: Vec<Span> = pieces
+                .iter()
+                .map(|(text, style)| Span {
+                    text,
+                    style: *style,
+                })
+                .collect();
+            let mut block = TextBlock::new(&mut fonts, size, line);
+            block.set_spans(
+                &mut fonts,
+                &spans,
+                TextStyle::mono(base),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            canvas.draw_text(&mut fonts, &block, rect.x + 12.0 * scale, y, base);
+        } else {
+            let mut block = TextBlock::new(&mut fonts, size, line);
+            block.set_text(
+                &mut fonts,
+                &fitted,
+                TextStyle::mono(base),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            canvas.draw_text(&mut fonts, &block, rect.x + 12.0 * scale, y, base);
+        }
+        if entry.recent {
+            let tag = "recent";
+            let mut block = TextBlock::new(&mut fonts, size * 0.82, line);
+            block.set_text(
+                &mut fonts,
+                tag,
+                TextStyle::sans(self.theme.muted),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            let width = block
+                .glyphs()
+                .map(|glyph| glyph.x + glyph.width)
+                .fold(0.0, f32::max);
+            canvas.draw_text(
+                &mut fonts,
+                &block,
+                rect.right() - width - 12.0 * scale,
+                y,
+                self.theme.muted,
+            );
+        }
+    }
+}
+
+impl Page for PickerPage {
+    fn title(&self) -> String {
+        "limpid".into()
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let width = canvas.width() as f32;
+        let height = canvas.height() as f32;
+        canvas.clear(self.theme.bg);
+        let panel_width = (width - 2.0 * PANEL_MARGIN * scale)
+            .min(PANEL_WIDTH * scale)
+            .max(240.0 * scale);
+        let panel_height = (height - 2.0 * PANEL_MARGIN * scale).max(160.0 * scale);
+        let panel = Rect::new(
+            ((width - panel_width) / 2.0).max(0.0),
+            ((height - panel_height) / 2.0).max(0.0),
+            panel_width,
+            panel_height,
+        );
+        canvas.fill_rounded_rect(panel, 10.0 * scale, self.theme.surface);
+        canvas.stroke_rounded_rect(panel, 10.0 * scale, 1.0 * scale, self.theme.rule);
+
+        let pad = 24.0 * scale;
+        let title_size = self.theme.font_size * 1.2 * scale;
+        let title_line = title_size * 1.25;
+        let mut fonts = self.fonts.borrow_mut();
+        let mut title = TextBlock::new(&mut fonts, title_size, title_line);
+        title.set_text(
+            &mut fonts,
+            "Open a page",
+            TextStyle::sans(self.theme.strong).bold(),
+            &self.theme.families,
+        );
+        title.set_width(&mut fonts, None);
+        canvas.draw_text(
+            &mut fonts,
+            &title,
+            panel.x + pad,
+            panel.y + pad * 0.75,
+            self.theme.strong,
+        );
+
+        let hint_size = self.theme.font_size * 0.8 * scale;
+        let mut hint = TextBlock::new(&mut fonts, hint_size, hint_size * 1.4);
+        hint.set_text(
+            &mut fonts,
+            "type to search · ↑↓ move · enter open · esc cancel",
+            TextStyle::sans(self.theme.muted),
+            &self.theme.families,
+        );
+        hint.set_width(&mut fonts, None);
+        let hint_width = hint
+            .glyphs()
+            .map(|glyph| glyph.x + glyph.width)
+            .fold(0.0, f32::max);
+        canvas.draw_text(
+            &mut fonts,
+            &hint,
+            (panel.right() - pad - hint_width).max(panel.x + pad),
+            panel.y + pad * 0.9,
+            self.theme.muted,
+        );
+        drop(fonts);
+
+        let search = Rect::new(
+            panel.x + pad,
+            panel.y + pad * 0.75 + title_line + 18.0 * scale,
+            panel.w - 2.0 * pad,
+            44.0 * scale,
+        );
+        canvas.fill_rounded_rect(search, 7.0 * scale, self.theme.raised);
+        canvas.stroke_rounded_rect(search, 7.0 * scale, 1.0 * scale, self.theme.rule);
+        let search_size = self.theme.font_size * 1.02 * scale;
+        let search_line = search_size * 1.35;
+        let search_y = search.y + (search.h - search_line) / 2.0;
+        let mut fonts = self.fonts.borrow_mut();
+        let mut prompt = TextBlock::new(&mut fonts, search_size, search_line);
+        prompt.set_text(
+            &mut fonts,
+            "› ",
+            TextStyle::mono(self.theme.teal).bold(),
+            &self.theme.families,
+        );
+        prompt.set_width(&mut fonts, None);
+        canvas.draw_text(
+            &mut fonts,
+            &prompt,
+            search.x + 12.0 * scale,
+            search_y,
+            self.theme.teal,
+        );
+        let prompt_width = prompt
+            .glyphs()
+            .map(|glyph| glyph.x + glyph.width)
+            .fold(0.0, f32::max);
+        let query_x = search.x + 12.0 * scale + prompt_width;
+        let room = (search.right() - 12.0 * scale - query_x).max(0.0);
+        let text = self.query.text();
+        if text.is_empty() {
+            let hint = shaped(
+                &mut fonts,
+                &self.theme,
+                search_size,
+                search_line,
+                "Type to search…",
+                self.theme.faint,
+            );
+            canvas.draw_text(&mut fonts, &hint, query_x, search_y, self.theme.faint);
+            let caret = Rect::new(
+                query_x,
+                search_y + search_line * 0.12,
+                2.0 * scale,
+                search_line * 0.8,
+            );
+            canvas.fill_rect(caret, self.theme.teal);
+        } else {
+            let cursor = self.query.cursor();
+            let mut before = &text[..cursor];
+            let mut before_block = shaped(
+                &mut fonts,
+                &self.theme,
+                search_size,
+                search_line,
+                before,
+                self.theme.ink,
+            );
+            while extent(&before_block) > room && !before.is_empty() {
+                let at = before
+                    .char_indices()
+                    .nth(1)
+                    .map_or(before.len(), |(at, _)| at);
+                before = &before[at..];
+                before_block = shaped(
+                    &mut fonts,
+                    &self.theme,
+                    search_size,
+                    search_line,
+                    before,
+                    self.theme.ink,
+                );
+            }
+            canvas.draw_text(&mut fonts, &before_block, query_x, search_y, self.theme.ink);
+            let caret_x = query_x + extent(&before_block);
+            let after_room = (room - extent(&before_block) - 2.0 * scale).max(0.0);
+            let mut after = &text[cursor..];
+            let mut after_block = shaped(
+                &mut fonts,
+                &self.theme,
+                search_size,
+                search_line,
+                after,
+                self.theme.ink,
+            );
+            while extent(&after_block) > after_room && !after.is_empty() {
+                let at = after.char_indices().next_back().map_or(0, |(at, _)| at);
+                after = &after[..at];
+                after_block = shaped(
+                    &mut fonts,
+                    &self.theme,
+                    search_size,
+                    search_line,
+                    after,
+                    self.theme.ink,
+                );
+            }
+            if !after.is_empty() {
+                canvas.draw_text(
+                    &mut fonts,
+                    &after_block,
+                    caret_x + 2.0 * scale,
+                    search_y,
+                    self.theme.ink,
+                );
+            }
+            let caret = Rect::new(
+                caret_x,
+                search_y + search_line * 0.12,
+                2.0 * scale,
+                search_line * 0.8,
+            );
+            canvas.fill_rect(caret, self.theme.teal);
+        }
+        drop(fonts);
+
+        let footer_height = 28.0 * scale;
+        let list = Rect::new(
+            search.x,
+            search.bottom() + 12.0 * scale,
+            search.w,
+            (panel.bottom() - pad - footer_height - 12.0 * scale - search.bottom()).max(0.0),
+        );
+        let row_height = (self.theme.font_size * 1.8 * scale).max(22.0 * scale);
+        let visible = ((list.h / row_height).floor() as usize).max(1);
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        }
+        if self.selected >= self.scroll + visible {
+            self.scroll = self.selected + 1 - visible;
+        }
+        self.rows.clear();
+        if self.entries.is_empty() {
+            let message = if self.query.is_empty() {
+                match self.scope {
+                    PickerScope::RecentOnly => "No recent files.",
+                    PickerScope::All if self.files_rx.is_some() => "Looking for files…",
+                    PickerScope::All => "No files.",
+                    PickerScope::RecentFirst
+                        if self.recent.is_empty() && self.files_rx.is_some() =>
+                    {
+                        "Looking for files…"
+                    }
+                    PickerScope::RecentFirst => "No recent files. Type to search this directory.",
+                }
+            } else {
+                "No matches."
+            };
+            let mut fonts = self.fonts.borrow_mut();
+            let size = self.theme.font_size * 0.95 * scale;
+            let mut block = TextBlock::new(&mut fonts, size, size * 1.4);
+            block.set_text(
+                &mut fonts,
+                message,
+                TextStyle::sans(self.theme.muted),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            canvas.draw_text(
+                &mut fonts,
+                &block,
+                list.x + 12.0 * scale,
+                list.y + row_height * 0.4,
+                self.theme.muted,
+            );
+        } else {
+            for (visible_at, entry) in self
+                .entries
+                .iter()
+                .enumerate()
+                .skip(self.scroll)
+                .take(visible)
+            {
+                let row = Rect::new(
+                    list.x,
+                    list.y + (visible_at - self.scroll) as f32 * row_height,
+                    list.w,
+                    row_height - 2.0 * scale,
+                );
+                let selected = visible_at == self.selected;
+                if selected {
+                    canvas.fill_rounded_rect(row, 5.0 * scale, self.theme.selection);
+                    canvas.fill_rect(
+                        Rect::new(row.x, row.y + 3.0 * scale, 3.0 * scale, row.h - 6.0 * scale),
+                        self.theme.teal,
+                    );
+                } else if self.hover == Some(visible_at) {
+                    canvas.fill_rounded_rect(row, 5.0 * scale, self.theme.raised);
+                }
+                self.paint_row(canvas, row, entry, selected, scale);
+                self.rows.push((row, visible_at));
+            }
+        }
+
+        let status_size = self.theme.font_size * 0.78 * scale;
+        let mut fonts = self.fonts.borrow_mut();
+        let mut status = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
+        let total = if self.scope == PickerScope::RecentOnly {
+            self.recent.len()
+        } else {
+            self.files.len()
+        };
+        let left = if self.query.is_empty() {
+            match self.scope {
+                PickerScope::RecentOnly => format!("{} recent", self.recent.len()),
+                PickerScope::All if self.files_rx.is_some() => "searching".to_owned(),
+                PickerScope::All => format!("{} files", self.files.len()),
+                PickerScope::RecentFirst if self.recent.is_empty() && self.files_rx.is_some() => {
+                    "searching".to_owned()
+                }
+                PickerScope::RecentFirst if self.recent.is_empty() => {
+                    format!("{} files", self.files.len())
+                }
+                PickerScope::RecentFirst => format!("{} recent", self.recent.len()),
+            }
+        } else {
+            format!(
+                "{} match{} of {} file{}",
+                self.entries.len(),
+                if self.entries.len() == 1 { "" } else { "es" },
+                total,
+                if total == 1 { "" } else { "s" }
+            )
+        };
+        status.set_text(
+            &mut fonts,
+            &left,
+            TextStyle::sans(self.theme.muted),
+            &self.theme.families,
+        );
+        status.set_width(&mut fonts, None);
+        canvas.draw_text(
+            &mut fonts,
+            &status,
+            panel.x + pad,
+            panel.bottom() - pad * 0.7 - status_size * 1.4,
+            self.theme.muted,
+        );
+        let root = self.root.display().to_string();
+        let mut right = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
+        right.set_text(
+            &mut fonts,
+            &root,
+            TextStyle::sans(self.theme.faint),
+            &self.theme.families,
+        );
+        right.set_width(&mut fonts, None);
+        let right_width = right
+            .glyphs()
+            .map(|glyph| glyph.x + glyph.width)
+            .fold(0.0, f32::max);
+        canvas.draw_text(
+            &mut fonts,
+            &right,
+            (panel.right() - pad - right_width).max(panel.x + pad),
+            panel.bottom() - pad * 0.7 - status_size * 1.4,
+            self.theme.faint,
+        );
+    }
+
+    fn key(&mut self, event: &KeyEvent) -> bool {
+        if event.state != ElementState::Pressed {
+            return false;
+        }
+        let Some(input) = KeyInput::from_winit(&event.logical_key, self.modifiers) else {
+            return false;
+        };
+        let chord = &input.chord;
+        if chord.ctrl {
+            match chord.key.as_str() {
+                "n" => return self.move_by(1),
+                "p" => return self.move_by(-1),
+                "c" | "q" => return self.cancel(),
+                "v" if !chord.alt => {
+                    let mut paste = SystemClipboard;
+                    let Ok(text) = paste.paste() else {
+                        return false;
+                    };
+                    if !self.query.paste(&text) {
+                        return false;
+                    }
+                    self.rebuild();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match chord.key.as_str() {
+            "escape" => self.cancel(),
+            "enter" => self.choose(),
+            "up" => self.move_by(-1),
+            "down" => self.move_by(1),
+            "tab" if chord.shift => self.move_by(-1),
+            "tab" => self.move_by(1),
+            _ => match self.query.edit(&input) {
+                Edit::Text => {
+                    self.rebuild();
+                    true
+                }
+                Edit::Cursor => true,
+                Edit::None => false,
+            },
+        }
+    }
+
+    fn modifiers_changed(&mut self, modifiers: ModifiersState) {
+        self.modifiers = modifiers;
+    }
+
+    fn pointer(&mut self, event: PointerEvent) -> bool {
+        match event {
+            PointerEvent::Moved { x, y } => {
+                self.pointer = Some((x, y));
+                let hover = self
+                    .rows
+                    .iter()
+                    .find(|(rect, _)| {
+                        x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                    })
+                    .map(|(_, index)| *index);
+                if hover != self.hover {
+                    self.hover = hover;
+                    true
+                } else {
+                    false
+                }
+            }
+            PointerEvent::Wheel { lines } => self.move_by(if lines > 0.0 { 1 } else { -1 }),
+            PointerEvent::Button {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+            } => {
+                let Some((x, y)) = self.pointer else {
+                    return false;
+                };
+                let Some((_, index)) = self.rows.iter().find(|(rect, _)| {
+                    x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+                }) else {
+                    return false;
+                };
+                self.selected = *index;
+                self.choose()
+            }
+            PointerEvent::Cancel => {
+                let changed = self.hover.is_some();
+                self.pointer = None;
+                self.hover = None;
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    fn wants_ticks(&self) -> bool {
+        self.files_rx.is_some()
+    }
+
+    fn tick(&mut self) -> bool {
+        let Some(receiver) = &self.files_rx else {
+            return false;
+        };
+        match receiver.try_recv() {
+            Ok(files) => {
+                self.files = files;
+                self.files_rx = None;
+                self.rebuild();
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.files_rx = None;
+                self.rebuild();
+                true
+            }
+        }
+    }
+
+    fn tick_period(&self) -> Duration {
+        Duration::from_millis(30)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_match_a_query_as_a_subsequence() {
+        let (_, positions) = fuzzy_score("rdme", "README.md").unwrap();
+        assert_eq!(positions, vec![0, 3, 4, 5]);
+        assert!(fuzzy_score("xyz", "README.md").is_none());
+    }
+
+    #[test]
+    fn should_prefer_consecutive_and_boundary_matches() {
+        let (good, _) = fuzzy_score("src", "src/main.rs").unwrap();
+        let (scattered, _) = fuzzy_score("src", "some-random-code.rs").unwrap();
+        assert!(good > scattered, "{good} <= {scattered}");
+    }
+
+    #[test]
+    fn should_match_without_case() {
+        assert!(fuzzy_score("README", "readme.md").is_some());
+        assert!(fuzzy_score("readme", "README.md").is_some());
+    }
+
+    #[test]
+    fn should_shorten_a_long_label_from_the_left() {
+        assert_eq!(fit("short.md", 20), "short.md");
+        assert_eq!(fit("a/very/long/path/file.md", 12), "…ath/file.md");
+    }
+
+    #[test]
+    fn should_prefer_a_path_inside_the_root_over_one_inside_home() {
+        let root = Path::new("/home/me/project");
+        let home = Path::new("/home/me");
+        assert_eq!(
+            relative_label(Path::new("/home/me/project/notes.md"), root, Some(home)),
+            "notes.md"
+        );
+        assert_eq!(
+            relative_label(Path::new("/home/me/other/notes.md"), root, Some(home)),
+            "~/other/notes.md"
+        );
+    }
+
+    fn test_page(done: Box<dyn FnMut(Option<PathBuf>)>) -> PickerPage {
+        let mut page = PickerPage {
+            root: PathBuf::from("/tmp"),
+            home: None,
+            theme: Theme::dark(),
+            fonts: Rc::new(RefCell::new(Fonts::new())),
+            scope: PickerScope::RecentFirst,
+            query: QueryLine::default(),
+            recent: vec![PathBuf::from("/tmp/b.md"), PathBuf::from("/tmp/a.md")],
+            files: Vec::new(),
+            files_rx: None,
+            entries: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            rows: Vec::new(),
+            pointer: None,
+            hover: None,
+            modifiers: ModifiersState::empty(),
+            done,
+            finished: false,
+        };
+        page.rebuild();
+        page
+    }
+
+    #[test]
+    fn should_filter_the_recent_list_when_typing() {
+        let mut page = test_page(Box::new(|_| {}));
+        assert_eq!(page.entries.len(), 2);
+        page.query.insert("a");
+        page.rebuild();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].label, "a.md");
+    }
+
+    #[test]
+    fn should_open_the_selected_recent_file() {
+        let chosen = Rc::new(RefCell::new(None));
+        let selected = chosen.clone();
+        let mut page = test_page(Box::new(move |path| *selected.borrow_mut() = path));
+        page.move_by(1);
+        page.choose();
+        assert_eq!(*chosen.borrow(), Some(PathBuf::from("/tmp/a.md")));
+    }
+
+    fn key(name: &str) -> KeyInput {
+        KeyInput::named(name)
+    }
+
+    #[test]
+    fn should_edit_the_query_at_the_cursor() {
+        let mut line = QueryLine::default();
+        line.insert("foo bar");
+        assert_eq!(line.cursor(), 7);
+        assert_eq!(line.edit(&key("home")), Edit::Cursor);
+        assert_eq!(line.cursor(), 0);
+        assert_eq!(line.edit(&key("ctrl+e")), Edit::Cursor);
+        assert_eq!(line.cursor(), 7);
+        assert_eq!(line.edit(&key("alt+b")), Edit::Cursor);
+        assert_eq!(line.cursor(), 4);
+        assert!(line.insert("!"));
+        assert_eq!(line.text(), "foo !bar");
+        assert_eq!(line.edit(&key("ctrl+backspace")), Edit::Text);
+        assert_eq!(line.text(), "foo bar");
+        assert_eq!(line.cursor(), 4);
+        assert_eq!(line.edit(&key("ctrl+w")), Edit::Text);
+        assert_eq!(line.text(), "bar");
+        assert_eq!(line.cursor(), 0);
+    }
+
+    #[test]
+    fn should_move_and_delete_by_words_in_the_query() {
+        let mut line = QueryLine::default();
+        line.insert("one two three");
+        assert_eq!(line.edit(&key("ctrl+left")), Edit::Cursor);
+        assert_eq!(line.cursor(), 8);
+        assert_eq!(line.edit(&key("ctrl+left")), Edit::Cursor);
+        assert_eq!(line.cursor(), 4);
+        assert_eq!(line.edit(&key("ctrl+right")), Edit::Cursor);
+        assert_eq!(line.cursor(), 7);
+        assert_eq!(line.edit(&key("ctrl+k")), Edit::Text);
+        assert_eq!(line.text(), "one two");
+        assert_eq!(line.edit(&key("ctrl+u")), Edit::Text);
+        assert_eq!(line.text(), "");
+        assert_eq!(line.cursor(), 0);
+    }
+}

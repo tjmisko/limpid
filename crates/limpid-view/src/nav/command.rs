@@ -7,6 +7,12 @@ use crate::{
     theme::{Color, Theme},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickScope {
+    All,
+    Recent,
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -24,6 +30,8 @@ pub enum Command {
     Export,
     /// `:!cmd`, run by the user's shell.
     Shell(String),
+    Open,
+    Recent,
     /// An empty line.
     Empty,
     Unknown(String),
@@ -42,13 +50,16 @@ pub fn parse(line: &str) -> Command {
         "qa" | "qall" => Command::QuitAll,
         "w" | "write" => Command::Write,
         "export" => Command::Export,
+        "open" => Command::Open,
+        "recent" => Command::Recent,
         "wq" | "x" => Command::WriteQuit,
         other => Command::Unknown(other.to_owned()),
     }
 }
 
 /// What the prompt shows while it is empty.
-pub const COMMAND_PLACEHOLDER: &str = "q    w    wq    export    q!    qa    !cmd";
+pub const COMMAND_PLACEHOLDER: &str =
+    "q    w    wq    export    open    recent    q!    qa    !cmd";
 
 /// The text being typed on a prompt line. Edits happen at the end of the line
 /// only, as in a shell without cursor keys.
@@ -234,6 +245,8 @@ mod tests {
         assert_eq!(parse("w"), Command::Write);
         assert_eq!(parse("wq"), Command::WriteQuit);
         assert_eq!(parse("export"), Command::Export);
+        assert_eq!(parse("open"), Command::Open);
+        assert_eq!(parse("recent"), Command::Recent);
     }
 
     #[test]

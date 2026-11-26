@@ -8,7 +8,8 @@ use limpid_view::{
     cli::{self, Args, Snapshot},
     feedback::{Feedback, host::EditorHost},
     nav::CloseKind,
-    page::{Closer, DocPage, SharedFonts, load::Waker, mode_for},
+    page::{Closer, DocPage, SharedFonts, load::Waker, mode_for, theme_for},
+    picker::PickerPage,
     serve::{self, Request},
     snapshot::{render, write_png},
     text::Fonts,
@@ -47,6 +48,9 @@ fn run() -> Result<(), String> {
     if let Some(snapshot) = &args.snapshot {
         return run_snapshot(&args, snapshot, &settings, &fonts);
     }
+    if args.picker {
+        return run_picker(args, &settings, fonts);
+    }
     run_windows(args, settings, fonts)
 }
 
@@ -69,6 +73,48 @@ fn run_snapshot(
     let mut page = DocPage::open(target, settings, args.scheme, fonts.clone())?.with_chrome(chrome);
     let image = render(&mut page, snapshot.width, snapshot.height, snapshot.scale)?;
     write_png(&snapshot.out, &image)
+}
+
+fn run_picker(args: Args, settings: &Settings, fonts: SharedFonts) -> Result<(), String> {
+    let test_class = std::env::var("LIMPID_WINDOW_CLASS")
+        .ok()
+        .filter(|class| !class.is_empty());
+    let config = WindowConfig {
+        class: test_class
+            .clone()
+            .unwrap_or_else(|| WindowConfig::default().class),
+        ..WindowConfig::default()
+    };
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let proxy = event_loop.create_proxy();
+    let root = std::env::current_dir().map_err(|error| error.to_string())?;
+    let theme = theme_for(settings, args.scheme);
+    let done = Box::new(move |path: Option<PathBuf>| {
+        if let Some(path) = path {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{}", path.display());
+            let _ = stdout.flush();
+        }
+        let _ = proxy.send_event(UserEvent::CloseAll);
+    });
+    let page = PickerPage::new(root, args.picker_scope, theme, fonts, done);
+    let factory: PageFactory = Box::new(|_| Err("picker mode cannot open handoffs".into()));
+    let mut app = App::new(factory, config, true).with_initial_page(Box::new(page));
+    event_loop
+        .run_app(&mut app)
+        .map_err(|error| error.to_string())
+}
+
+fn recent_path(request: &Handoff) -> &Path {
+    request.source.as_deref().unwrap_or(&request.path)
+}
+
+fn record_recent(request: &Handoff) -> Result<(), String> {
+    limpid_core::recent::record(&limpid_view::paths::paths(), recent_path(request))
+        .map_err(|error| error.to_string())
 }
 
 /// A file named on the command line is its own source: replies and comments
@@ -178,6 +224,9 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
             .with_feedback(feedback)
             .with_closer(Box::new(WindowCloser::new(factory_proxy.clone())));
         let watched = WatchedPage::new(page, request.path.clone(), &settings).with_mode(mode);
+        if let Err(error) = record_recent(request) {
+            eprintln!("limpid-view: could not record recent file: {error}");
+        }
         Ok(Box::new(watched) as Box<dyn Page>)
     });
 
@@ -246,6 +295,24 @@ mod tests {
         assert_eq!(handoff.path, PathBuf::from("/tmp/notes.md"));
         assert_eq!(handoff.source.as_deref(), Some(Path::new("/tmp/notes.md")));
         assert_eq!(handoff.source_hash, None, "Feedback fills the hash in");
+    }
+
+    #[test]
+    fn should_record_the_source_file_when_a_handoff_has_one() {
+        let request = Handoff {
+            path: "/cache/page.md".into(),
+            theme: Scheme::Dark,
+            pane: None,
+            source: Some("/work/notes.md".into()),
+            source_hash: None,
+            source_backed: true,
+        };
+        assert_eq!(recent_path(&request), Path::new("/work/notes.md"));
+        let cached = Handoff {
+            source: None,
+            ..request
+        };
+        assert_eq!(recent_path(&cached), Path::new("/cache/page.md"));
     }
 
     #[test]

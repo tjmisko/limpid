@@ -1,5 +1,5 @@
 use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
-use limpid_core::{paths::Paths, render, settings::Settings};
+use limpid_core::{paths::Paths, recent, render, settings::Settings};
 use limpid_platform::ipc;
 use std::{
     error::Error,
@@ -233,7 +233,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] <file.md | page.html | ->"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->]\n       limpid with no target opens the recent-file picker"
                 );
                 return Ok(());
             }
@@ -249,7 +249,14 @@ fn run() -> Result<(), Box<dyn Error>> {
             _ => return Err("only one target is allowed".into()),
         }
     }
-    let mut target = target.ok_or("missing target; use --help for usage")?;
+    let mut target = match target {
+        Some(target) => target,
+        None if out.is_some() => return Err("missing target; use --help for usage".into()),
+        None => match pick_file(scheme)? {
+            Some(path) => path.into_os_string(),
+            None => return Ok(()),
+        },
+    };
     let mut generated = false;
     if target == "codex" {
         let sibling = std::env::current_exe()?.with_file_name("limpid-core");
@@ -367,6 +374,7 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
         let mut stdin = child.stdin.take().ok_or("viewer has no stdin")?;
         serde_json::to_writer(&mut stdin, &handoff)?;
         stdin.write_all(b"\n")?;
+        record_opened(&opening.target);
         return Ok(());
     }
     let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
@@ -374,7 +382,54 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
     let mut child = launch_viewer(opening.viewer, &socket, opening.scheme)?;
     wait_socket(opening.viewer, &socket, &mut child)?;
     limpid_core::transport::send(&socket, &handoff)?;
+    record_opened(&opening.target);
     Ok(())
+}
+
+fn record_opened(target: &Target) {
+    let path = match target {
+        Target::Markdown(path) => path,
+        Target::Html { path, .. } => path,
+        Target::Stdin => return,
+    };
+    if let Err(error) = recent::record(&paths(), path) {
+        eprintln!("limpid: could not record recent file: {error}");
+    }
+}
+
+fn pick_file(scheme: Scheme) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let sibling = std::env::current_exe()?.with_file_name("limpid-view");
+    let executable = if sibling.exists() {
+        sibling
+    } else {
+        PathBuf::from("limpid-view")
+    };
+    let output = Command::new(executable)
+        .arg("--picker")
+        .arg(scheme_flag(scheme))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "limpid-view is not installed; run install.sh".to_owned()
+            } else {
+                format!("could not start the picker: {error}")
+            }
+        })?;
+    if !output.status.success() {
+        return Err(format!("the picker exited with {}", output.status).into());
+    }
+    Ok(picked_path(&output.stdout))
+}
+
+fn picked_path(bytes: &[u8]) -> Option<PathBuf> {
+    let chosen = String::from_utf8_lossy(bytes);
+    chosen
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| PathBuf::from(line.trim_end_matches('\r')))
 }
 
 /// The native viewer reads the Markdown itself. A file named on the command
@@ -883,6 +938,20 @@ mod tests {
         assert!(newest.exists());
         assert!(!middle.exists(), "the protected page uses one of the slots");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_take_the_first_nonempty_line_when_reading_the_picker_result() {
+        assert_eq!(picked_path(b""), None);
+        assert_eq!(picked_path(b"\n  \n"), None);
+        assert_eq!(
+            picked_path(b"/tmp/a.md\n/tmp/b.md\n"),
+            Some(PathBuf::from("/tmp/a.md"))
+        );
+        assert_eq!(
+            picked_path(b"/tmp/a.md\r\n"),
+            Some(PathBuf::from("/tmp/a.md"))
+        );
     }
 
     #[test]

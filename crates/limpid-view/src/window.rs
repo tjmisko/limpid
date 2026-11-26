@@ -195,6 +195,7 @@ pub struct App {
     context: Option<Context<OwnedDisplayHandle>>,
     ever_opened: bool,
     exit_on_failed_open: bool,
+    initial_page: Option<Box<dyn Page>>,
 }
 
 impl App {
@@ -208,11 +209,25 @@ impl App {
             context: None,
             ever_opened: false,
             exit_on_failed_open,
+            initial_page: None,
         }
+    }
+
+    pub fn with_initial_page(mut self, page: Box<dyn Page>) -> Self {
+        self.initial_page = Some(page);
+        self
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop, request: &Handoff) -> Result<(), String> {
         let page = (self.factory)(request)?;
+        self.open_page(event_loop, page)
+    }
+
+    pub fn open_page(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        page: Box<dyn Page>,
+    ) -> Result<(), String> {
         #[cfg(unix)]
         let class = self.config.class.clone();
         let title = page.title();
@@ -268,7 +283,14 @@ impl App {
 }
 
 impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(page) = self.initial_page.take()
+            && let Err(error) = self.open_page(event_loop, page)
+        {
+            eprintln!("limpid-view: {error}");
+            event_loop.exit();
+        }
+    }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {

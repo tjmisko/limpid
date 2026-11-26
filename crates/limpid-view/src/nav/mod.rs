@@ -20,7 +20,7 @@ use crate::{
     paint::Rect,
     theme::{Color, Theme},
 };
-use command::{Command, LineEditor};
+use command::{Command, LineEditor, PickScope};
 use cursor::{Align, Cursor, Env, StopKind, collect_stops};
 use keymap::{Action, KeyInput, Keymap, Resolved};
 use limpid_core::doc::Doc;
@@ -75,6 +75,7 @@ pub enum Request {
     ToggleRail,
     /// `:!cmd`: run `cmd` in the user's shell.
     Shell(String),
+    Pick(PickScope),
 }
 
 /// What a key press did.
@@ -843,6 +844,8 @@ impl Nav {
                 }
             }
             Command::Shell(command) => out.requests.push(Request::Shell(command)),
+            Command::Open => out.requests.push(Request::Pick(PickScope::All)),
+            Command::Recent => out.requests.push(Request::Pick(PickScope::Recent)),
             Command::Unknown(name) => self.flash(format!("Not a command: :{name}"), now_ms),
         }
     }
@@ -1540,6 +1543,19 @@ mod tests {
         world.typed("q!");
         let outcome = world.press("enter");
         assert_eq!(outcome.requests, vec![Request::Close(CloseKind::Window)]);
+    }
+
+    #[test]
+    fn should_ask_for_the_picker_when_running_open_and_recent() {
+        let mut world = World::new("a\n", 600.0);
+        world.press(":");
+        world.typed("open");
+        let outcome = world.press("enter");
+        assert_eq!(outcome.requests, vec![Request::Pick(PickScope::All)]);
+        world.press(":");
+        world.typed("recent");
+        let outcome = world.press("enter");
+        assert_eq!(outcome.requests, vec![Request::Pick(PickScope::Recent)]);
     }
 
     #[test]

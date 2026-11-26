@@ -1,11 +1,11 @@
 //! Command-line parsing for `limpid-view`.
 
-use crate::snapshot::parse_size;
+use crate::{picker::PickerScope, snapshot::parse_size};
 use limpid_core::transport::Scheme;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: limpid-view [--dark|--light] [--separate] [--socket PATH] \
-[--snapshot WxH [--scale S] --out FILE.png] TARGET";
+[--picker [--picker-mode MODE]] [--snapshot WxH [--scale S] --out FILE.png] TARGET";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -19,6 +19,8 @@ pub struct Snapshot {
 pub struct Args {
     pub scheme: Scheme,
     pub separate: bool,
+    pub picker: bool,
+    pub picker_scope: PickerScope,
     pub socket: Option<PathBuf>,
     pub snapshot: Option<Snapshot>,
     pub target: Option<PathBuf>,
@@ -27,6 +29,8 @@ pub struct Args {
 pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut scheme = Scheme::Dark;
     let mut separate = false;
+    let mut picker = false;
+    let mut picker_scope = PickerScope::default();
     let mut socket = None;
     let mut size = None;
     let mut scale = None;
@@ -43,6 +47,11 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Args, String
             "--dark" => scheme = Scheme::Dark,
             "--light" => scheme = Scheme::Light,
             "--separate" => separate = true,
+            "--picker" => picker = true,
+            "--picker-mode" => {
+                picker = true;
+                picker_scope = PickerScope::parse(&value("--picker-mode")?)?;
+            }
             "--socket" => socket = Some(PathBuf::from(value("--socket")?)),
             "--snapshot" => {
                 let text = value("--snapshot")?;
@@ -84,9 +93,14 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Args, String
     if snapshot.is_some() && socket.is_some() {
         return Err("--socket does not apply to --snapshot".into());
     }
+    if picker && (snapshot.is_some() || target.is_some()) {
+        return Err("--picker does not take a target".into());
+    }
     Ok(Args {
         scheme,
         separate,
+        picker,
+        picker_scope,
         socket,
         snapshot,
         target,
@@ -105,7 +119,13 @@ mod tests {
     fn should_default_to_dark_with_no_target_when_given_no_arguments() {
         let args = parse_words("").unwrap();
         assert_eq!(args.scheme, Scheme::Dark);
-        assert!(!args.separate && args.snapshot.is_none() && args.target.is_none());
+        assert!(
+            !args.separate
+                && !args.picker
+                && args.picker_scope == PickerScope::RecentFirst
+                && args.snapshot.is_none()
+                && args.target.is_none()
+        );
     }
 
     #[test]
@@ -160,5 +180,24 @@ mod tests {
         let args = parse_words("--socket /run/x.sock --separate").unwrap();
         assert_eq!(args.socket, Some("/run/x.sock".into()));
         assert!(args.separate);
+    }
+
+    #[test]
+    fn should_parse_a_picker_request_when_no_target_is_given() {
+        let args = parse_words("--picker --light").unwrap();
+        assert!(args.picker);
+        assert_eq!(args.picker_scope, PickerScope::RecentFirst);
+        assert_eq!(args.scheme, Scheme::Light);
+        assert!(args.target.is_none());
+        assert!(parse_words("--picker notes.md").is_err());
+        assert_eq!(
+            parse_words("--picker-mode all").unwrap().picker_scope,
+            PickerScope::All
+        );
+        assert_eq!(
+            parse_words("--picker-mode recent").unwrap().picker_scope,
+            PickerScope::RecentOnly
+        );
+        assert!(parse_words("--picker-mode nope").is_err());
     }
 }

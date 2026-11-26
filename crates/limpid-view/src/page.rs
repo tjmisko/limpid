@@ -14,6 +14,7 @@ use crate::{
     nav::{
         ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request,
         ZoomStep,
+        command::PickScope,
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
@@ -21,6 +22,7 @@ use crate::{
         yank::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard},
     },
     paint::Canvas,
+    picker::{self, PickerChild, PickerScope},
     shell::{self, Shell},
     text::Fonts,
     theme::Theme,
@@ -133,6 +135,8 @@ const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How often a page with a `:!` command running looks for its output.
 const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+const PICKER_POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 /// Names each `:!` output page, so two that finish together do not collide.
 static SHELL_PAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -257,6 +261,7 @@ pub struct DocPage {
     loader: Loader,
     /// `:!` commands running in the user's shell.
     shell: Shell,
+    picker: Option<PickerChild>,
     /// The first document has not arrived yet; the page shows its background.
     loading: bool,
     /// Parses made on the calling thread (the loader counts the others).
@@ -508,6 +513,7 @@ impl DocPage {
             reveal_cursor: false,
             loader: Loader::new(Mode::File, settings),
             shell: Shell::default(),
+            picker: None,
             loading: false,
             sync_parses: 1,
         };
@@ -1007,6 +1013,7 @@ impl DocPage {
             Request::Zoom(step) => self.zoom_by(step),
             Request::ToggleRail => self.toggle_rail(),
             Request::Shell(command) => self.start_shell(&command),
+            Request::Pick(scope) => self.start_picker(scope),
         }
     }
 
@@ -1014,6 +1021,47 @@ impl DocPage {
     fn start_shell(&mut self, command: &str) {
         self.shell.start(command);
         self.flash(format!("!{command}"));
+    }
+
+    fn start_picker(&mut self, scope: PickScope) {
+        if self.picker.is_some() {
+            return;
+        }
+        let scope = match scope {
+            PickScope::All => PickerScope::All,
+            PickScope::Recent => PickerScope::RecentOnly,
+        };
+        let root = std::env::current_dir().unwrap_or_else(|_| {
+            self.path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("/"))
+        });
+        match PickerChild::start(scope, self.theme.scheme, &root) {
+            Ok(picker) => self.picker = Some(picker),
+            Err(error) => self.flash(format!("Could not open the picker: {error}")),
+        }
+    }
+
+    fn poll_picker(&mut self) -> bool {
+        let Some(picker) = self.picker.as_mut() else {
+            return false;
+        };
+        let Some(result) = picker.poll() else {
+            return false;
+        };
+        self.picker = None;
+        match result {
+            Ok(Some(path)) => {
+                if let Err(error) = picker::open_selected(&path) {
+                    self.flash(error);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.flash(error),
+        }
+        true
     }
 
     /// Open a page for every shell command that has finished.
@@ -1422,6 +1470,7 @@ impl Page for DocPage {
         self.drag_scroll_delta() != 0.0
             || self.loader.busy()
             || self.shell.busy()
+            || self.picker.is_some()
             || self
                 .feedback
                 .as_ref()
@@ -1446,12 +1495,16 @@ impl Page for DocPage {
         if self.shell.busy() {
             return feedback_period.min(SHELL_POLL_INTERVAL);
         }
+        if self.picker.is_some() {
+            return feedback_period.min(PICKER_POLL_INTERVAL);
+        }
         feedback_period
     }
 
     fn tick(&mut self) -> bool {
         let mut changed = self.poll_loaded();
         changed |= self.poll_shell();
+        changed |= self.poll_picker();
         let delta = self.drag_scroll_delta();
         if delta != 0.0 {
             changed |= self.scroll_by(delta);
