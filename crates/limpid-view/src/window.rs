@@ -61,6 +61,13 @@ pub trait Page {
     fn tick_period(&self) -> Duration {
         TICK_INTERVAL
     }
+    /// A page this window should show in place of the current one, as when
+    /// the picker chooses a file. The window asks after each event and tick.
+    fn take_navigation(&mut self) -> Option<Handoff> {
+        None
+    }
+    /// The page asked for by [`Page::take_navigation`] could not be opened.
+    fn navigation_failed(&mut self, _message: String) {}
 }
 
 /// A pointer event, in device pixels from the top-left of the canvas.
@@ -140,6 +147,24 @@ struct OpenWindow {
 }
 
 impl OpenWindow {
+    /// Swap in the page the current one asked for, when it asked for one.
+    fn navigate(&mut self, factory: &mut PageFactory) {
+        let Some(handoff) = self.page.take_navigation() else {
+            return;
+        };
+        match factory(&handoff) {
+            Ok(page) => {
+                self.page = page;
+                self.sync_title();
+                self.request_redraw();
+            }
+            Err(error) => {
+                self.page.navigation_failed(error);
+                self.request_redraw();
+            }
+        }
+    }
+
     fn request_redraw(&mut self) {
         if self.redraw_queued {
             return;
@@ -329,6 +354,7 @@ impl ApplicationHandler<UserEvent> for App {
                 open.sync_title();
                 open.request_redraw();
             }
+            open.navigate(&mut self.factory);
             let period = open.page.tick_period();
             next_wake = Some(next_wake.map_or(period, |soonest| soonest.min(period)));
         }
@@ -361,6 +387,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if changed {
                     open.request_redraw();
                 }
+                open.navigate(&mut self.factory);
                 open.window.set_cursor(open.page.cursor_icon());
                 self.reap_closing(event_loop);
             }
@@ -384,6 +411,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if open.page.pointer(PointerEvent::Button { button, state }) {
                     open.request_redraw();
                 }
+                open.navigate(&mut self.factory);
                 open.window.set_cursor(open.page.cursor_icon());
             }
             WindowEvent::Focused(false) => {

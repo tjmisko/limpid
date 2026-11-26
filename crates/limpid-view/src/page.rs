@@ -22,7 +22,7 @@ use crate::{
         yank::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard},
     },
     paint::Canvas,
-    picker::{self, PickerChild, PickerScope},
+    picker::{self, PickerPage, PickerScope},
     shell::{self, Shell},
     text::Fonts,
     theme::Theme,
@@ -130,8 +130,6 @@ const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How often a page with a `:!` command running looks for its output.
 const SHELL_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-const PICKER_POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 /// Names each `:!` output page, so two that finish together do not collide.
 static SHELL_PAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -267,7 +265,13 @@ pub struct DocPage {
     loader: Loader,
     /// `:!` commands running in the user's shell.
     shell: Shell,
-    picker: Option<PickerChild>,
+    /// `:open` and `:recent`: the picker, drawn over this document.
+    overlay: Option<PickerPage>,
+    /// Where the overlay leaves what was chosen (`Some(None)` is a dismissal).
+    overlay_outcome: Rc<RefCell<Option<Option<PathBuf>>>>,
+    /// A page to show in this window in place of the document; the window
+    /// takes it with [`Page::take_navigation`].
+    navigation: Option<Handoff>,
     /// The first document has not arrived yet; the page shows its background.
     loading: bool,
     /// Parses made on the calling thread (the loader counts the others).
@@ -520,7 +524,9 @@ impl DocPage {
             reveal_cursor: false,
             loader: Loader::new(Mode::File, settings),
             shell: Shell::default(),
-            picker: None,
+            overlay: None,
+            overlay_outcome: Rc::new(RefCell::new(None)),
+            navigation: None,
             loading: false,
             sync_parses: 1,
         };
@@ -1053,7 +1059,7 @@ impl DocPage {
     }
 
     fn start_picker(&mut self, scope: PickScope) {
-        if self.picker.is_some() {
+        if self.overlay.is_some() {
             return;
         }
         let scope = match scope {
@@ -1067,30 +1073,61 @@ impl DocPage {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("/"))
         });
-        match PickerChild::start(scope, self.theme.scheme, &root) {
-            Ok(picker) => self.picker = Some(picker),
-            Err(error) => self.flash(format!("Could not open the picker: {error}")),
-        }
+        let outcome = self.overlay_outcome.clone();
+        let done = Box::new(move |chosen| *outcome.borrow_mut() = Some(chosen));
+        let mut overlay =
+            PickerPage::overlay(root, scope, self.theme.clone(), self.fonts.clone(), done);
+        overlay.modifiers_changed(self.modifiers);
+        self.overlay = Some(overlay);
     }
 
-    fn poll_picker(&mut self) -> bool {
-        let Some(picker) = self.picker.as_mut() else {
+    /// Take what the overlay chose, if it has finished: close it, and show
+    /// the chosen page in this window.
+    fn poll_overlay(&mut self) -> bool {
+        let Some(chosen) = self.overlay_outcome.borrow_mut().take() else {
             return false;
         };
-        let Some(result) = picker.poll() else {
-            return false;
-        };
-        self.picker = None;
-        match result {
-            Ok(Some(path)) => {
-                if let Err(error) = picker::open_selected(&path) {
-                    self.flash(error);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => self.flash(error),
+        self.overlay = None;
+        if let Some(path) = chosen {
+            self.open_here(&path);
         }
         true
+    }
+
+    /// Show `path` in this window instead of the document. Leaving a page is
+    /// closing it: edits are saved and feedback is sent, as for `:q`, and a
+    /// page that cannot close yet stays.
+    fn open_here(&mut self, path: &Path) {
+        let handoff = match picker::handoff_for(path, self.theme.scheme) {
+            Some(Ok(handoff)) => handoff,
+            Some(Err(error)) => {
+                self.flash(error);
+                return;
+            }
+            None => {
+                // Only the WebKit host shows this page, so it gets a window of its own.
+                if let Err(error) = picker::open_selected(path) {
+                    self.flash(error);
+                }
+                return;
+            }
+        };
+        if let Some(feedback) = self.feedback.clone() {
+            let result = feedback.borrow_mut().close();
+            let (done, message) = match result {
+                ActionResult::Done(message) | ActionResult::Nothing(message) => (true, message),
+                ActionResult::Pending(message) | ActionResult::Failed(message) => (false, message),
+                ActionResult::Unsupported => (false, "cannot close this page".to_owned()),
+            };
+            if !message.is_empty() {
+                self.flash(message);
+            }
+            self.sync_feedback();
+            if !done {
+                return;
+            }
+        }
+        self.navigation = Some(handoff);
     }
 
     /// Open a page for every shell command that has finished.
@@ -1246,6 +1283,101 @@ impl Page for DocPage {
     }
 
     fn paint(&mut self, canvas: &mut Canvas, scale: f32) {
+        self.paint_document(canvas, scale);
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.paint(canvas, scale);
+        }
+    }
+
+    fn key(&mut self, event: &KeyEvent) -> bool {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.key(event);
+            self.poll_overlay();
+            return true;
+        }
+        self.document_key(event)
+    }
+
+    fn modifiers_changed(&mut self, modifiers: ModifiersState) {
+        self.modifiers = modifiers;
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.modifiers_changed(modifiers);
+        }
+    }
+
+    fn pointer(&mut self, event: PointerEvent) -> bool {
+        if let Some(overlay) = self.overlay.as_mut() {
+            let changed = overlay.pointer(event);
+            return self.poll_overlay() || changed;
+        }
+        self.pointer_at(event, self.now_ms())
+    }
+
+    fn take_navigation(&mut self) -> Option<Handoff> {
+        self.navigation.take()
+    }
+
+    fn navigation_failed(&mut self, message: String) {
+        self.flash(format!("Could not open the page: {message}"));
+    }
+
+    fn cursor_icon(&self) -> winit::window::CursorIcon {
+        match &self.overlay {
+            Some(overlay) => overlay.cursor_icon(),
+            None => self.mouse_cursor(),
+        }
+    }
+
+    fn ime(&mut self, event: &Ime) -> bool {
+        if self.overlay.is_some() {
+            return false;
+        }
+        self.document_ime(event)
+    }
+
+    fn focus_lost(&mut self) {
+        if let Some(feedback) = self.feedback.clone() {
+            feedback.borrow_mut().focus_lost();
+            self.sync_feedback();
+        }
+    }
+
+    fn close_requested(&mut self) {
+        self.close_document();
+    }
+
+    fn closing(&self) -> bool {
+        self.closer.as_ref().is_some_and(|closer| closer.closing())
+    }
+
+    fn wants_ticks(&self) -> bool {
+        self.document_wants_ticks()
+            || self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.wants_ticks())
+    }
+
+    fn tick_period(&self) -> Duration {
+        let own = self.document_tick_period();
+        match &self.overlay {
+            Some(overlay) if overlay.wants_ticks() => own.min(overlay.tick_period()),
+            _ => own,
+        }
+    }
+
+    fn tick(&mut self) -> bool {
+        let mut changed = self.document_tick();
+        if let Some(overlay) = self.overlay.as_mut() {
+            changed |= overlay.tick();
+        }
+        changed |= self.poll_overlay();
+        changed
+    }
+}
+
+impl DocPage {
+    fn paint_document(&mut self, canvas: &mut Canvas, scale: f32) {
         self.viewport_width = canvas.width() as f32;
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -1413,7 +1545,7 @@ impl Page for DocPage {
         );
     }
 
-    fn key(&mut self, event: &KeyEvent) -> bool {
+    fn document_key(&mut self, event: &KeyEvent) -> bool {
         if event.state != ElementState::Pressed {
             return false;
         }
@@ -1427,19 +1559,7 @@ impl Page for DocPage {
             || left_mouse_mode
     }
 
-    fn modifiers_changed(&mut self, modifiers: ModifiersState) {
-        self.modifiers = modifiers;
-    }
-
-    fn pointer(&mut self, event: PointerEvent) -> bool {
-        self.pointer_at(event, self.now_ms())
-    }
-
-    fn cursor_icon(&self) -> winit::window::CursorIcon {
-        self.mouse_cursor()
-    }
-
-    fn ime(&mut self, event: &Ime) -> bool {
+    fn document_ime(&mut self, event: &Ime) -> bool {
         let switched = if matches!(event, Ime::Commit(_) | Ime::Preedit(_, _)) {
             self.keyboard_mode()
         } else {
@@ -1461,14 +1581,7 @@ impl Page for DocPage {
         }
     }
 
-    fn focus_lost(&mut self) {
-        if let Some(feedback) = self.feedback.clone() {
-            feedback.borrow_mut().focus_lost();
-            self.sync_feedback();
-        }
-    }
-
-    fn close_requested(&mut self) {
+    fn close_document(&mut self) {
         let Some(feedback) = self.feedback.clone() else {
             self.perform(Request::Close(CloseKind::Window));
             return;
@@ -1491,22 +1604,17 @@ impl Page for DocPage {
         self.sync_feedback();
     }
 
-    fn closing(&self) -> bool {
-        self.closer.as_ref().is_some_and(|closer| closer.closing())
-    }
-
-    fn wants_ticks(&self) -> bool {
+    fn document_wants_ticks(&self) -> bool {
         self.drag_scroll_delta() != 0.0
             || self.loader.busy()
             || self.shell.busy()
-            || self.picker.is_some()
             || self
                 .feedback
                 .as_ref()
                 .is_some_and(|feedback| feedback.borrow().wants_ticks())
     }
 
-    fn tick_period(&self) -> Duration {
+    fn document_tick_period(&self) -> Duration {
         if self.drag_scroll_delta() != 0.0 {
             return TICK_INTERVAL;
         }
@@ -1524,16 +1632,12 @@ impl Page for DocPage {
         if self.shell.busy() {
             return feedback_period.min(SHELL_POLL_INTERVAL);
         }
-        if self.picker.is_some() {
-            return feedback_period.min(PICKER_POLL_INTERVAL);
-        }
         feedback_period
     }
 
-    fn tick(&mut self) -> bool {
+    fn document_tick(&mut self) -> bool {
         let mut changed = self.poll_loaded();
         changed |= self.poll_shell();
-        changed |= self.poll_picker();
         let delta = self.drag_scroll_delta();
         if delta != 0.0 {
             changed |= self.scroll_by(delta);
@@ -3390,5 +3494,85 @@ mod tests {
         tick_until_loaded(&mut page);
         assert!(page.doc().source.contains("new"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn open_the_recent_overlay(page: &mut DocPage) {
+        press(page, ":");
+        type_line(page, "recent");
+        press(page, "enter");
+    }
+
+    #[test]
+    fn should_draw_the_picker_over_the_document_when_recent_is_run() {
+        let mut page = page("# Hello\n\nsome body text\n");
+        let before = paint(&mut page, 600, 400, 1.0);
+        open_the_recent_overlay(&mut page);
+        assert!(page.overlay.is_some());
+        let after = paint(&mut page, 600, 400, 1.0);
+        assert_ne!(before, after, "the panel is painted over the document");
+        assert!(page.take_navigation().is_none());
+    }
+
+    #[test]
+    fn should_show_the_chosen_page_in_this_window_when_the_overlay_picks_a_file() {
+        let chosen = scratch_file("pick-here", "# Picked\n");
+        let mut page = page("# Hello\n");
+        open_the_recent_overlay(&mut page);
+        *page.overlay_outcome.borrow_mut() = Some(Some(chosen.clone()));
+        assert!(page.poll_overlay());
+        assert!(page.overlay.is_none());
+        let handoff = page.take_navigation().expect("a page to show");
+        assert_eq!(handoff.path, chosen.canonicalize().unwrap());
+        assert_eq!(handoff.source.as_deref(), Some(handoff.path.as_path()));
+        assert!(handoff.source_backed);
+        assert!(page.take_navigation().is_none(), "asked for only once");
+        std::fs::remove_dir_all(chosen.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn should_keep_the_document_when_the_overlay_is_dismissed() {
+        let mut page = page("# Hello\n");
+        open_the_recent_overlay(&mut page);
+        *page.overlay_outcome.borrow_mut() = Some(None);
+        assert!(page.poll_overlay());
+        assert!(page.overlay.is_none());
+        assert!(page.take_navigation().is_none());
+    }
+
+    #[test]
+    fn should_report_the_error_and_stay_when_the_chosen_file_is_missing() {
+        let mut page = page("# Hello\n");
+        open_the_recent_overlay(&mut page);
+        *page.overlay_outcome.borrow_mut() = Some(Some(PathBuf::from("/no/such/page.md")));
+        page.poll_overlay();
+        assert!(page.take_navigation().is_none());
+    }
+
+    #[test]
+    fn should_show_the_chosen_page_when_the_current_one_has_no_feedback_to_send() {
+        let current = scratch_file("leave-clean", "# Current\n");
+        let next = scratch_file("leave-next", "# Next\n");
+        let page = DocPage::open_async(
+            &current,
+            &Settings::default(),
+            Scheme::Dark,
+            fonts(),
+            Mode::File,
+            None,
+        )
+        .unwrap();
+        let feedback = Feedback::new(
+            handoff_at(&current, Some(&current)),
+            page.title(),
+            &Settings::default(),
+        );
+        let mut page = page.with_feedback(feedback);
+        tick_until_loaded(&mut page);
+        open_the_recent_overlay(&mut page);
+        *page.overlay_outcome.borrow_mut() = Some(Some(next.clone()));
+        page.poll_overlay();
+        assert!(page.take_navigation().is_some());
+        std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(next.parent().unwrap()).unwrap();
     }
 }

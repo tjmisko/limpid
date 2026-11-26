@@ -13,14 +13,13 @@ use limpid_core::{
     page_meta::{self, PageInfo},
     paths::Paths,
     recent,
-    transport::Scheme,
+    transport::{Handoff, Scheme},
 };
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
-    io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     rc::Rc,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
@@ -514,65 +513,6 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-pub struct PickerChild {
-    child: Child,
-}
-
-impl Drop for PickerChild {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
-}
-
-impl PickerChild {
-    pub fn start(scope: PickerScope, scheme: Scheme, root: &Path) -> Result<Self, String> {
-        let sibling = std::env::current_exe()
-            .map_err(|error| error.to_string())?
-            .with_file_name("limpid-view");
-        let executable = if sibling.exists() {
-            sibling
-        } else {
-            PathBuf::from("limpid-view")
-        };
-        let child = Command::new(executable)
-            .arg("--picker")
-            .arg("--picker-mode")
-            .arg(scope.as_str())
-            .arg(match scheme {
-                Scheme::Dark => "--dark",
-                Scheme::Light => "--light",
-            })
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("could not start the picker: {error}"))?;
-        Ok(Self { child })
-    }
-
-    pub fn poll(&mut self) -> Option<Result<Option<PathBuf>, String>> {
-        match self.child.try_wait() {
-            Ok(None) => None,
-            Ok(Some(status)) => {
-                let mut bytes = Vec::new();
-                if let Some(mut stdout) = self.child.stdout.take() {
-                    let _ = stdout.read_to_end(&mut bytes);
-                }
-                if !status.success() {
-                    return Some(Err(format!("the picker exited with {status}")));
-                }
-                let chosen = String::from_utf8_lossy(&bytes);
-                Some(Ok(chosen
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .map(|line| PathBuf::from(line.trim_end_matches('\r')))))
-            }
-            Err(error) => Some(Err(error.to_string())),
-        }
-    }
-}
-
 pub fn open_selected(path: &Path) -> Result<(), String> {
     let sibling = std::env::current_exe()
         .map_err(|error| error.to_string())?
@@ -590,6 +530,52 @@ pub fn open_selected(path: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("could not open {}: {error}", path.display()))
+}
+
+/// What opening `path` in this window takes: the handoff `limpid <path>` would
+/// send. `None` for a page only the WebKit host can show (HTML with no
+/// Markdown beside it), which has to open in a window of its own.
+pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String>> {
+    let is_html = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+        });
+    let pane = std::env::var("WEZTERM_PANE").ok();
+    let describe = |error: std::io::Error, path: &Path| format!("{}: {error}", path.display());
+    if is_html {
+        // An agent page: its Markdown sidecar, with replies kept beside it.
+        let markdown = path.with_extension("md");
+        if !(markdown.is_file() && path.with_extension("meta.json").is_file()) {
+            return None;
+        }
+        return Some(
+            markdown
+                .canonicalize()
+                .map(|markdown| Handoff {
+                    path: markdown,
+                    theme: scheme,
+                    pane,
+                    source: None,
+                    source_hash: None,
+                    source_backed: false,
+                })
+                .map_err(|error| describe(error, &markdown)),
+        );
+    }
+    // A file is its own source: replies and comments are written into it.
+    let opened = std::fs::read(path)
+        .and_then(|bytes| Ok((bytes, path.canonicalize()?)))
+        .map(|(bytes, canonical)| Handoff {
+            path: canonical.clone(),
+            theme: scheme,
+            pane,
+            source: Some(canonical),
+            source_hash: Some(limpid_core::replies::source_hash(&bytes)),
+            source_backed: true,
+        });
+    Some(opened.map_err(|error| describe(error, path)))
 }
 
 pub struct PickerPage {
@@ -618,6 +604,8 @@ pub struct PickerPage {
     line: LineEditor,
     /// A message for the status slot, cleared by the next key.
     notice: Option<String>,
+    /// Painted over a document that stays visible, dimmed, behind the panel.
+    overlay: bool,
 }
 
 /// Where keys go. Escape leaves `Search` for `Normal`, as in the page view,
@@ -676,8 +664,23 @@ impl PickerPage {
             mode: PickerMode::Search,
             line: LineEditor::default(),
             notice: None,
+            overlay: false,
         };
         picker.rebuild();
+        picker
+    }
+
+    /// A picker drawn over the page it was opened from rather than in a
+    /// window of its own.
+    pub fn overlay(
+        root: PathBuf,
+        scope: PickerScope,
+        theme: Theme,
+        fonts: Rc<RefCell<Fonts>>,
+        done: Box<dyn FnMut(Option<PathBuf>)>,
+    ) -> Self {
+        let mut picker = Self::new(root, scope, theme, fonts, done);
+        picker.overlay = true;
         picker
     }
 
@@ -1202,7 +1205,15 @@ impl Page for PickerPage {
         };
         let width = canvas.width() as f32;
         let height = canvas.height() as f32;
-        canvas.clear(self.theme.bg);
+        if self.overlay {
+            let scrim = Color {
+                a: 200,
+                ..self.theme.bg
+            };
+            canvas.fill_rect(Rect::new(0.0, 0.0, width, height), scrim);
+        } else {
+            canvas.clear(self.theme.bg);
+        }
         let panel_width = (width - 2.0 * PANEL_MARGIN * scale)
             .min(PANEL_WIDTH * scale)
             .max(240.0 * scale);
@@ -1639,6 +1650,7 @@ mod tests {
             mode: PickerMode::Search,
             line: LineEditor::default(),
             notice: None,
+            overlay: false,
         };
         page.rebuild();
         page
@@ -1900,5 +1912,61 @@ mod tests {
         assert_eq!(line.edit(&key("ctrl+u")), Edit::Text);
         assert_eq!(line.text(), "");
         assert_eq!(line.cursor(), 0);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("limpid-picker-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn should_make_a_markdown_file_its_own_source_when_building_the_handoff() {
+        let dir = scratch("markdown");
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "# Notes\n").unwrap();
+        let handoff = handoff_for(&file, Scheme::Light).unwrap().unwrap();
+        let canonical = file.canonicalize().unwrap();
+        assert_eq!(handoff.path, canonical);
+        assert_eq!(handoff.source, Some(canonical));
+        assert!(handoff.source_hash.is_some());
+        assert!(handoff.source_backed);
+        assert_eq!(handoff.theme, Scheme::Light);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_open_the_markdown_beside_an_agent_page_when_the_page_is_html() {
+        let dir = scratch("agent");
+        std::fs::write(dir.join("claude-1.html"), "<p>x</p>").unwrap();
+        std::fs::write(dir.join("claude-1.md"), "x\n").unwrap();
+        std::fs::write(dir.join("claude-1.meta.json"), "{}").unwrap();
+        let handoff = handoff_for(&dir.join("claude-1.html"), Scheme::Dark)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            handoff.path,
+            dir.join("claude-1.md").canonicalize().unwrap()
+        );
+        assert_eq!(handoff.source, None);
+        assert!(!handoff.source_backed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_leave_html_without_markdown_to_a_window_of_its_own() {
+        let dir = scratch("host");
+        std::fs::write(dir.join("page.html"), "<p>x</p>").unwrap();
+        assert!(handoff_for(&dir.join("page.html"), Scheme::Dark).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_report_an_error_when_the_file_cannot_be_read() {
+        let error = handoff_for(Path::new("/no/such/notes.md"), Scheme::Dark)
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("/no/such/notes.md"), "{error}");
     }
 }

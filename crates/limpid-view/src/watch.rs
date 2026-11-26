@@ -11,7 +11,7 @@ use crate::{
     paint::Canvas,
     window::{Page, PointerEvent},
 };
-use limpid_core::{doc::Mode, replies::source_hash, settings::Settings};
+use limpid_core::{doc::Mode, replies::source_hash, settings::Settings, transport::Handoff};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -256,6 +256,14 @@ impl Page for WatchedPage {
 
     fn closing(&self) -> bool {
         self.page.closing()
+    }
+
+    fn take_navigation(&mut self) -> Option<Handoff> {
+        self.page.take_navigation()
+    }
+
+    fn navigation_failed(&mut self, message: String) {
+        self.page.navigation_failed(message);
     }
 
     fn wants_ticks(&self) -> bool {
