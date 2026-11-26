@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use limpid_core::{
+    doc::Mode,
     settings::{Settings, ZoomSetting},
     transport::{Handoff, Scheme},
 };
@@ -117,25 +118,39 @@ fn record_recent(request: &Handoff) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Saves each zoom the page settles on as the default for new windows.
-struct SavedZoom;
+/// Saves each zoom the page settles on as the default for new windows, and
+/// under the page's own file when it has a key.
+struct SavedZoom {
+    key: Option<PathBuf>,
+}
 
 impl ZoomMemory for SavedZoom {
     fn remember(&self, zoom: f32) {
-        if let Err(error) = limpid_core::zoom::save_default(&limpid_view::paths::paths(), zoom) {
+        let paths = limpid_view::paths::paths();
+        if let Err(error) = limpid_core::zoom::remember(&paths, self.key.as_deref(), zoom) {
             eprintln!("limpid-view: could not save zoom: {error}");
         }
     }
 }
 
 /// A fixed `view.zoom` starts every page there; otherwise the page starts at
-/// the remembered zoom, read now so new windows see the latest value.
-fn with_starting_zoom(page: DocPage, settings: &Settings) -> DocPage {
+/// its own remembered zoom, else the default, read now so new windows see the
+/// latest values.
+fn with_starting_zoom(
+    page: DocPage,
+    settings: &Settings,
+    request: &Handoff,
+    mode: Mode,
+) -> DocPage {
     if let ZoomSetting::Fixed(zoom) = settings.view.zoom {
         return page.with_zoom(zoom);
     }
-    let zoom = limpid_core::zoom::load_default(&limpid_view::paths::paths()).unwrap_or(1.0);
-    page.with_zoom(zoom).with_zoom_memory(Box::new(SavedZoom))
+    let paths = limpid_view::paths::paths();
+    let key = limpid_core::zoom::file_key(&paths, recent_path(request), mode);
+    let state = limpid_core::zoom::ZoomState::load(&paths);
+    let zoom = state.zoom_for(key.as_deref()).unwrap_or(1.0);
+    page.with_zoom(zoom)
+        .with_zoom_memory(Box::new(SavedZoom { key }))
 }
 
 /// A file named on the command line is its own source: replies and comments
@@ -241,7 +256,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         )?;
         let feedback =
             Feedback::new(request.clone(), page.title(), &settings).with_host(editor_host.clone());
-        let page = with_starting_zoom(page, &settings)
+        let page = with_starting_zoom(page, &settings, request, mode)
             .with_feedback(feedback)
             .with_closer(Box::new(WindowCloser::new(factory_proxy.clone())));
         let watched = WatchedPage::new(page, request.path.clone(), &settings).with_mode(mode);
