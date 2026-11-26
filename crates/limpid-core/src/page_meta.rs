@@ -38,19 +38,7 @@ pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
             .map(str::to_owned)
     };
     let session = text("session_id");
-    let mut cwd = text("cwd");
-    let mut branch = text("branch");
-    if cwd.is_none() {
-        let transcript = text("source")
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-            .or_else(|| find_claude_transcript(home?, session.as_deref()?));
-        if let Some(transcript) = transcript {
-            let (found_cwd, found_branch) = transcript_context(&transcript);
-            cwd = found_cwd;
-            branch = branch.or(found_branch);
-        }
-    }
+    let (cwd, branch) = recorded_context(&meta, home);
     Some(PageInfo {
         title,
         project: cwd.and_then(|cwd| project_name(Path::new(&cwd), home)),
@@ -61,8 +49,35 @@ pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
 
 /// The working directory of the agent session that wrote `page`: the meta
 /// file's `cwd`, else the session transcript's. `None` for a plain file.
-pub fn session_cwd(_page: &Path, _home: Option<&Path>) -> Option<PathBuf> {
-    todo!()
+pub fn session_cwd(page: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let bytes = std::fs::read(page.with_extension("meta.json")).ok()?;
+    let meta: Value = serde_json::from_slice(&bytes).ok()?;
+    recorded_context(&meta, home).0.map(PathBuf::from)
+}
+
+/// The `cwd` and branch of the session behind a meta file: as recorded, else
+/// read from the session transcript.
+fn recorded_context(meta: &Value, home: Option<&Path>) -> (Option<String>, Option<String>) {
+    let text = |key: &str| {
+        meta[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let cwd = text("cwd");
+    let branch = text("branch");
+    if cwd.is_some() {
+        return (cwd, branch);
+    }
+    let transcript = text("source")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .or_else(|| find_claude_transcript(home?, text("session_id")?.as_str()));
+    let Some(transcript) = transcript else {
+        return (None, branch);
+    };
+    let (found_cwd, found_branch) = transcript_context(&transcript);
+    (found_cwd, branch.or(found_branch))
 }
 
 /// Collapse whitespace and drop the markdown that survives in a stored title.
@@ -374,6 +389,50 @@ mod tests {
             transcript_context(&rollout),
             (Some("/work/app".into()), None)
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_read_session_cwd_when_meta_records_it() {
+        let dir = scratch("cwd-recorded");
+        fs::write(
+            dir.join("claude-1.meta.json"),
+            r#"{"cwd":"/work/app","session_id":"s"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            session_cwd(&dir.join("claude-1.md"), None),
+            Some(PathBuf::from("/work/app"))
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_read_session_cwd_from_transcript_when_meta_has_no_cwd_or_title() {
+        let home = scratch("cwd-transcript");
+        let projects = home.join(".claude/projects/-p");
+        fs::create_dir_all(&projects).unwrap();
+        fs::write(
+            projects.join("abc-1.jsonl"),
+            "{\"type\":\"user\",\"cwd\":\"/work/limpid\"}\n",
+        )
+        .unwrap();
+        fs::write(home.join("claude-1.meta.json"), r#"{"session_id":"abc-1"}"#).unwrap();
+        assert_eq!(
+            session_cwd(&home.join("claude-1.html"), Some(&home)),
+            Some(PathBuf::from("/work/limpid"))
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn should_return_no_session_cwd_when_meta_is_missing_or_unparseable() {
+        let dir = scratch("cwd-none");
+        assert_eq!(session_cwd(&dir.join("plain.md"), None), None);
+        fs::write(dir.join("bad.meta.json"), "{nope").unwrap();
+        assert_eq!(session_cwd(&dir.join("bad.md"), None), None);
+        fs::write(dir.join("empty.meta.json"), "{}").unwrap();
+        assert_eq!(session_cwd(&dir.join("empty.md"), None), None);
         let _ = fs::remove_dir_all(dir);
     }
 }
