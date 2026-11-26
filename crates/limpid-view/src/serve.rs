@@ -93,6 +93,22 @@ mod tests {
             panic!("expected an open request");
         };
         assert_eq!(handoff.path, Path::new("/tmp/a.md"));
+        assert!(
+            handoff.args.is_empty(),
+            "an old sender has no argument list"
+        );
+    }
+
+    #[test]
+    fn should_parse_the_argument_list_when_the_launcher_sends_one() {
+        let line = br#"{"path":"/tmp/a.md","theme":"dark","args":["/tmp/a.md","/tmp/b.md"]}"#;
+        let Some(Request::Open(handoff)) = parse_request(line, false) else {
+            panic!("expected an open request");
+        };
+        assert_eq!(
+            handoff.args,
+            vec![Path::new("/tmp/a.md"), Path::new("/tmp/b.md")]
+        );
     }
 
     #[test]

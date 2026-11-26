@@ -314,6 +314,10 @@ impl Page for WatchedPage {
         self.page.restore(position);
     }
 
+    fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
+        self.page.set_arg_position(position);
+    }
+
     fn wants_ticks(&self) -> bool {
         self.page.wants_ticks()
             || self.watcher.enabled()

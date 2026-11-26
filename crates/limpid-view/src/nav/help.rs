@@ -183,6 +183,10 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
         what: "Open / list / switch / next / previous / close buffers",
     });
     rows.push(Row {
+        keys: ":args  :n  :N  :argadd  :argdelete".into(),
+        what: "The files named on the command line",
+    });
+    rows.push(Row {
         keys: ":w  :wq  :export  :q!  :qa".into(),
         what: "Save / save and send / export / discard / close all",
     });

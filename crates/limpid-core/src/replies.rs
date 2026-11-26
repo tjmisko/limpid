@@ -1917,6 +1917,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
 
         assert!(!save_reply(&Paths::default(), &mut request, "q1", "Use SQLite", "10-20").unwrap());
@@ -1994,6 +1995,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
 
         let socket = directory.join("wake.sock");
@@ -2063,6 +2065,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         let value = serde_json::json!({
             "replies": {"q1": "SQLite", "q9": "new"},
@@ -2092,6 +2095,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         assert!(!has_feedback(&request).unwrap());
         fs::write(&page, r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"  "},"comments":{}}</script></body></html>"#).unwrap();
@@ -2120,6 +2124,7 @@ mod tests {
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
+            args: Vec::new(),
         };
         let pick = markdown.find("SQLite").unwrap() + "SQLite".len();
         let value = serde_json::json!({
@@ -2173,6 +2178,7 @@ mod tests {
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
+            args: Vec::new(),
         };
         let start = markdown.find("<!-- limpid comment").unwrap();
         let end = markdown[start..].find("-->").unwrap() + start + "-->".len();
@@ -2226,6 +2232,7 @@ mod tests {
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
+            args: Vec::new(),
         };
         assert!(
             save_reply(
@@ -2308,6 +2315,7 @@ mod tests {
             source: Some(page.clone()),
             source_hash: Some(hash),
             source_backed: false,
+            args: Vec::new(),
         };
         let value = serde_json::json!({"replies": {"q1": "yes"}});
         assert!(save_pending(&Paths::default(), &mut request, &value).unwrap());

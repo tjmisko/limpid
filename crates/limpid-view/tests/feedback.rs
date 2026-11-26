@@ -142,6 +142,7 @@ fn world_from(
         source: file_backed.then(|| file.clone()),
         source_hash: None,
         source_backed: false,
+        args: Vec::new(),
     };
     let closed = Rc::new(Cell::new(None));
     let page = DocPage::open(&file, &settings, Scheme::Dark, common::fonts()).unwrap();
@@ -238,6 +239,7 @@ fn edit_only_pages_review_export_and_submit_the_diff_as_an_edit() {
             source: file_backed.then(|| world.file.clone()),
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         let reopened =
             DocPage::open(&world.file, &settings, Scheme::Dark, common::fonts()).unwrap();

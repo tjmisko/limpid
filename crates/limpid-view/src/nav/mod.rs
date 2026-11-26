@@ -232,6 +232,8 @@ pub struct Nav {
     /// Where the cursor was before each jump since the page last asked;
     /// taken with [`Nav::take_jumps`] for the window's jumplist.
     jumps: Vec<Position>,
+    /// The window's argument list entry and length, shown as `[2/5]`.
+    arg_position: Option<(usize, usize)>,
     operator: Option<Operator>,
     /// First visible row of the key reference.
     help_scroll: usize,
@@ -257,6 +259,7 @@ impl Nav {
             line: LineEditor::default(),
             visual_anchor: None,
             jumps: Vec::new(),
+            arg_position: None,
             operator: None,
             help_scroll: 0,
         }
@@ -340,6 +343,11 @@ impl Nav {
         if self.position_in(env).block != from.block {
             self.jumps.push(from);
         }
+    }
+
+    /// Show `[at/of]` for the window's argument list; `None` hides it.
+    pub fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
+        self.arg_position = position;
     }
 
     /// The jumps made since the last call, oldest first.
@@ -467,6 +475,11 @@ impl Nav {
             pending
         } else {
             self.search_summary()
+        };
+        let right = match self.arg_position {
+            Some((at, of)) if right.is_empty() => format!("[{at}/{of}]"),
+            Some((at, of)) => format!("{right}  [{at}/{of}]"),
+            None => right,
         };
         StatusView {
             state: self.state(),
@@ -1675,6 +1688,20 @@ mod tests {
         let mut world = World::new("a\n\nb\n", 600.0);
         world.keys(&["g", "g"]);
         assert!(jump_blocks(&mut world).is_empty());
+    }
+
+    #[test]
+    fn should_show_the_argument_position_on_the_right_of_the_status_bar() {
+        let mut world = World::new("alpha\n\nbeta\n", 600.0);
+        assert_eq!(world.nav.status_view(world.now).right, "");
+        world.nav.set_arg_position(Some((2, 5)));
+        assert_eq!(world.nav.status_view(world.now).right, "[2/5]");
+        world.press("/");
+        world.typed("beta");
+        world.press("enter");
+        assert!(world.nav.status_view(world.now).right.ends_with("  [2/5]"));
+        world.nav.set_arg_position(None);
+        assert!(!world.nav.status_view(world.now).right.contains("[2/5]"));
     }
 
     #[test]

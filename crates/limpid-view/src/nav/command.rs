@@ -65,6 +65,21 @@ pub enum ListKind {
     Buffers,
     /// `:jumps`
     Jumps,
+    /// `:args`
+    Args,
+}
+
+/// A move through the argument list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgMove {
+    /// `:next`, `:n`
+    Next,
+    /// `:prev`, `:N`
+    Previous,
+    /// `:first`
+    First,
+    /// `:last`
+    Last,
 }
 
 /// What the window does for a buffer command. The page only passes these up.
@@ -84,6 +99,12 @@ pub enum BufferCommand {
     Jump(i64),
     /// `:clearjumps`
     ClearJumps,
+    /// `:next`, `:prev`, `:first`, `:last`.
+    Arg(ArgMove),
+    /// `:argadd PATH`
+    ArgAdd(String),
+    /// `:argdelete PATH`
+    ArgDelete(String),
     /// `:q` once the current page has nothing unsaved; `:q!` with `force`.
     /// Refused while a hidden buffer has unsaved changes, unless `force`.
     /// `write` is `:wq`: the current page is saved as it closes instead of
@@ -154,6 +175,21 @@ fn parse_buffer_command(name: &str) -> Option<Command> {
             Some(Command::Buffer(BufferCommand::List(ListKind::Jumps)))
         }
         "cle" | "clearjumps" if no_argument => Some(Command::Buffer(BufferCommand::ClearJumps)),
+        "ar" | "args" if no_argument => Some(Command::Buffer(BufferCommand::List(ListKind::Args))),
+        "n" | "next" if no_argument => Some(Command::Buffer(BufferCommand::Arg(ArgMove::Next))),
+        "N" | "Next" | "prev" | "previous" if no_argument => {
+            Some(Command::Buffer(BufferCommand::Arg(ArgMove::Previous)))
+        }
+        "fir" | "first" | "rew" | "rewind" if no_argument => {
+            Some(Command::Buffer(BufferCommand::Arg(ArgMove::First)))
+        }
+        "la" | "last" if no_argument => Some(Command::Buffer(BufferCommand::Arg(ArgMove::Last))),
+        "arga" | "argadd" if !no_argument => {
+            Some(Command::Buffer(BufferCommand::ArgAdd(argument.to_owned())))
+        }
+        "argd" | "argdelete" if !no_argument => Some(Command::Buffer(BufferCommand::ArgDelete(
+            argument.to_owned(),
+        ))),
         "qa" | "qall" | "quita" | "quitall" if no_argument => {
             Some(Command::Buffer(BufferCommand::QuitAll { force: false }))
         }
@@ -493,6 +529,31 @@ mod tests {
         assert_eq!(parse("xa"), buffer(BufferCommand::WriteQuitAll));
         assert_eq!(parse("wq!"), Command::WriteQuit { force: true });
         assert_eq!(parse("x!"), Command::WriteQuit { force: true });
+    }
+
+    #[test]
+    fn should_parse_the_argument_list_commands() {
+        let buffer = Command::Buffer;
+        let arg = |motion| Command::Buffer(BufferCommand::Arg(motion));
+        assert_eq!(parse("args"), buffer(BufferCommand::List(ListKind::Args)));
+        assert_eq!(parse("n"), arg(ArgMove::Next));
+        assert_eq!(parse("next"), arg(ArgMove::Next));
+        assert_eq!(parse("N"), arg(ArgMove::Previous));
+        assert_eq!(parse("prev"), arg(ArgMove::Previous));
+        assert_eq!(parse("previous"), arg(ArgMove::Previous));
+        assert_eq!(parse("first"), arg(ArgMove::First));
+        assert_eq!(parse("rewind"), arg(ArgMove::First));
+        assert_eq!(parse("last"), arg(ArgMove::Last));
+        assert_eq!(
+            parse("argadd notes/b.md"),
+            buffer(BufferCommand::ArgAdd("notes/b.md".into()))
+        );
+        assert_eq!(
+            parse("argd b.md"),
+            buffer(BufferCommand::ArgDelete("b.md".into()))
+        );
+        assert_eq!(parse("argadd"), Command::Unknown("argadd".into()));
+        assert_eq!(parse("n 2"), Command::Unknown("n 2".into()));
     }
 
     #[test]

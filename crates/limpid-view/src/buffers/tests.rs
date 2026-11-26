@@ -1,5 +1,8 @@
 use super::*;
-use crate::{nav::Position, paint::Canvas};
+use crate::{
+    nav::{Position, command::ArgMove},
+    paint::Canvas,
+};
 use limpid_core::transport::Scheme;
 use std::{cell::RefCell, rc::Rc};
 use winit::event::KeyEvent;
@@ -26,6 +29,7 @@ struct Log {
     position: Position,
     restored: Vec<Position>,
     jumps: Vec<Position>,
+    arg_position: Option<(usize, usize)>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -93,6 +97,9 @@ impl Page for Fake {
         log.discards += 1;
         log.modified = false;
     }
+    fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
+        self.log.borrow_mut().arg_position = position;
+    }
     fn take_jumps(&mut self) -> Vec<Position> {
         std::mem::take(&mut self.log.borrow_mut().jumps)
     }
@@ -133,6 +140,7 @@ fn handoff(path: &str) -> Handoff {
         source: None,
         source_hash: None,
         source_backed: false,
+        args: Vec::new(),
     }
 }
 
@@ -864,6 +872,7 @@ mod sending {
                 source: None,
                 source_hash: None,
                 source_backed: false,
+                args: Vec::new(),
             };
             let mut feedback = Feedback::new(handoff, page.title(), &settings);
             let doc = page.doc().clone();
@@ -970,6 +979,7 @@ mod sending {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         })
         .unwrap();
         assert!(saved.has_feedback(), "recover and a reopen still find it");
@@ -1103,4 +1113,147 @@ fn should_empty_the_jumplist_on_clearjumps() {
     assert!(world.buffers.jumps().entries().is_empty());
     world.jump(-1);
     assert_eq!(world.at(), (1, 5), "nowhere to go");
+}
+
+// The argument list.
+
+/// Opens any path, as `limpid` would for a file it can read.
+fn any_handoff(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String>> {
+    if path.to_string_lossy().contains("unreadable") {
+        return Some(Err(format!("{}: permission denied", path.display())));
+    }
+    Some(Ok(Handoff {
+        theme: scheme,
+        ..handoff(&path.to_string_lossy())
+    }))
+}
+
+fn with_args(names: &[&str]) -> World {
+    let mut world = World::new();
+    let buffers = std::mem::replace(&mut world.buffers, Buffers::new(fake("x", "/x").0));
+    world.buffers = buffers.with_handoff_for(any_handoff);
+    world
+        .buffers
+        .set_args(names.iter().map(PathBuf::from).collect());
+    world
+}
+
+fn current_path(world: &World) -> PathBuf {
+    let id = world.buffers.current_id();
+    world.buffers.get(id).unwrap().path.clone().unwrap()
+}
+
+#[test]
+fn should_step_through_the_argument_list_and_stop_at_the_ends() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/b.md", "/nowhere/c.md"]);
+    world.run(BufferCommand::Arg(ArgMove::Previous));
+    assert_eq!(
+        world.first.borrow().messages,
+        vec!["E164: Cannot go before first file".to_owned()]
+    );
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    assert_eq!(current_path(&world), PathBuf::from("/nowhere/b.md"));
+    world.run(BufferCommand::Arg(ArgMove::Last));
+    assert_eq!(current_path(&world), PathBuf::from("/nowhere/c.md"));
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    let messages = world.log("/nowhere/c.md").borrow().messages.clone();
+    assert_eq!(
+        messages,
+        vec!["E165: Cannot go beyond last file".to_owned()]
+    );
+    world.run(BufferCommand::Arg(ArgMove::First));
+    assert_eq!(world.buffers.current_id(), 1, "a reuses its buffer");
+    assert_eq!(world.buffers.len(), 3);
+}
+
+#[test]
+fn should_show_the_argument_position_on_every_page() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/b.md"]);
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    assert_eq!(world.buffers.args().position(), Some((2, 2)));
+    assert_eq!(
+        world.log("/nowhere/b.md").borrow().arg_position,
+        Some((2, 2))
+    );
+    assert_eq!(world.first.borrow().arg_position, Some((2, 2)));
+}
+
+#[test]
+fn should_keep_a_modified_buffer_hidden_when_moving_on() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/b.md"]);
+    world.first.borrow_mut().modified = true;
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    assert_eq!(world.buffers.current_id(), 2);
+    assert!(world.first.borrow().modified, "kept, not saved or dropped");
+    assert_eq!(world.first.borrow().closes, 0);
+}
+
+#[test]
+fn should_stay_on_the_entry_when_the_next_file_cannot_open() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/unreadable.md"]);
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    assert_eq!(world.buffers.args().at(), 0);
+    assert_eq!(world.buffers.len(), 1);
+    assert!(world.first.borrow().messages[0].contains("permission denied"));
+}
+
+#[test]
+fn should_add_and_delete_argument_entries() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/c.md"]);
+    world.run(BufferCommand::ArgAdd("/nowhere/b.md".into()));
+    let paths = |world: &World| world.buffers.args().paths().to_vec();
+    assert_eq!(
+        paths(&world),
+        ["/nowhere/a.md", "/nowhere/b.md", "/nowhere/c.md"].map(PathBuf::from)
+    );
+    assert_eq!(world.first.borrow().arg_position, Some((1, 3)));
+    world.run(BufferCommand::ArgDelete("/nowhere/c.md".into()));
+    assert_eq!(
+        paths(&world),
+        ["/nowhere/a.md", "/nowhere/b.md"].map(PathBuf::from)
+    );
+    world.run(BufferCommand::ArgDelete("/nowhere/zzz.md".into()));
+    assert_eq!(
+        world.first.borrow().messages,
+        vec!["E480: No match: /nowhere/zzz.md".to_owned()]
+    );
+}
+
+#[test]
+fn should_start_the_list_with_the_page_shown_when_adding_to_an_empty_one() {
+    let mut world = World::new();
+    world.run(BufferCommand::ArgAdd("/nowhere/b.md".into()));
+    assert_eq!(
+        world.buffers.args().paths(),
+        ["/nowhere/a.md", "/nowhere/b.md"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn should_list_the_arguments_with_the_current_one_bracketed() {
+    let mut world = with_args(&["/nowhere/a.md", "/nowhere/b.md"]);
+    world.run(BufferCommand::List(ListKind::Args));
+    let lists = world.first.borrow().lists.clone();
+    let labels: Vec<&str> = lists[0].rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, vec!["[/nowhere/a.md]", " /nowhere/b.md "]);
+    world
+        .buffers
+        .handle(WindowRequest::Chose(ListKind::Args, 1), &mut world.factory);
+    assert_eq!(current_path(&world), PathBuf::from("/nowhere/b.md"));
+    assert_eq!(world.buffers.args().at(), 1);
+}
+
+#[test]
+fn should_say_so_when_args_is_run_without_a_list() {
+    let mut world = World::new();
+    world.run(BufferCommand::List(ListKind::Args));
+    assert_eq!(
+        world.first.borrow().messages,
+        vec!["The argument list is empty".to_owned()]
+    );
+    world.run(BufferCommand::Arg(ArgMove::Next));
+    assert_eq!(
+        world.first.borrow().messages[1],
+        "E163: There is only one file to edit"
+    );
 }

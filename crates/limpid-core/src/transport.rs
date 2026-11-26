@@ -39,6 +39,11 @@ pub struct Handoff {
     pub source_hash: Option<String>,
     #[serde(default)]
     pub source_backed: bool,
+    /// `limpid a.md b.md c.md`: every file named, for the window's argument
+    /// list. Empty for a single file, and then left out of the frame, so
+    /// older viewers still read it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<PathBuf>,
 }
 
 pub fn socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
@@ -202,6 +207,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         assert_eq!(
             serde_json::from_slice::<Handoff>(&serde_json::to_vec(&request).unwrap()).unwrap(),
@@ -211,6 +217,33 @@ mod tests {
             socket_path(Path::new("/run/user/1000"), Scheme::Light),
             PathBuf::from("/run/user/1000/limpid-light.sock")
         );
+    }
+
+    #[test]
+    fn should_read_an_old_handoff_without_args_and_leave_args_out_when_empty() {
+        let old = r#"{"path":"/tmp/a.md","theme":"dark","source_backed":true}"#;
+        let request: Handoff = serde_json::from_str(old).unwrap();
+        assert!(request.args.is_empty());
+        let written = serde_json::to_string(&request).unwrap();
+        assert!(
+            !written.contains("args"),
+            "older viewers reject unknown keys"
+        );
+    }
+
+    #[test]
+    fn should_round_trip_the_argument_list_when_there_is_one() {
+        let request = Handoff {
+            path: "/tmp/a.md".into(),
+            theme: Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+            args: vec!["/tmp/a.md".into(), "/tmp/b.md".into()],
+        };
+        let written = serde_json::to_string(&request).unwrap();
+        assert_eq!(serde_json::from_str::<Handoff>(&written).unwrap(), request);
     }
 
     #[test]
@@ -237,6 +270,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &request).unwrap();
@@ -252,6 +286,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &handoff).unwrap();
@@ -384,6 +419,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         send(&socket, &request).unwrap();
         assert_eq!(

@@ -84,6 +84,7 @@ fn run_picker(args: Args, settings: &Settings, fonts: SharedFonts) -> Result<(),
         class: test_class
             .clone()
             .unwrap_or_else(|| WindowConfig::default().class),
+        scheme: args.scheme,
         ..WindowConfig::default()
     };
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -163,6 +164,7 @@ fn handoff_for(target: &Path, scheme: Scheme) -> Handoff {
         source: Some(target.to_path_buf()),
         source_hash: None,
         source_backed: false,
+        args: Vec::new(),
     }
 }
 
@@ -216,6 +218,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         class: test_class
             .clone()
             .unwrap_or_else(|| WindowConfig::default().class),
+        scheme: args.scheme,
         ..WindowConfig::default()
     };
     let event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -342,6 +345,7 @@ mod tests {
             source: Some("/work/notes.md".into()),
             source_hash: None,
             source_backed: true,
+            args: Vec::new(),
         };
         assert_eq!(recent_path(&request), Path::new("/work/notes.md"));
         let cached = Handoff {

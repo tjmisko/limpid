@@ -593,6 +593,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
                     source: None,
                     source_hash: None,
                     source_backed: false,
+                    args: Vec::new(),
                 })
                 .map_err(|error| describe(error, &markdown)),
         );
@@ -607,6 +608,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
             source: Some(canonical),
             source_hash: Some(limpid_core::replies::source_hash(&bytes)),
             source_backed: true,
+            args: Vec::new(),
         });
     Some(opened.map_err(|error| describe(error, path)))
 }

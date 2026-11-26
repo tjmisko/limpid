@@ -35,6 +35,7 @@ fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
             source_backed: false,
             theme: Scheme::Dark,
             pane: None,
+            args: Vec::new(),
         };
         replace_block_with_feedback(&request, "old wording\n", 0..12, "new wording\n").unwrap();
         let run = |json: bool| {

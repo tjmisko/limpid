@@ -233,6 +233,7 @@ pub fn handoff_for(imported: &Imported, theme: Scheme) -> Handoff {
         source: None,
         source_hash: None,
         source_backed: false,
+        args: Vec::new(),
     }
 }
 

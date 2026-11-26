@@ -4,7 +4,9 @@
 //! [`Buffers`] holds no window, so the rules run without a display. The
 //! window paints and feeds input to [`Buffers::current_mut`] only.
 
+mod args;
 mod jumps;
+pub use args::ArgList;
 pub use jumps::{Jump, JumpList};
 
 use crate::{
@@ -12,7 +14,7 @@ use crate::{
     picker::{FixedList, ListRow},
     window::{Page, PageFactory, PointerEvent, WindowRequest},
 };
-use limpid_core::transport::Handoff;
+use limpid_core::transport::{Handoff, Scheme};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -61,11 +63,21 @@ pub struct Buffers {
     /// Where the cursor jumped from, across buffers; survives buffer
     /// switches but not the window.
     jumps: JumpList,
+    /// The files named on the command line, for `:next` and `:prev`.
+    args: ArgList,
+    /// The colour scheme pages this window opens by path are shown in.
+    scheme: Scheme,
+    /// What opening a path takes; tests swap it for one that needs no files.
+    handoff_for: HandoffFor,
     current: BufferId,
     alternate: Option<BufferId>,
     next_id: BufferId,
     modifiers: ModifiersState,
 }
+
+/// The handoff that shows a path; `None` for a page only the WebKit host
+/// can show.
+pub type HandoffFor = fn(&Path, Scheme) -> Option<Result<Handoff, String>>;
 
 /// The path that names a buffer: canonical when the file exists.
 fn buffer_key(path: &Path) -> PathBuf {
@@ -85,6 +97,9 @@ impl Buffers {
             }],
             app_requests: Vec::new(),
             jumps: JumpList::default(),
+            args: ArgList::default(),
+            scheme: Scheme::Dark,
+            handoff_for: crate::picker::handoff_for,
             current: 1,
             alternate: None,
             next_id: 2,
@@ -92,8 +107,96 @@ impl Buffers {
         }
     }
 
+    /// The scheme of the pages this window opens by path.
+    pub fn with_scheme(mut self, scheme: Scheme) -> Self {
+        self.scheme = scheme;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_handoff_for(mut self, handoff_for: HandoffFor) -> Self {
+        self.handoff_for = handoff_for;
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.list.len()
+    }
+
+    pub fn args(&self) -> &ArgList {
+        &self.args
+    }
+
+    /// Give the window its argument list; the first entry is the page shown.
+    pub fn set_args(&mut self, args: Vec<PathBuf>) {
+        self.args = ArgList::new(args);
+        self.sync_arg_position();
+    }
+
+    /// Tell every page where the argument list stands, for `[2/5]`.
+    fn sync_arg_position(&mut self) {
+        let position = self.args.position();
+        for buffer in &mut self.list {
+            buffer.page.set_arg_position(position);
+        }
+    }
+
+    /// Open `path` as a buffer: the one that has it, else a new one.
+    pub fn open_path(
+        &mut self,
+        path: &Path,
+        factory: &mut PageFactory,
+    ) -> Result<BufferId, String> {
+        match (self.handoff_for)(path, self.scheme) {
+            Some(Ok(handoff)) => self.open(&handoff, factory),
+            Some(Err(error)) => Err(error),
+            None => Err(format!(
+                "{}: only the WebKit host shows this page",
+                path.display()
+            )),
+        }
+    }
+
+    /// Move to argument `index` and open it; on failure the list stays put.
+    fn open_arg(&mut self, index: usize, factory: &mut PageFactory) {
+        let Some(path) = self.args.path(index).map(Path::to_path_buf) else {
+            return;
+        };
+        match self.open_path(&path, factory) {
+            Ok(_) => {
+                self.args.set_at(index);
+                self.sync_arg_position();
+            }
+            Err(error) => self.message(format!("Could not open the page: {error}")),
+        }
+    }
+
+    /// `:args`: every entry, the current one marked as vim brackets it.
+    pub fn arg_rows(&self) -> FixedList {
+        let rows = self
+            .args
+            .paths()
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let name = path.display().to_string();
+                let label = if index == self.args.at() {
+                    format!("[{name}]")
+                } else {
+                    format!(" {name} ")
+                };
+                ListRow {
+                    label,
+                    detail: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        FixedList {
+            heading: "Arguments".into(),
+            noun: if rows.len() == 1 { "file" } else { "files" }.into(),
+            rows,
+            selected: self.args.at(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -165,6 +268,8 @@ impl Buffers {
         let id = self.next_id;
         self.next_id += 1;
         let path = page.buffer_path().map(|path| buffer_key(&path));
+        let mut page = page;
+        page.set_arg_position(self.args.position());
         self.list.push(Buffer {
             id,
             page,
@@ -494,12 +599,16 @@ impl Buffers {
                 }
                 true
             }
-            WindowRequest::Command(command) => self.command(command),
+            WindowRequest::Command(command) => self.command(command, factory),
             WindowRequest::Chose(ListKind::Buffers, row) => {
                 let Some(id) = self.list.get(row).map(|buffer| buffer.id) else {
                     return false;
                 };
                 self.show(id);
+                true
+            }
+            WindowRequest::Chose(ListKind::Args, row) => {
+                self.open_arg(row, factory);
                 true
             }
             WindowRequest::Chose(ListKind::Jumps, row) => {
@@ -513,7 +622,7 @@ impl Buffers {
         }
     }
 
-    fn command(&mut self, command: BufferCommand) -> bool {
+    fn command(&mut self, command: BufferCommand, factory: &mut PageFactory) -> bool {
         match command {
             // The page turns `:e PATH` into [`WindowRequest::Open`]; one that
             // arrives here could not be read.
@@ -533,6 +642,31 @@ impl Buffers {
             BufferCommand::List(ListKind::Jumps) => {
                 let (rows, _) = self.jump_rows();
                 self.current_mut().show_list(ListKind::Jumps, rows);
+            }
+            BufferCommand::List(ListKind::Args) => {
+                if self.args.is_empty() {
+                    self.message("The argument list is empty");
+                } else {
+                    let rows = self.arg_rows();
+                    self.current_mut().show_list(ListKind::Args, rows);
+                }
+            }
+            BufferCommand::Arg(motion) => match self.args.target(motion) {
+                Ok(index) => self.open_arg(index, factory),
+                Err(message) => self.message(message),
+            },
+            BufferCommand::ArgAdd(path) => {
+                let current = self
+                    .get(self.current)
+                    .and_then(|buffer| buffer.path.clone());
+                self.args.add(PathBuf::from(path), current.as_deref());
+                self.sync_arg_position();
+            }
+            BufferCommand::ArgDelete(path) => {
+                if let Err(message) = self.args.delete(Path::new(&path)) {
+                    self.message(message);
+                }
+                self.sync_arg_position();
             }
             BufferCommand::Jump(steps) => return self.jump(steps),
             BufferCommand::ClearJumps => self.jumps.clear(),

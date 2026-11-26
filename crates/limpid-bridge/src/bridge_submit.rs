@@ -80,6 +80,7 @@ pub fn submit_feedback(
         source: None,
         source_hash: None,
         source_backed: false,
+        args: Vec::new(),
     };
     let meta = limpid_core::replies::page_meta(&handoff)
         .map_err(|error| unavailable(format!("{}: {error}", html.display())))?;

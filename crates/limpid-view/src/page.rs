@@ -1093,12 +1093,22 @@ impl DocPage {
     /// Pass a buffer command up to the window. `:e PATH` is read here, so the
     /// window gets the page to open.
     fn buffer_command(&mut self, command: BufferCommand) {
-        let BufferCommand::Edit(path) = &command else {
-            self.outbox.push(WindowRequest::Command(command));
-            return;
+        let beside = self.path.clone();
+        let expand = |typed: &str| {
+            expand_path(typed, beside.as_deref())
+                .to_string_lossy()
+                .into_owned()
         };
-        let path = expand_path(path, self.path.as_deref());
-        self.open_here(&path);
+        let command = match command {
+            BufferCommand::Edit(path) => {
+                let path = expand_path(&path, self.path.as_deref());
+                return self.open_here(&path);
+            }
+            BufferCommand::ArgAdd(path) => BufferCommand::ArgAdd(expand(&path)),
+            BufferCommand::ArgDelete(path) => BufferCommand::ArgDelete(expand(&path)),
+            other => other,
+        };
+        self.outbox.push(WindowRequest::Command(command));
     }
 
     /// `:!cmd`: run `cmd` in the user's shell; the output opens in a new page.
@@ -1177,6 +1187,7 @@ impl DocPage {
                 source: None,
                 source_hash: None,
                 source_backed: false,
+                args: Vec::new(),
             };
             opened |= self
                 .closer
@@ -1393,6 +1404,10 @@ impl Page for DocPage {
 
     fn restore(&mut self, position: Position) {
         self.pending_position = Some(position);
+    }
+
+    fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
+        self.nav.set_arg_position(position);
     }
 
     fn write(&mut self) -> Result<(), String> {
@@ -3424,6 +3439,7 @@ mod tests {
             source: None,
             source_hash: None,
             source_backed: false,
+            args: Vec::new(),
         };
         let feedback = Feedback::new(handoff, page.title(), &Settings::default());
         assert_eq!(feedback.title(), "feedback-title");
@@ -3557,6 +3573,7 @@ mod tests {
             source: source.map(Path::to_path_buf),
             source_hash: None,
             source_backed: true,
+            args: Vec::new(),
         }
     }
 

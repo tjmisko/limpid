@@ -483,6 +483,7 @@ fn handoff(path: PathBuf, source: Option<(PathBuf, &str)>) -> Handoff {
         source_backed: source.is_some(),
         source,
         source_hash: hash,
+        args: Vec::new(),
     }
 }
 

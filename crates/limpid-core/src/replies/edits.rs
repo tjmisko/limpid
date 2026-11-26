@@ -233,6 +233,7 @@ mod tests {
             source_backed: false,
             pane: None,
             theme: Scheme::Dark,
+            args: Vec::new(),
         }
     }
 

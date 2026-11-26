@@ -10,7 +10,7 @@ use crate::{
     paint::Canvas,
     picker::FixedList,
 };
-use limpid_core::transport::Handoff;
+use limpid_core::transport::{Handoff, Scheme};
 use softbuffer::{Context, Surface};
 use std::{
     collections::HashMap,
@@ -124,6 +124,8 @@ pub trait Page {
     }
     /// Put the cursor back at `position` (`ctrl+o`, `ctrl+i`).
     fn restore(&mut self, _position: Position) {}
+    /// The window's argument list entry and length, for the status bar.
+    fn set_arg_position(&mut self, _position: Option<(usize, usize)>) {}
 }
 
 /// What a page asks of the window it is in.
@@ -191,6 +193,8 @@ pub struct WindowConfig {
     /// Initial inner size in logical pixels.
     pub width: f64,
     pub height: f64,
+    /// The scheme of pages a window opens by path (`:next`, `:argadd`).
+    pub scheme: Scheme,
 }
 
 impl Default for WindowConfig {
@@ -199,6 +203,7 @@ impl Default for WindowConfig {
             class: "limpid".into(),
             width: 1000.0,
             height: 800.0,
+            scheme: Scheme::Dark,
         }
     }
 }
@@ -317,14 +322,20 @@ impl App {
 
     fn open(&mut self, event_loop: &ActiveEventLoop, request: &Handoff) -> Result<(), String> {
         let page = (self.factory)(request)?;
-        self.open_page(event_loop, page)
+        let id = self.open_page(event_loop, page)?;
+        if !request.args.is_empty()
+            && let Some(open) = self.windows.get_mut(&id)
+        {
+            open.buffers.set_args(request.args.clone());
+        }
+        Ok(())
     }
 
     pub fn open_page(
         &mut self,
         event_loop: &ActiveEventLoop,
         page: Box<dyn Page>,
-    ) -> Result<(), String> {
+    ) -> Result<WindowId, String> {
         #[cfg(unix)]
         let class = self.config.class.clone();
         let title = page.title();
@@ -353,14 +364,14 @@ impl App {
         let mut open = OpenWindow {
             window: window.clone(),
             surface: surface?,
-            buffers: Buffers::new(page),
+            buffers: Buffers::new(page).with_scheme(self.config.scheme),
             redraw_queued: false,
             title,
         };
         open.request_redraw();
         self.windows.insert(window.id(), open);
         self.ever_opened = true;
-        Ok(())
+        Ok(window.id())
     }
 
     /// Carry out what pages asked of their windows, drop closed buffers, and

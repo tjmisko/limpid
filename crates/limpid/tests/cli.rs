@@ -92,6 +92,49 @@ fn markdown_open_hands_the_file_to_the_view() {
 }
 
 #[test]
+fn should_hand_the_first_file_and_the_whole_argument_list_when_given_several() {
+    let directory = std::env::temp_dir().join(format!(
+        "limpid-args-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let names = ["a.md", "b.md", "c.md"];
+    for name in names {
+        fs::write(directory.join(name), format!("# {name}\n")).unwrap();
+    }
+    let receiver = receive_view_handoff(&directory, Scheme::Dark);
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .args(names.map(|name| directory.join(name)))
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let request = receiver.join().unwrap().expect("no handoff received");
+    let canonical = |name: &str| directory.join(name).canonicalize().unwrap();
+    assert_eq!(request.path, canonical("a.md"), "the first opens");
+    assert_eq!(request.args, names.map(canonical).to_vec());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_refuse_several_targets_with_out() {
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .args(["--out", "/dev/null", "a.md", "b.md"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--out takes one target"), "{stderr}");
+}
+
+#[test]
 fn markdown_open_with_the_host_forced_renders_html_and_uses_the_host_socket() {
     let directory = std::env::temp_dir().join(format!(
         "limpid-forced-host-{}-{:?}",

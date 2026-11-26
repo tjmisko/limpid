@@ -214,6 +214,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut args = arguments.into_iter();
     let mut out = None;
     let mut target = None;
+    let mut extra_targets = Vec::new();
     let mut turn_spec = None;
     let mut scheme = Scheme::Dark;
     let mut separate = false;
@@ -233,7 +234,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->]\n       limpid with no target opens the recent-file picker"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->...]\n       limpid with no target opens the recent-file picker; several targets open the first and fill the argument list (:args, :n, :N)"
                 );
                 return Ok(());
             }
@@ -246,7 +247,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             {
                 turn_spec = Some(arg)
             }
-            _ => return Err("only one target is allowed".into()),
+            _ if target.as_deref() == Some(std::ffi::OsStr::new("codex")) => {
+                return Err("codex takes one turn spec".into());
+            }
+            _ => extra_targets.push(arg),
         }
     }
     let mut target = match target {
@@ -281,12 +285,24 @@ fn run() -> Result<(), Box<dyn Error>> {
         target = String::from_utf8(output.stdout)?.trim().into();
         generated = true;
     }
+    let several = !extra_targets.is_empty();
+    let args = if several {
+        argument_list(&target, &extra_targets)?
+    } else {
+        Vec::new()
+    };
+    if several && out.is_some() {
+        return Err("--out takes one target".into());
+    }
     let classified = Target::classify(Path::new(&target));
     if let Some(out) = out {
         return export(&classified, Path::new(&out));
     }
     #[cfg(unix)]
     if let Some(route) = limpid_bridge::bridge_relay::route_for_process()? {
+        if several {
+            return Err("only one target can be opened over the bridge".into());
+        }
         return open_through_bridge(&classified, &route);
     }
     // The environment is read only now: a bad value must not break --help
@@ -296,6 +312,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         None => forced_from_environment(std::env::var("LIMPID_VIEWER").ok().as_deref())?,
     };
     let viewer = choose_viewer(&classified, forced)?;
+    if several && viewer != Viewer::View {
+        return Err("several targets need the native viewer (limpid-view)".into());
+    }
     let source_backed =
         generated || source_backed_flag || !matches!(classified, Target::Html { .. });
     open(&Opening {
@@ -304,7 +323,28 @@ fn run() -> Result<(), Box<dyn Error>> {
         scheme,
         separate,
         source_backed,
+        args,
     })
+}
+
+/// The argument list for `limpid a.md b.md c.md`: every target as an
+/// absolute path, in the order given. Standard input cannot be one of them.
+fn argument_list(
+    first: &std::ffi::OsStr,
+    rest: &[std::ffi::OsString],
+) -> Result<Vec<PathBuf>, String> {
+    std::iter::once(first)
+        .chain(rest.iter().map(|arg| arg.as_os_str()))
+        .map(|arg| {
+            if arg == "-" {
+                return Err("standard input cannot be one of several targets".to_owned());
+            }
+            let path = Path::new(arg);
+            let absolute = std::path::absolute(path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok(absolute.canonicalize().unwrap_or(absolute))
+        })
+        .collect()
 }
 
 /// The viewer named by `LIMPID_VIEWER`; unset or empty names none.
@@ -353,6 +393,8 @@ struct Opening {
     scheme: Scheme,
     separate: bool,
     source_backed: bool,
+    /// Every target named, when there were several.
+    args: Vec<PathBuf>,
 }
 
 /// Hand the page to its viewer, starting the viewer when it is not running.
@@ -475,6 +517,7 @@ fn view_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
         source,
         source_hash,
         source_backed: opening.source_backed,
+        args: opening.args.clone(),
     })
 }
 
@@ -510,6 +553,7 @@ fn host_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
         source,
         source_hash,
         source_backed: opening.source_backed,
+        args: Vec::new(),
     })
 }
 
@@ -785,6 +829,31 @@ mod tests {
         std::fs::write(dir.join("pi-1.meta.json"), "{}").unwrap();
         assert_eq!(agent_sidecar(&page), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_list_every_target_as_an_absolute_path_in_order() {
+        let cwd = std::env::current_dir().unwrap();
+        let args = argument_list(
+            std::ffi::OsStr::new("a.md"),
+            &["sub/b.md".into(), "/abs/c.md".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            vec![
+                cwd.join("a.md"),
+                cwd.join("sub/b.md"),
+                PathBuf::from("/abs/c.md")
+            ]
+        );
+    }
+
+    #[test]
+    fn should_refuse_standard_input_among_several_targets() {
+        let error = argument_list(std::ffi::OsStr::new("a.md"), &["-".into()]).unwrap_err();
+        assert!(error.contains("standard input"), "{error}");
+        assert!(argument_list(std::ffi::OsStr::new("-"), &["b.md".into()]).is_err());
     }
 
     #[test]
