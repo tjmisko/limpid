@@ -135,6 +135,54 @@ pub struct View {
     /// How often an open page checks its file for changes, in milliseconds.
     /// `0` turns watching off.
     pub watch_interval_ms: u64,
+    /// `"remember"` starts a window at the zoom last used; a number starts
+    /// every window at that factor.
+    pub zoom: ZoomSetting,
+}
+
+/// How a new window picks its starting zoom.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum ZoomSetting {
+    #[default]
+    Remember,
+    Fixed(f32),
+}
+
+impl<'de> Deserialize<'de> for ZoomSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = ZoomSetting;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("\"remember\" or a number")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<ZoomSetting, E> {
+                if value == "remember" {
+                    return Ok(ZoomSetting::Remember);
+                }
+                Err(E::custom(format!(
+                    "view.zoom must be \"remember\" or a number, got \"{value}\""
+                )))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<ZoomSetting, E> {
+                Ok(ZoomSetting::Fixed(value as f32))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<ZoomSetting, E> {
+                Ok(ZoomSetting::Fixed(value as f32))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<ZoomSetting, E> {
+                Ok(ZoomSetting::Fixed(value as f32))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 impl Default for View {
@@ -152,6 +200,7 @@ impl Default for View {
             scroll_fraction: 0.5,
             keys: BTreeMap::new(),
             watch_interval_ms: 300,
+            zoom: ZoomSetting::Remember,
         }
     }
 }
@@ -312,6 +361,9 @@ impl Settings {
         let view = &self.view;
         if let Some(size) = view.font_size {
             within("view.font_size", size, 6, 72)?;
+        }
+        if let ZoomSetting::Fixed(zoom) = view.zoom {
+            within("view.zoom", zoom, 0.5, 2.0)?;
         }
         within("view.line_height", view.line_height, 1.0, 3.0)?;
         within("view.content_width", view.content_width, 100, 4000)?;
@@ -689,6 +741,64 @@ mod tests {
         ] {
             assert!(Settings::parse(source).is_ok(), "{source}");
         }
+    }
+
+    #[test]
+    fn should_remember_zoom_when_unset() {
+        assert_eq!(Settings::default().view.zoom, ZoomSetting::Remember);
+        assert_eq!(
+            Settings::parse("").unwrap().view.zoom,
+            ZoomSetting::Remember
+        );
+    }
+
+    #[test]
+    fn should_remember_zoom_when_set_to_remember() {
+        let settings = Settings::parse("[view]\nzoom = 'remember'").unwrap();
+        assert_eq!(settings.view.zoom, ZoomSetting::Remember);
+    }
+
+    #[test]
+    fn should_fix_zoom_when_set_to_a_number() {
+        let settings = Settings::parse("[view]\nzoom = 1.25").unwrap();
+        assert_eq!(settings.view.zoom, ZoomSetting::Fixed(1.25));
+    }
+
+    #[test]
+    fn should_accept_an_integer_zoom_as_a_float() {
+        let settings = Settings::parse("[view]\nzoom = 1").unwrap();
+        assert_eq!(settings.view.zoom, ZoomSetting::Fixed(1.0));
+    }
+
+    #[test]
+    fn should_reject_zoom_when_out_of_range() {
+        for source in [
+            "[view]\nzoom = 0.49",
+            "[view]\nzoom = 2.01",
+            "[view]\nzoom = 0",
+            "[view]\nzoom = -1",
+            "[view]\nzoom = nan",
+        ] {
+            let error = Settings::parse(source).unwrap_err().to_string();
+            assert!(error.contains("view.zoom"), "{source}: {error}");
+        }
+        assert!(Settings::parse("[view]\nzoom = 0.5").is_ok());
+        assert!(Settings::parse("[view]\nzoom = 2.0").is_ok());
+    }
+
+    #[test]
+    fn should_reject_zoom_when_the_string_is_not_remember() {
+        for source in [
+            "[view]\nzoom = 'auto'",
+            "[view]\nzoom = ''",
+            "[view]\nzoom = true",
+        ] {
+            assert!(Settings::parse(source).is_err(), "{source}");
+        }
+        let error = Settings::parse("[view]\nzoom = 'auto'")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("view.zoom"), "{error}");
     }
 
     #[test]

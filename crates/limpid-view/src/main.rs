@@ -1,14 +1,14 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use limpid_core::{
-    settings::Settings,
+    settings::{Settings, ZoomSetting},
     transport::{Handoff, Scheme},
 };
 use limpid_view::{
     cli::{self, Args, Snapshot},
     feedback::{Feedback, host::EditorHost},
     nav::CloseKind,
-    page::{Closer, DocPage, SharedFonts, load::Waker, mode_for, theme_for},
+    page::{Closer, DocPage, SharedFonts, ZoomMemory, load::Waker, mode_for, theme_for},
     picker::PickerPage,
     serve::{self, Request},
     snapshot::{render, write_png},
@@ -117,6 +117,27 @@ fn record_recent(request: &Handoff) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Saves each zoom the page settles on as the default for new windows.
+struct SavedZoom;
+
+impl ZoomMemory for SavedZoom {
+    fn remember(&self, zoom: f32) {
+        if let Err(error) = limpid_core::zoom::save_default(&limpid_view::paths::paths(), zoom) {
+            eprintln!("limpid-view: could not save zoom: {error}");
+        }
+    }
+}
+
+/// A fixed `view.zoom` starts every page there; otherwise the page starts at
+/// the remembered zoom, read now so new windows see the latest value.
+fn with_starting_zoom(page: DocPage, settings: &Settings) -> DocPage {
+    if let ZoomSetting::Fixed(zoom) = settings.view.zoom {
+        return page.with_zoom(zoom);
+    }
+    let zoom = limpid_core::zoom::load_default(&limpid_view::paths::paths()).unwrap_or(1.0);
+    page.with_zoom(zoom).with_zoom_memory(Box::new(SavedZoom))
+}
+
 /// A file named on the command line is its own source: replies and comments
 /// are written into it.
 fn handoff_for(target: &Path, scheme: Scheme) -> Handoff {
@@ -220,7 +241,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         )?;
         let feedback =
             Feedback::new(request.clone(), page.title(), &settings).with_host(editor_host.clone());
-        let page = page
+        let page = with_starting_zoom(page, &settings)
             .with_feedback(feedback)
             .with_closer(Box::new(WindowCloser::new(factory_proxy.clone())));
         let watched = WatchedPage::new(page, request.path.clone(), &settings).with_mode(mode);

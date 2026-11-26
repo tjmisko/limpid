@@ -254,6 +254,7 @@ code_wrap = false            # wrap long code lines instead of scrolling
 theme = "auto"               # auto | dark | light
 scroll_fraction = 0.5        # Ctrl-d / Ctrl-u move this fraction of the window
 watch_interval_ms = 300      # how often an open file is checked; 0 turns watching off
+zoom = "remember"            # "remember" starts new windows at the last zoom used; or a number, 0.5 to 2, for a fixed start
 
 [view.keys]                  # optional remaps, e.g. next_block = "n", half_page_down = "ctrl+f"
 

@@ -161,6 +161,16 @@ pub trait Closer {
     }
 }
 
+/// Keeps the zoom a page settles on for windows opened later.
+pub trait ZoomMemory {
+    fn remember(&self, _zoom: f32) {}
+}
+
+/// Remembers nothing; the default for pages that do not persist zoom.
+pub struct NoZoomMemory;
+
+impl ZoomMemory for NoZoomMemory {}
+
 /// Where a reload keeps the top of the viewport: the block that was there,
 /// found again by its text, and how far below its top the viewport sat (CSS
 /// px).
@@ -242,6 +252,7 @@ pub struct DocPage {
     /// What Ctrl-v on the `:` and `/` prompts reads.
     paste: Box<dyn Paste>,
     closer: Option<Box<dyn Closer>>,
+    zoom_memory: Box<dyn ZoomMemory>,
     /// Paint the focus band, search highlights and status bar.
     chrome: bool,
     pending_anchor: Option<SourceAnchor>,
@@ -500,6 +511,7 @@ impl DocPage {
             mouse_clipboard: Box::new(NoClipboard),
             paste: Box::new(NoClipboard),
             closer: None,
+            zoom_memory: Box::new(NoZoomMemory),
             chrome: false,
             pending_anchor: None,
             clock: Instant::now(),
@@ -547,6 +559,24 @@ impl DocPage {
 
     pub fn with_clipboard(mut self, clipboard: Box<dyn Clipboard>) -> Self {
         self.clipboard = clipboard;
+        self
+    }
+
+    pub fn with_zoom_memory(mut self, memory: Box<dyn ZoomMemory>) -> Self {
+        self.zoom_memory = memory;
+        self
+    }
+
+    /// Start at `zoom`, clamped to the zoom range, without a flash or a
+    /// call to the zoom memory.
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        let (low, high) = self.nav.options.zoom_range;
+        if !zoom.is_finite() {
+            return self;
+        }
+        self.zoom = (zoom.clamp(low.min(high), high.max(low)) * 100.0).round() / 100.0;
+        self.theme.font_size = self.base_font_size * self.zoom;
+        self.laid_for = None;
         self
     }
 
@@ -964,6 +994,7 @@ impl DocPage {
         } else {
             0.1
         };
+        let before = self.zoom;
         self.zoom = match step {
             ZoomStep::In => self.zoom + step_size,
             ZoomStep::Out => self.zoom - step_size,
@@ -974,6 +1005,9 @@ impl DocPage {
         self.theme.font_size = self.base_font_size * self.zoom;
         self.laid_for = None;
         self.flash(format!("Zoom {}%", (self.zoom * 100.0).round()));
+        if self.zoom != before {
+            self.zoom_memory.remember(self.zoom);
+        }
     }
 
     fn toggle_rail(&mut self) {
@@ -2547,6 +2581,81 @@ mod tests {
         paint(&mut page, 600, 400, 1.0);
         press(&mut page, "+");
         assert_eq!(page.nav().status_view(page.now_ms()).message, "Zoom 110%");
+    }
+
+    struct Remembers(std::rc::Rc<std::cell::RefCell<Vec<f32>>>);
+
+    impl ZoomMemory for Remembers {
+        fn remember(&self, zoom: f32) {
+            self.0.borrow_mut().push(zoom);
+        }
+    }
+
+    fn remembering_page() -> (DocPage, std::rc::Rc<std::cell::RefCell<Vec<f32>>>) {
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let page = chrome_page("text\n").with_zoom_memory(Box::new(Remembers(log.clone())));
+        (page, log)
+    }
+
+    #[test]
+    fn should_start_at_the_given_zoom_when_one_is_set() {
+        let mut page = chrome_page("text\n");
+        paint(&mut page, 600, 400, 1.0);
+        let base = page.font_size();
+        let mut page = chrome_page("text\n").with_zoom(1.4);
+        paint(&mut page, 600, 400, 1.0);
+        assert!((page.font_size() / base - 1.4).abs() < 1e-4);
+        assert_eq!(page.nav().status_view(page.now_ms()).message, "");
+    }
+
+    #[test]
+    fn should_clamp_the_starting_zoom_when_it_is_out_of_range() {
+        let mut page = chrome_page("text\n");
+        paint(&mut page, 600, 400, 1.0);
+        let base = page.font_size();
+        let mut high = chrome_page("text\n").with_zoom(5.0);
+        paint(&mut high, 600, 400, 1.0);
+        assert!((high.font_size() / base - 2.0).abs() < 1e-4);
+        let mut low = chrome_page("text\n").with_zoom(0.1);
+        paint(&mut low, 600, 400, 1.0);
+        assert!((low.font_size() / base - 0.5).abs() < 1e-4);
+        let mut nan = chrome_page("text\n").with_zoom(f32::NAN);
+        paint(&mut nan, 600, 400, 1.0);
+        assert_eq!(nan.font_size(), base);
+    }
+
+    #[test]
+    fn should_notify_the_zoom_memory_when_zooming() {
+        let (mut page, log) = remembering_page();
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, "+");
+        press(&mut page, "+");
+        press(&mut page, "-");
+        assert_eq!(*log.borrow(), vec![1.1, 1.2, 1.1]);
+    }
+
+    #[test]
+    fn should_notify_the_zoom_memory_with_one_when_resetting() {
+        let (mut page, log) = remembering_page();
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, "+");
+        press(&mut page, "0");
+        assert_eq!(*log.borrow(), vec![1.1, 1.0]);
+    }
+
+    #[test]
+    fn should_not_notify_the_zoom_memory_when_the_zoom_is_unchanged() {
+        let (mut page, log) = remembering_page();
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, "0");
+        assert!(log.borrow().is_empty());
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut page = chrome_page("text\n")
+            .with_zoom(2.0)
+            .with_zoom_memory(Box::new(Remembers(log.clone())));
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, "+");
+        assert!(log.borrow().is_empty());
     }
 
     #[test]

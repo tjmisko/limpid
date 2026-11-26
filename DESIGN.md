@@ -144,6 +144,7 @@ code_wrap = false
 theme = "auto"                 # auto | dark | light
 scroll_fraction = 0.5
 watch_interval_ms = 300        # 0 turns watching off
+zoom = "remember"              # "remember" starts new windows at the last zoom used; or a number, 0.5 to 2, for a fixed start
 
 [style]                        # beats the matching [view] key when set
 # font_size = 20               # older spelling of view.font_size; view.font_size wins when both are set (default 20)
