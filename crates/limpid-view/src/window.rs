@@ -1,10 +1,21 @@
 //! Window lifecycle: one winit window and one softbuffer surface per page,
 //! redraw coalescing, scale and resize handling.
 
-use crate::paint::Canvas;
+use crate::{
+    buffers::Buffers,
+    nav::command::{BufferCommand, ListKind},
+    paint::Canvas,
+    picker::FixedList,
+};
 use limpid_core::transport::Handoff;
 use softbuffer::{Context, Surface};
-use std::{collections::HashMap, num::NonZeroU32, rc::Rc, time::Duration};
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 #[cfg(unix)]
 use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
 use winit::{
@@ -61,13 +72,50 @@ pub trait Page {
     fn tick_period(&self) -> Duration {
         TICK_INTERVAL
     }
-    /// A page this window should show in place of the current one, as when
-    /// the picker chooses a file. The window asks after each event and tick.
-    fn take_navigation(&mut self) -> Option<Handoff> {
+    /// What the page asks of its window: a page to open as a buffer, a
+    /// buffer command, a row chosen from a list. The window asks after each
+    /// event and tick.
+    fn take_requests(&mut self) -> Vec<WindowRequest> {
+        Vec::new()
+    }
+    /// A message from the window for the status line, as when a buffer
+    /// command is refused or a page could not be opened.
+    fn show_message(&mut self, _message: String) {}
+    /// The last message the page showed, taken when its buffer closes so the
+    /// buffer shown next can carry it.
+    fn take_message(&mut self) -> Option<String> {
         None
     }
-    /// The page asked for by [`Page::take_navigation`] could not be opened.
-    fn navigation_failed(&mut self, _message: String) {}
+    /// Draw `list` over the page; a chosen row comes back as
+    /// [`WindowRequest::Chose`].
+    fn show_list(&mut self, _kind: ListKind, _list: FixedList) {}
+    /// Whether the page has unsaved working changes (vim's modified flag).
+    fn modified(&self) -> bool {
+        false
+    }
+    /// The file the page shows, which names its buffer.
+    fn buffer_path(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The title and project shown for the buffer in `:ls`.
+    fn buffer_label(&self) -> (String, Option<String>) {
+        (self.title(), None)
+    }
+    /// The page was hidden and is now shown: look at its file again now.
+    fn became_visible(&mut self) {}
+    /// `:bd!` and `:q!`: drop unsaved working changes. Saved feedback stays,
+    /// and is still sent when the page closes.
+    fn discard_unsaved(&mut self) {}
+}
+
+/// What a page asks of the window it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowRequest {
+    /// Show this page, as a new buffer or the one that already has it.
+    Open(Handoff),
+    Command(BufferCommand),
+    /// A row was chosen from the list the window drew with [`Page::show_list`].
+    Chose(ListKind, usize),
 }
 
 /// A pointer event, in device pixels from the top-left of the canvas.
@@ -140,29 +188,34 @@ impl Default for WindowConfig {
 struct OpenWindow {
     window: Rc<Window>,
     surface: Surface<OwnedDisplayHandle, Rc<Window>>,
-    page: Box<dyn Page>,
+    /// The pages this window has open; only the current one is shown.
+    buffers: Buffers,
     redraw_queued: bool,
     /// The title last given to the window.
     title: String,
 }
 
 impl OpenWindow {
-    /// Swap in the page the current one asked for, when it asked for one.
-    fn navigate(&mut self, factory: &mut PageFactory) {
-        let Some(handoff) = self.page.take_navigation() else {
-            return;
-        };
-        match factory(&handoff) {
-            Ok(page) => {
-                self.page = page;
-                self.sync_title();
-                self.request_redraw();
-            }
-            Err(error) => {
-                self.page.navigation_failed(error);
-                self.request_redraw();
-            }
+    fn page(&mut self) -> &mut dyn Page {
+        self.buffers.current_mut()
+    }
+
+    /// Carry out what the pages asked of the window (open a buffer, switch,
+    /// list), then drop the buffers whose pages closed. Returns whether the
+    /// window has no buffers left and must close.
+    fn settle(&mut self, factory: &mut PageFactory) -> bool {
+        let shown = self.buffers.current_id();
+        let mut changed = self.buffers.drain_requests(factory);
+        let reaped = self.buffers.reap();
+        if self.buffers.is_empty() {
+            return true;
         }
+        changed |= reaped || self.buffers.current_id() != shown;
+        if changed {
+            self.sync_title();
+            self.request_redraw();
+        }
+        false
     }
 
     fn request_redraw(&mut self) {
@@ -176,7 +229,7 @@ impl OpenWindow {
     /// Give the window the page's title if it changed (a document's heading
     /// arrives after its window opened).
     fn sync_title(&mut self) {
-        let title = self.page.title();
+        let title = self.buffers.current().title();
         if title == self.title {
             return;
         }
@@ -204,9 +257,10 @@ impl OpenWindow {
             }
         };
         let mut canvas = Canvas::new(&mut buffer, width.get(), height.get());
-        self.page
-            .paint(&mut canvas, self.window.scale_factor() as f32);
-        self.window.set_cursor(self.page.cursor_icon());
+        let scale = self.window.scale_factor() as f32;
+        let page = self.buffers.current_mut();
+        page.paint(&mut canvas, scale);
+        self.window.set_cursor(page.cursor_icon());
         if let Err(error) = buffer.present() {
             eprintln!("limpid-view: could not present: {error}");
         }
@@ -281,7 +335,7 @@ impl App {
         let mut open = OpenWindow {
             window: window.clone(),
             surface: surface?,
-            page,
+            buffers: Buffers::new(page),
             redraw_queued: false,
             title,
         };
@@ -291,10 +345,12 @@ impl App {
         Ok(())
     }
 
-    /// Close the windows whose pages asked for it.
+    /// Carry out what pages asked of their windows, drop closed buffers, and
+    /// close the windows left with none.
     fn reap_closing(&mut self, event_loop: &ActiveEventLoop) {
         let before = self.windows.len();
-        self.windows.retain(|_, open| !open.page.closing());
+        let factory = &mut self.factory;
+        self.windows.retain(|_, open| !open.settle(factory));
         if self.windows.len() != before {
             self.exit_if_finished(event_loop);
         }
@@ -333,7 +389,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Terminate => {
                 for open in self.windows.values_mut() {
-                    open.page.close_requested();
+                    for page in open.buffers.pages_mut() {
+                        page.close_requested();
+                    }
                 }
                 if self.windows.is_empty() {
                     event_loop.exit();
@@ -346,17 +404,16 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let mut next_wake: Option<Duration> = None;
+        let now = Instant::now();
         for open in self.windows.values_mut() {
-            if !open.page.wants_ticks() {
-                continue;
-            }
-            if open.page.tick() {
+            let ticked = open.buffers.tick(now);
+            if ticked.repaint {
                 open.sync_title();
                 open.request_redraw();
             }
-            open.navigate(&mut self.factory);
-            let period = open.page.tick_period();
-            next_wake = Some(next_wake.map_or(period, |soonest| soonest.min(period)));
+            if let Some(period) = ticked.next {
+                next_wake = Some(next_wake.map_or(period, |soonest| soonest.min(period)));
+            }
         }
         self.reap_closing(event_loop);
         let flow = match next_wake {
@@ -372,7 +429,10 @@ impl ApplicationHandler<UserEvent> for App {
         };
         match event {
             WindowEvent::CloseRequested => {
-                open.page.close_requested();
+                // Not a vim command: save and send every buffer, hidden ones too.
+                for page in open.buffers.pages_mut() {
+                    page.close_requested();
+                }
                 self.reap_closing(event_loop);
             }
             WindowEvent::RedrawRequested => open.redraw(),
@@ -380,50 +440,61 @@ impl ApplicationHandler<UserEvent> for App {
                 open.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
-                open.page.modifiers_changed(modifiers.state());
+                open.buffers.modifiers_changed(modifiers.state());
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                let changed = open.page.key(&event);
+                let changed = open.page().key(&event);
                 if changed {
                     open.request_redraw();
                 }
-                open.navigate(&mut self.factory);
-                open.window.set_cursor(open.page.cursor_icon());
                 self.reap_closing(event_loop);
+                if let Some(open) = self.windows.get_mut(&id) {
+                    let icon = open.page().cursor_icon();
+                    open.window.set_cursor(icon);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let event = PointerEvent::Moved {
                     x: position.x as f32,
                     y: position.y as f32,
                 };
-                if open.page.pointer(event) {
+                if open.page().pointer(event) {
                     open.request_redraw();
                 }
-                open.window.set_cursor(open.page.cursor_icon());
+                let icon = open.page().cursor_icon();
+                open.window.set_cursor(icon);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let event = PointerEvent::from_scroll_delta(delta);
-                if open.page.pointer(event) {
+                if open.page().pointer(event) {
                     open.request_redraw();
                 }
             }
             WindowEvent::MouseInput { button, state, .. } => {
-                if open.page.pointer(PointerEvent::Button { button, state }) {
+                if open.page().pointer(PointerEvent::Button { button, state }) {
                     open.request_redraw();
                 }
-                open.navigate(&mut self.factory);
-                open.window.set_cursor(open.page.cursor_icon());
+                self.reap_closing(event_loop);
+                if let Some(open) = self.windows.get_mut(&id) {
+                    let icon = open.page().cursor_icon();
+                    open.window.set_cursor(icon);
+                }
             }
             WindowEvent::Focused(false) => {
-                open.page.focus_lost();
-                open.page.pointer(PointerEvent::Cancel);
-                open.window.set_cursor(open.page.cursor_icon());
+                // Every buffer writes its open draft, as a page did alone.
+                for page in open.buffers.pages_mut() {
+                    page.focus_lost();
+                }
+                open.page().pointer(PointerEvent::Cancel);
+                let icon = open.page().cursor_icon();
+                open.window.set_cursor(icon);
             }
             WindowEvent::CursorLeft { .. } => {
-                open.page.pointer(PointerEvent::Cancel);
-                open.window.set_cursor(open.page.cursor_icon());
+                open.page().pointer(PointerEvent::Cancel);
+                let icon = open.page().cursor_icon();
+                open.window.set_cursor(icon);
             }
-            WindowEvent::Ime(ime) if open.page.ime(&ime) => open.request_redraw(),
+            WindowEvent::Ime(ime) if open.page().ime(&ime) => open.request_redraw(),
             _ => {}
         }
     }

@@ -20,7 +20,7 @@ use crate::{
     paint::Rect,
     theme::{Color, Theme},
 };
-use command::{Command, LineEditor, PickScope};
+use command::{BufferCommand, Command, LineEditor, PickScope};
 use cursor::{Align, Cursor, Env, StopKind, collect_stops};
 use keymap::{Action, KeyInput, Keymap, Resolved};
 use limpid_core::doc::Doc;
@@ -76,6 +76,8 @@ pub enum Request {
     /// `:!cmd`: run `cmd` in the user's shell.
     Shell(String),
     Pick(PickScope),
+    /// A buffer command, for the window to carry out.
+    Buffer(BufferCommand),
 }
 
 /// What a key press did.
@@ -846,6 +848,7 @@ impl Nav {
             Command::Shell(command) => out.requests.push(Request::Shell(command)),
             Command::Open => out.requests.push(Request::Pick(PickScope::All)),
             Command::Recent => out.requests.push(Request::Pick(PickScope::Recent)),
+            Command::Buffer(command) => out.requests.push(Request::Buffer(command)),
             Command::Unknown(name) => self.flash(format!("Not a command: :{name}"), now_ms),
         }
     }

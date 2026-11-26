@@ -1532,6 +1532,27 @@ impl Feedback {
         self.pending.has_unsaved() || self.open.is_some()
     }
 
+    /// `:q!` and `:bd!`: close the open box and drop the edits that are not
+    /// saved. Saved feedback, and drafts autosave already wrote, stay on
+    /// disk. Returns whether anything was dropped.
+    pub fn discard_unsaved(&mut self) -> bool {
+        let had = self.has_unsaved();
+        if self.open.is_some() {
+            self.force_close();
+        }
+        if self.pending.has_unsaved() {
+            self.pending = if self.file_backed {
+                Pending::default()
+            } else {
+                replies::read_annotations_file(&self.handoff.path)
+                    .map(|saved| Pending::from_saved(&saved))
+                    .unwrap_or_default()
+            };
+            self.stale = true;
+        }
+        had
+    }
+
     pub fn act(&mut self, action: FeedbackAction, stop: Option<&Range<usize>>) -> ActionResult {
         match action {
             FeedbackAction::PickOption(number) => self.pick_option(number, stop),

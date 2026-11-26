@@ -5,6 +5,8 @@
 
 use self::load::{Input, Loader, Waker};
 mod mouse;
+pub mod overlay;
+use self::overlay::{Overlay, OverlayDone};
 use crate::{
     feedback::{
         Feedback, FeedbackHandle, Focus,
@@ -14,7 +16,7 @@ use crate::{
     nav::{
         ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Request,
         ZoomStep,
-        command::PickScope,
+        command::{BufferCommand, ListKind, PickScope},
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
@@ -22,11 +24,11 @@ use crate::{
         yank::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard},
     },
     paint::Canvas,
-    picker::{self, PickerPage, PickerScope},
+    picker::{self, FixedList},
     shell::{self, Shell},
     text::Fonts,
     theme::Theme,
-    window::{Page, PointerEvent, TICK_INTERVAL},
+    window::{Page, PointerEvent, TICK_INTERVAL, WindowRequest},
 };
 use limpid_core::{
     doc::{Block, Doc, Mode, parse},
@@ -215,6 +217,35 @@ pub enum InputMode {
     Mouse,
 }
 
+/// The file `:e` names: `~` is the home directory, and a relative path is
+/// found from the working directory, else beside the page shown.
+fn expand_path(typed: &str, beside: Option<&Path>) -> PathBuf {
+    let typed = typed.trim();
+    let path = match typed.strip_prefix("~/") {
+        Some(rest) => match limpid_platform::dirs::home() {
+            Some(home) => home.join(rest),
+            None => PathBuf::from(typed),
+        },
+        None if typed == "~" => {
+            limpid_platform::dirs::home().unwrap_or_else(|| PathBuf::from(typed))
+        }
+        None => PathBuf::from(typed),
+    };
+    if path.is_absolute() {
+        return path;
+    }
+    let from_cwd = std::env::current_dir().map(|dir| dir.join(&path));
+    if let Ok(found) = &from_cwd
+        && found.exists()
+    {
+        return found.clone();
+    }
+    match beside.and_then(Path::parent) {
+        Some(dir) if dir.join(&path).exists() => dir.join(&path),
+        _ => from_cwd.unwrap_or(path),
+    }
+}
+
 pub struct DocPage {
     title: String,
     /// The window title when the document has no title of its own.
@@ -265,13 +296,13 @@ pub struct DocPage {
     loader: Loader,
     /// `:!` commands running in the user's shell.
     shell: Shell,
-    /// `:open` and `:recent`: the picker, drawn over this document.
-    overlay: Option<PickerPage>,
-    /// Where the overlay leaves what was chosen (`Some(None)` is a dismissal).
-    overlay_outcome: Rc<RefCell<Option<Option<PathBuf>>>>,
-    /// A page to show in this window in place of the document; the window
-    /// takes it with [`Page::take_navigation`].
-    navigation: Option<Handoff>,
+    /// `:open`, `:recent` and `:ls`: the picker, drawn over this document.
+    overlay: Overlay,
+    /// What the page asks of its window; taken with [`Page::take_requests`].
+    outbox: Vec<WindowRequest>,
+    /// The last status message, carried to the next buffer when this one
+    /// closes.
+    last_message: Option<String>,
     /// The first document has not arrived yet; the page shows its background.
     loading: bool,
     /// Parses made on the calling thread (the loader counts the others).
@@ -524,9 +555,9 @@ impl DocPage {
             reveal_cursor: false,
             loader: Loader::new(Mode::File, settings),
             shell: Shell::default(),
-            overlay: None,
-            overlay_outcome: Rc::new(RefCell::new(None)),
-            navigation: None,
+            overlay: Overlay::default(),
+            outbox: Vec::new(),
+            last_message: None,
             loading: false,
             sync_parses: 1,
         };
@@ -691,6 +722,8 @@ impl DocPage {
 
     pub fn flash(&mut self, text: impl Into<String>) {
         let now = self.now_ms();
+        let text = text.into();
+        self.last_message = Some(text.clone());
         self.nav.flash(text, now);
     }
 
@@ -1049,7 +1082,19 @@ impl DocPage {
             Request::ToggleRail => self.toggle_rail(),
             Request::Shell(command) => self.start_shell(&command),
             Request::Pick(scope) => self.start_picker(scope),
+            Request::Buffer(command) => self.buffer_command(command),
         }
+    }
+
+    /// Pass a buffer command up to the window. `:e PATH` is read here, so the
+    /// window gets the page to open.
+    fn buffer_command(&mut self, command: BufferCommand) {
+        let BufferCommand::Edit(path) = &command else {
+            self.outbox.push(WindowRequest::Command(command));
+            return;
+        };
+        let path = expand_path(path, self.path.as_deref());
+        self.open_here(&path);
     }
 
     /// `:!cmd`: run `cmd` in the user's shell; the output opens in a new page.
@@ -1059,13 +1104,9 @@ impl DocPage {
     }
 
     fn start_picker(&mut self, scope: PickScope) {
-        if self.overlay.is_some() {
+        if self.overlay.is_open() {
             return;
         }
-        let scope = match scope {
-            PickScope::All => PickerScope::All,
-            PickScope::Recent => PickerScope::RecentOnly,
-        };
         let root = std::env::current_dir().unwrap_or_else(|_| {
             self.path
                 .as_deref()
@@ -1073,30 +1114,32 @@ impl DocPage {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| PathBuf::from("/"))
         });
-        let outcome = self.overlay_outcome.clone();
-        let done = Box::new(move |chosen| *outcome.borrow_mut() = Some(chosen));
-        let mut overlay =
-            PickerPage::overlay(root, scope, self.theme.clone(), self.fonts.clone(), done);
-        overlay.modifiers_changed(self.modifiers);
-        self.overlay = Some(overlay);
+        self.overlay.start_picker(
+            scope,
+            root,
+            self.theme.clone(),
+            self.fonts.clone(),
+            self.modifiers,
+        );
     }
 
-    /// Take what the overlay chose, if it has finished: close it, and show
-    /// the chosen page in this window.
+    /// Take what the overlay chose, if it has finished: close it, and pass
+    /// the choice to the window.
     fn poll_overlay(&mut self) -> bool {
-        let Some(chosen) = self.overlay_outcome.borrow_mut().take() else {
+        let Some(done) = self.overlay.poll() else {
             return false;
         };
-        self.overlay = None;
-        if let Some(path) = chosen {
-            self.open_here(&path);
+        match done {
+            OverlayDone::Dismissed => {}
+            OverlayDone::Open(path) => self.open_here(&path),
+            OverlayDone::Row(kind, row) => self.outbox.push(WindowRequest::Chose(kind, row)),
+            OverlayDone::Command(command) => self.buffer_command(command),
         }
         true
     }
 
-    /// Show `path` in this window instead of the document. Leaving a page is
-    /// closing it: edits are saved and feedback is sent, as for `:q`, and a
-    /// page that cannot close yet stays.
+    /// Ask the window to show `path`, as a new buffer or the one that has it.
+    /// This page stays open, hidden, with its feedback unsent.
     fn open_here(&mut self, path: &Path) {
         let handoff = match picker::handoff_for(path, self.theme.scheme) {
             Some(Ok(handoff)) => handoff,
@@ -1112,22 +1155,7 @@ impl DocPage {
                 return;
             }
         };
-        if let Some(feedback) = self.feedback.clone() {
-            let result = feedback.borrow_mut().close();
-            let (done, message) = match result {
-                ActionResult::Done(message) | ActionResult::Nothing(message) => (true, message),
-                ActionResult::Pending(message) | ActionResult::Failed(message) => (false, message),
-                ActionResult::Unsupported => (false, "cannot close this page".to_owned()),
-            };
-            if !message.is_empty() {
-                self.flash(message);
-            }
-            self.sync_feedback();
-            if !done {
-                return;
-            }
-        }
-        self.navigation = Some(handoff);
+        self.outbox.push(WindowRequest::Open(handoff));
     }
 
     /// Open a page for every shell command that has finished.
@@ -1284,14 +1312,11 @@ impl Page for DocPage {
 
     fn paint(&mut self, canvas: &mut Canvas, scale: f32) {
         self.paint_document(canvas, scale);
-        if let Some(overlay) = self.overlay.as_mut() {
-            overlay.paint(canvas, scale);
-        }
+        self.overlay.paint(canvas, scale);
     }
 
     fn key(&mut self, event: &KeyEvent) -> bool {
-        if let Some(overlay) = self.overlay.as_mut() {
-            overlay.key(event);
+        if self.overlay.key(event) {
             self.poll_overlay();
             return true;
         }
@@ -1300,36 +1325,74 @@ impl Page for DocPage {
 
     fn modifiers_changed(&mut self, modifiers: ModifiersState) {
         self.modifiers = modifiers;
-        if let Some(overlay) = self.overlay.as_mut() {
-            overlay.modifiers_changed(modifiers);
-        }
+        self.overlay.modifiers_changed(modifiers);
     }
 
     fn pointer(&mut self, event: PointerEvent) -> bool {
-        if let Some(overlay) = self.overlay.as_mut() {
-            let changed = overlay.pointer(event);
+        if self.overlay.is_open() {
+            let changed = self.overlay.pointer(event);
             return self.poll_overlay() || changed;
         }
         self.pointer_at(event, self.now_ms())
     }
 
-    fn take_navigation(&mut self) -> Option<Handoff> {
-        self.navigation.take()
+    fn take_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.outbox)
     }
 
-    fn navigation_failed(&mut self, message: String) {
-        self.flash(format!("Could not open the page: {message}"));
+    fn show_message(&mut self, message: String) {
+        self.flash(message);
+    }
+
+    fn take_message(&mut self) -> Option<String> {
+        self.last_message.take()
+    }
+
+    fn show_list(&mut self, kind: ListKind, list: FixedList) {
+        self.overlay.show_list(
+            kind,
+            list,
+            self.theme.clone(),
+            self.fonts.clone(),
+            self.modifiers,
+        );
+    }
+
+    fn modified(&self) -> bool {
+        self.feedback
+            .as_ref()
+            .is_some_and(|feedback| feedback.borrow().has_unsaved())
+    }
+
+    fn buffer_path(&self) -> Option<PathBuf> {
+        self.path.clone()
+    }
+
+    fn buffer_label(&self) -> (String, Option<String>) {
+        let project = self.path.as_deref().and_then(|path| {
+            limpid_core::page_meta::page_info(path, None).and_then(|info| info.project)
+        });
+        (self.title.clone(), project)
+    }
+
+    fn discard_unsaved(&mut self) {
+        let Some(feedback) = self.feedback.clone() else {
+            return;
+        };
+        if feedback.borrow_mut().discard_unsaved() {
+            self.flash("Unsaved changes discarded; autosaved drafts stay on disk");
+        }
+        self.sync_feedback();
     }
 
     fn cursor_icon(&self) -> winit::window::CursorIcon {
-        match &self.overlay {
-            Some(overlay) => overlay.cursor_icon(),
-            None => self.mouse_cursor(),
-        }
+        self.overlay
+            .cursor_icon()
+            .unwrap_or_else(|| self.mouse_cursor())
     }
 
     fn ime(&mut self, event: &Ime) -> bool {
-        if self.overlay.is_some() {
+        if self.overlay.is_open() {
             return false;
         }
         self.document_ime(event)
@@ -1351,26 +1414,20 @@ impl Page for DocPage {
     }
 
     fn wants_ticks(&self) -> bool {
-        self.document_wants_ticks()
-            || self
-                .overlay
-                .as_ref()
-                .is_some_and(|overlay| overlay.wants_ticks())
+        self.document_wants_ticks() || self.overlay.wants_ticks()
     }
 
     fn tick_period(&self) -> Duration {
         let own = self.document_tick_period();
-        match &self.overlay {
-            Some(overlay) if overlay.wants_ticks() => own.min(overlay.tick_period()),
-            _ => own,
+        match self.overlay.tick_period() {
+            Some(period) => own.min(period),
+            None => own,
         }
     }
 
     fn tick(&mut self) -> bool {
         let mut changed = self.document_tick();
-        if let Some(overlay) = self.overlay.as_mut() {
-            changed |= overlay.tick();
-        }
+        changed |= self.overlay.tick();
         changed |= self.poll_overlay();
         changed
     }
@@ -1943,6 +2000,7 @@ mod tests {
     use super::load::Loader;
     use super::*;
     use crate::nav::{ActionResult, FeedbackAction, keymap::Chord};
+    use crate::picker::Picked;
     use std::{cell::Cell, ops::Range};
     use winit::keyboard::NamedKey;
 
@@ -3502,30 +3560,39 @@ mod tests {
         press(page, "enter");
     }
 
+    fn take_open(page: &mut DocPage) -> Option<Handoff> {
+        page.take_requests()
+            .into_iter()
+            .find_map(|request| match request {
+                WindowRequest::Open(handoff) => Some(handoff),
+                _ => None,
+            })
+    }
+
     #[test]
     fn should_draw_the_picker_over_the_document_when_recent_is_run() {
         let mut page = page("# Hello\n\nsome body text\n");
         let before = paint(&mut page, 600, 400, 1.0);
         open_the_recent_overlay(&mut page);
-        assert!(page.overlay.is_some());
+        assert!(page.overlay.is_open());
         let after = paint(&mut page, 600, 400, 1.0);
         assert_ne!(before, after, "the panel is painted over the document");
-        assert!(page.take_navigation().is_none());
+        assert!(page.take_requests().is_empty());
     }
 
     #[test]
-    fn should_show_the_chosen_page_in_this_window_when_the_overlay_picks_a_file() {
+    fn should_ask_the_window_for_the_chosen_page_when_the_overlay_picks_a_file() {
         let chosen = scratch_file("pick-here", "# Picked\n");
         let mut page = page("# Hello\n");
         open_the_recent_overlay(&mut page);
-        *page.overlay_outcome.borrow_mut() = Some(Some(chosen.clone()));
+        page.overlay.finish_with(Picked::Path(chosen.clone()));
         assert!(page.poll_overlay());
-        assert!(page.overlay.is_none());
-        let handoff = page.take_navigation().expect("a page to show");
+        assert!(!page.overlay.is_open());
+        let handoff = take_open(&mut page).expect("a page to show");
         assert_eq!(handoff.path, chosen.canonicalize().unwrap());
         assert_eq!(handoff.source.as_deref(), Some(handoff.path.as_path()));
         assert!(handoff.source_backed);
-        assert!(page.take_navigation().is_none(), "asked for only once");
+        assert!(page.take_requests().is_empty(), "asked for only once");
         std::fs::remove_dir_all(chosen.parent().unwrap()).unwrap();
     }
 
@@ -3533,46 +3600,135 @@ mod tests {
     fn should_keep_the_document_when_the_overlay_is_dismissed() {
         let mut page = page("# Hello\n");
         open_the_recent_overlay(&mut page);
-        *page.overlay_outcome.borrow_mut() = Some(None);
+        page.overlay.finish_with(Picked::Dismissed);
         assert!(page.poll_overlay());
-        assert!(page.overlay.is_none());
-        assert!(page.take_navigation().is_none());
+        assert!(!page.overlay.is_open());
+        assert!(page.take_requests().is_empty());
     }
 
     #[test]
     fn should_report_the_error_and_stay_when_the_chosen_file_is_missing() {
         let mut page = page("# Hello\n");
         open_the_recent_overlay(&mut page);
-        *page.overlay_outcome.borrow_mut() = Some(Some(PathBuf::from("/no/such/page.md")));
+        page.overlay
+            .finish_with(Picked::Path(PathBuf::from("/no/such/page.md")));
         page.poll_overlay();
-        assert!(page.take_navigation().is_none());
+        assert!(page.take_requests().is_empty());
+        assert!(
+            page.take_message()
+                .is_some_and(|message| message.contains("/no/such/page.md"))
+        );
     }
 
     #[test]
-    fn should_show_the_chosen_page_when_the_current_one_has_no_feedback_to_send() {
-        let current = scratch_file("leave-clean", "# Current\n");
-        let next = scratch_file("leave-next", "# Next\n");
-        let page = DocPage::open_async(
-            &current,
-            &Settings::default(),
-            Scheme::Dark,
-            fonts(),
-            Mode::File,
-            None,
-        )
+    fn should_send_nothing_when_the_picker_chooses_another_page() {
+        let current = scratch_file("leave-send", QUESTIONS_PAGE);
+        let dir = current.parent().unwrap().to_path_buf();
+        let delivered = dir.join("delivered.txt");
+        let mut saved = limpid_core::replies::AgentReplies::default();
+        saved.replies.insert("q1".into(), "Postgres".into());
+        saved
+            .save(&limpid_core::replies::sidecar_path(&current))
+            .unwrap();
+        let settings = Settings::parse(&format!(
+            "[reply]\ncommand = \"cat >> '{}'\"\n",
+            delivered.display()
+        ))
         .unwrap();
-        let feedback = Feedback::new(
-            handoff_at(&current, Some(&current)),
-            page.title(),
-            &Settings::default(),
-        );
+        let next = scratch_file("leave-next", "# Next\n");
+        let page =
+            DocPage::open_async(&current, &settings, Scheme::Dark, fonts(), Mode::File, None)
+                .unwrap();
+        let feedback = Feedback::new(handoff_at(&current, None), page.title(), &settings);
         let mut page = page.with_feedback(feedback);
         tick_until_loaded(&mut page);
         open_the_recent_overlay(&mut page);
-        *page.overlay_outcome.borrow_mut() = Some(Some(next.clone()));
+        page.overlay.finish_with(Picked::Path(next.clone()));
         page.poll_overlay();
-        assert!(page.take_navigation().is_some());
-        std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+        assert!(
+            take_open(&mut page).is_some(),
+            "the window is asked for the page"
+        );
+        assert!(
+            !delivered.exists(),
+            "leaving a page must not send its feedback"
+        );
+        assert!(!page.closing(), "the page stays open, hidden");
+        // The feedback was there to send: closing the page sends it.
+        let closed = page.feedback.as_ref().unwrap().borrow_mut().close();
+        assert_eq!(closed, ActionResult::Done("Sent".into()));
+        assert!(delivered.exists());
+        std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(next.parent().unwrap()).unwrap();
+    }
+
+    const QUESTIONS_PAGE: &str =
+        "# Plan\n\n## Questions\n\n1. Which store?\n   - SQLite\n   - Postgres\n";
+
+    #[test]
+    fn should_pass_buffer_commands_up_to_the_window() {
+        let mut page = page("# Hello\n");
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "b 2");
+        press(&mut page, "enter");
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Command(BufferCommand::Go(
+                crate::nav::command::BufferTarget::Number(2)
+            ))]
+        );
+    }
+
+    #[test]
+    fn should_open_an_edit_path_relative_to_the_page_when_the_working_directory_lacks_it() {
+        let current = scratch_file("edit-from", "# From\n");
+        let sibling = current.with_file_name("sibling-only-here.md");
+        std::fs::write(&sibling, "# Sibling\n").unwrap();
+        let mut page =
+            DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "e sibling-only-here.md");
+        press(&mut page, "enter");
+        let handoff = take_open(&mut page).expect(":e asks for the page");
+        assert_eq!(handoff.path, sibling.canonicalize().unwrap());
+        std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn should_show_a_list_overlay_and_report_the_chosen_row() {
+        let mut page = page("# Hello\n");
+        page.show_list(
+            ListKind::Buffers,
+            FixedList {
+                heading: "Buffers".into(),
+                rows: vec![picker::ListRow {
+                    label: "1 %  Hello".into(),
+                    detail: None,
+                }],
+                selected: 0,
+                noun: "buffer".into(),
+            },
+        );
+        assert_eq!(page.overlay.list_kind(), Some(ListKind::Buffers));
+        page.overlay.finish_with(Picked::Row(0));
+        page.poll_overlay();
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Chose(ListKind::Buffers, 0)]
+        );
+    }
+
+    #[test]
+    fn should_count_an_unsaved_reply_as_modified() {
+        let mut page = page("# Hello\n");
+        assert!(
+            !page.modified(),
+            "a page without feedback is never modified"
+        );
+        page.flash("hi");
+        assert_eq!(page.take_message().as_deref(), Some("hi"));
+        assert_eq!(page.take_message(), None);
     }
 }

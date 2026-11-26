@@ -1,3 +1,4 @@
+pub mod buffers;
 pub mod cli;
 pub mod clipboard;
 pub mod editor;

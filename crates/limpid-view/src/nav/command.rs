@@ -32,9 +32,104 @@ pub enum Command {
     Shell(String),
     Open,
     Recent,
+    /// A command about the window's buffers, handled by the window.
+    Buffer(BufferCommand),
     /// An empty line.
     Empty,
     Unknown(String),
+}
+
+/// A buffer named by a buffer command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BufferTarget {
+    /// `:b 3`
+    Number(usize),
+    /// `:b notes`: a unique substring of a title or path.
+    Name(String),
+    /// `:b#`
+    Alternate,
+    /// `:bn`
+    Next,
+    /// `:bp`
+    Previous,
+    /// `:bfirst`
+    First,
+    /// `:blast`
+    Last,
+}
+
+/// Which list the overlay shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    /// `:ls`
+    Buffers,
+}
+
+/// What the window does for a buffer command. The page only passes these up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BufferCommand {
+    /// `:e PATH`; `:e #` is [`BufferTarget::Alternate`] through `Go`.
+    Edit(String),
+    Go(BufferTarget),
+    /// `:bd [N]`, `:bd! [N]`: `None` is the current buffer.
+    Delete {
+        target: Option<BufferTarget>,
+        force: bool,
+    },
+    /// `:ls`
+    List(ListKind),
+}
+
+/// `:b`'s argument: `#`, a number, or a name.
+fn buffer_target(argument: &str) -> BufferTarget {
+    if argument == "#" {
+        return BufferTarget::Alternate;
+    }
+    match argument.parse::<usize>() {
+        Ok(number) => BufferTarget::Number(number),
+        Err(_) => BufferTarget::Name(argument.to_owned()),
+    }
+}
+
+/// Split `name` into the command word (with a trailing `!` kept) and the rest.
+/// `b#` and `b3` have no space, as in vim.
+fn split_command(name: &str) -> (&str, &str) {
+    let word_end = name
+        .char_indices()
+        .find(|(_, character)| !character.is_ascii_alphabetic())
+        .map_or(name.len(), |(at, _)| at);
+    let word_end = if name[word_end..].starts_with('!') {
+        word_end + 1
+    } else {
+        word_end
+    };
+    (&name[..word_end], name[word_end..].trim())
+}
+
+/// The buffer commands, which take arguments.
+fn parse_buffer_command(name: &str) -> Option<Command> {
+    let (word, argument) = split_command(name);
+    let go = |target| Some(Command::Buffer(BufferCommand::Go(target)));
+    let no_argument = argument.is_empty();
+    match word {
+        "e" | "edit" if argument == "#" => go(BufferTarget::Alternate),
+        "e" | "edit" if !no_argument => {
+            Some(Command::Buffer(BufferCommand::Edit(argument.to_owned())))
+        }
+        "b" | "buffer" if !no_argument => go(buffer_target(argument)),
+        "bn" | "bnext" if no_argument => go(BufferTarget::Next),
+        "bp" | "bprevious" | "bN" | "bNext" if no_argument => go(BufferTarget::Previous),
+        "bf" | "bfirst" | "br" | "brewind" if no_argument => go(BufferTarget::First),
+        "bl" | "blast" if no_argument => go(BufferTarget::Last),
+        "bd" | "bdelete" | "bd!" | "bdelete!" => Some(Command::Buffer(BufferCommand::Delete {
+            target: (!no_argument).then(|| buffer_target(argument)),
+            force: word.ends_with('!'),
+        })),
+        "ls" | "buffers" | "files" if no_argument => {
+            Some(Command::Buffer(BufferCommand::List(ListKind::Buffers)))
+        }
+        _ => None,
+    }
 }
 
 /// Parse a command line. Leading colons and surrounding space are ignored.
@@ -42,6 +137,9 @@ pub fn parse(line: &str) -> Command {
     let name = line.trim().trim_start_matches(':').trim();
     if let Some(command) = name.strip_prefix('!') {
         return Command::Shell(command.trim().to_owned());
+    }
+    if let Some(command) = parse_buffer_command(name) {
+        return command;
     }
     match name {
         "" => Command::Empty,
@@ -59,7 +157,7 @@ pub fn parse(line: &str) -> Command {
 
 /// What the prompt shows while it is empty.
 pub const COMMAND_PLACEHOLDER: &str =
-    "q    w    wq    export    open    recent    q!    qa    !cmd";
+    "q    w    wq    e    ls    b N    bd    open    recent    q!    qa    !cmd";
 
 /// The text being typed on a prompt line. Edits happen at the end of the line
 /// only, as in a shell without cursor keys.
@@ -286,6 +384,69 @@ mod tests {
             parse("\u{3053}\u{3093}"),
             Command::Unknown("\u{3053}\u{3093}".into())
         );
+    }
+
+    fn go(target: BufferTarget) -> Command {
+        Command::Buffer(BufferCommand::Go(target))
+    }
+
+    #[test]
+    fn should_parse_buffer_switches_when_given_a_number_name_or_hash() {
+        assert_eq!(parse("b 3"), go(BufferTarget::Number(3)));
+        assert_eq!(parse("b3"), go(BufferTarget::Number(3)));
+        assert_eq!(parse("buffer 12"), go(BufferTarget::Number(12)));
+        assert_eq!(parse("b notes"), go(BufferTarget::Name("notes".into())));
+        assert_eq!(parse("b#"), go(BufferTarget::Alternate));
+        assert_eq!(parse("b #"), go(BufferTarget::Alternate));
+        assert_eq!(parse("e #"), go(BufferTarget::Alternate));
+        assert_eq!(parse("e#"), go(BufferTarget::Alternate));
+    }
+
+    #[test]
+    fn should_parse_buffer_motions_when_they_have_no_argument() {
+        assert_eq!(parse("bn"), go(BufferTarget::Next));
+        assert_eq!(parse("bnext"), go(BufferTarget::Next));
+        assert_eq!(parse("bp"), go(BufferTarget::Previous));
+        assert_eq!(parse("bN"), go(BufferTarget::Previous));
+        assert_eq!(parse("bfirst"), go(BufferTarget::First));
+        assert_eq!(parse("brewind"), go(BufferTarget::First));
+        assert_eq!(parse("blast"), go(BufferTarget::Last));
+        assert_eq!(parse("bn 2"), Command::Unknown("bn 2".into()));
+        assert_eq!(parse("b"), Command::Unknown("b".into()));
+    }
+
+    #[test]
+    fn should_parse_edit_with_the_path_kept_whole_when_it_has_spaces() {
+        assert_eq!(
+            parse("e ~/my notes/a.md"),
+            Command::Buffer(BufferCommand::Edit("~/my notes/a.md".into()))
+        );
+        assert_eq!(
+            parse("edit ./x.md"),
+            Command::Buffer(BufferCommand::Edit("./x.md".into()))
+        );
+        assert_eq!(parse("e"), Command::Unknown("e".into()));
+    }
+
+    #[test]
+    fn should_parse_buffer_delete_with_and_without_a_bang_or_number() {
+        let delete = |target, force| Command::Buffer(BufferCommand::Delete { target, force });
+        assert_eq!(parse("bd"), delete(None, false));
+        assert_eq!(parse("bd!"), delete(None, true));
+        assert_eq!(parse("bd 2"), delete(Some(BufferTarget::Number(2)), false));
+        assert_eq!(parse("bd! 2"), delete(Some(BufferTarget::Number(2)), true));
+        assert_eq!(
+            parse("bdelete2"),
+            delete(Some(BufferTarget::Number(2)), false)
+        );
+    }
+
+    #[test]
+    fn should_parse_every_name_of_the_buffer_list() {
+        let list = Command::Buffer(BufferCommand::List(ListKind::Buffers));
+        assert_eq!(parse("ls"), list);
+        assert_eq!(parse("buffers"), list);
+        assert_eq!(parse("files"), list);
     }
 
     #[test]

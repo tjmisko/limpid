@@ -1,6 +1,6 @@
 use crate::{
     nav::{
-        command::{self, Command as Typed, LineEditor},
+        command::{self, BufferCommand, Command as Typed, LineEditor},
         keymap::KeyInput,
         yank::{Paste, SystemClipboard},
     },
@@ -293,9 +293,42 @@ fn cursor_edit(changed: bool) -> Edit {
     if changed { Edit::Cursor } else { Edit::None }
 }
 
+/// What a picker finished with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picked {
+    /// Escape, `q` or `:q`.
+    Dismissed,
+    /// A file was chosen.
+    Path(PathBuf),
+    /// A row of a fixed list ([`PickerPage::list`]) was chosen.
+    Row(usize),
+    /// A buffer command typed on the picker's `:` line, for the window.
+    Command(BufferCommand),
+}
+
+/// One row of a fixed list: a label on the left, a muted detail on the right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRow {
+    pub label: String,
+    pub detail: Option<String>,
+}
+
+/// What a fixed list shows instead of files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedList {
+    pub heading: String,
+    pub rows: Vec<ListRow>,
+    /// The row selected when the list opens.
+    pub selected: usize,
+    /// What the count in the search box calls the rows ("buffers").
+    pub noun: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Entry {
     path: PathBuf,
+    /// The row of a fixed list this entry shows.
+    row: Option<usize>,
     label: String,
     recent: bool,
     /// Match positions in the searchable text: the label, plus the project for
@@ -578,6 +611,14 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
     Some(opened.map_err(|error| describe(error, path)))
 }
 
+/// A `done` that only cares about a chosen file.
+fn path_only(mut done: Box<dyn FnMut(Option<PathBuf>)>) -> Box<dyn FnMut(Picked)> {
+    Box::new(move |picked| match picked {
+        Picked::Path(path) => done(Some(path)),
+        _ => done(None),
+    })
+}
+
 pub struct PickerPage {
     root: PathBuf,
     home: Option<PathBuf>,
@@ -597,8 +638,10 @@ pub struct PickerPage {
     pointer: Option<(f32, f32)>,
     hover: Option<usize>,
     modifiers: ModifiersState,
-    done: Box<dyn FnMut(Option<PathBuf>)>,
+    done: Box<dyn FnMut(Picked)>,
     finished: bool,
+    /// Set for `:ls` and the other lists that are not files.
+    fixed: Option<FixedList>,
     mode: PickerMode,
     /// The `:` line while `mode` is `Command`.
     line: LineEditor,
@@ -624,6 +667,17 @@ impl PickerPage {
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         done: Box<dyn FnMut(Option<PathBuf>)>,
+    ) -> Self {
+        Self::with_outcome(root, scope, theme, fonts, path_only(done))
+    }
+
+    /// [`PickerPage::new`] reporting everything it can finish with.
+    pub fn with_outcome(
+        root: PathBuf,
+        scope: PickerScope,
+        theme: Theme,
+        fonts: Rc<RefCell<Fonts>>,
+        done: Box<dyn FnMut(Picked)>,
     ) -> Self {
         let paths = Paths {
             home: limpid_platform::dirs::home(),
@@ -661,12 +715,55 @@ impl PickerPage {
             modifiers: ModifiersState::empty(),
             done,
             finished: false,
+            fixed: None,
             mode: PickerMode::Search,
             line: LineEditor::default(),
             notice: None,
             overlay: false,
         };
         picker.rebuild();
+        picker
+    }
+
+    /// A list of rows that are not files (`:ls`), drawn over the page. It
+    /// searches and moves like the file picker; choosing a row reports its
+    /// index.
+    pub fn list(
+        list: FixedList,
+        theme: Theme,
+        fonts: Rc<RefCell<Fonts>>,
+        done: Box<dyn FnMut(Picked)>,
+    ) -> Self {
+        let selected = list.selected;
+        let mut picker = Self {
+            root: PathBuf::new(),
+            home: None,
+            theme,
+            fonts,
+            scope: PickerScope::RecentOnly,
+            query: QueryLine::default(),
+            recent: Vec::new(),
+            infos: HashMap::new(),
+            files: Vec::new(),
+            files_rx: None,
+            entries: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            rows: Vec::new(),
+            pointer: None,
+            hover: None,
+            modifiers: ModifiersState::empty(),
+            done,
+            finished: false,
+            fixed: Some(list),
+            // A short list is walked with j and k; `/` or `i` searches it.
+            mode: PickerMode::Normal,
+            line: LineEditor::default(),
+            notice: None,
+            overlay: true,
+        };
+        picker.rebuild();
+        picker.jump_to(selected);
         picker
     }
 
@@ -677,9 +774,9 @@ impl PickerPage {
         scope: PickerScope,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
-        done: Box<dyn FnMut(Option<PathBuf>)>,
+        done: Box<dyn FnMut(Picked)>,
     ) -> Self {
-        let mut picker = Self::new(root, scope, theme, fonts, done);
+        let mut picker = Self::with_outcome(root, scope, theme, fonts, done);
         picker.overlay = true;
         picker
     }
@@ -688,6 +785,16 @@ impl PickerPage {
     /// searching it.
     fn switch_scope(&mut self, scope: PickerScope) {
         self.mode = PickerMode::Search;
+        if self.fixed.take().is_some() {
+            self.scope = scope;
+            self.root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+            self.load_recent();
+            if scope != PickerScope::RecentOnly {
+                self.files_rx = Some(spawn_scan(self.root.clone()));
+            }
+            self.rebuild();
+            return;
+        }
         if self.scope == scope {
             return;
         }
@@ -721,6 +828,13 @@ impl PickerPage {
             }
             Typed::Open => self.switch_scope(PickerScope::All),
             Typed::Recent => self.switch_scope(PickerScope::RecentOnly),
+            Typed::Buffer(command) => {
+                if !self.finished {
+                    self.finished = true;
+                    (self.done)(Picked::Command(command));
+                }
+                return false;
+            }
             Typed::Write | Typed::Export | Typed::Shell(_) => {
                 self.notice = Some("Not available in the picker".into());
             }
@@ -854,6 +968,7 @@ impl PickerPage {
         let (label, info) = self.describe(path);
         Entry {
             path: path.to_path_buf(),
+            row: None,
             label,
             recent,
             positions: Vec::new(),
@@ -862,6 +977,9 @@ impl PickerPage {
     }
 
     fn rebuild(&mut self) {
+        if self.fixed.is_some() {
+            return self.rebuild_fixed();
+        }
         let query = self.query.text().trim();
         let mut entries = Vec::new();
         if query.is_empty() {
@@ -920,6 +1038,64 @@ impl PickerPage {
         self.rows.clear();
     }
 
+    /// The rows of a fixed list that match the query, in their own order.
+    fn rebuild_fixed(&mut self) {
+        let Some(list) = &self.fixed else {
+            return;
+        };
+        let query = self.query.text().trim();
+        self.entries = list
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, row)| {
+                let info = PageInfo {
+                    title: row.label.clone(),
+                    project: row.detail.clone(),
+                    branch: None,
+                    session: None,
+                };
+                let positions = if query.is_empty() {
+                    Vec::new()
+                } else {
+                    fuzzy_score(query, &searchable(&row.label, Some(&info)))?.1
+                };
+                Some(Entry {
+                    path: PathBuf::new(),
+                    row: Some(at),
+                    label: row.label.clone(),
+                    recent: false,
+                    positions,
+                    info: Some(info),
+                })
+            })
+            .collect();
+        self.selected = 0;
+        self.scroll = 0;
+        self.hover = None;
+        self.rows.clear();
+    }
+
+    /// Read the recent files again, for a list that turns into the picker.
+    fn load_recent(&mut self) {
+        let paths = Paths {
+            home: limpid_platform::dirs::home(),
+            config: limpid_platform::dirs::config(),
+            cache: limpid_platform::dirs::cache(),
+            data: limpid_platform::dirs::data(),
+        };
+        self.recent = recent::load(&paths);
+        self.infos = self
+            .recent
+            .iter()
+            .filter_map(|path| {
+                let info = page_meta::page_info(path, paths.home.as_deref())?;
+                Some((path.clone(), info))
+            })
+            .collect();
+        self.home = paths.home;
+    }
+
     fn move_by(&mut self, delta: isize) -> bool {
         if self.entries.is_empty() || delta == 0 {
             return false;
@@ -937,11 +1113,12 @@ impl PickerPage {
         if self.finished {
             return false;
         }
-        let path = self
-            .entries
-            .get(self.selected)
-            .map(|entry| entry.path.clone());
-        self.finish(path);
+        let picked = match self.entries.get(self.selected) {
+            Some(Entry { row: Some(row), .. }) => Picked::Row(*row),
+            Some(entry) => Picked::Path(entry.path.clone()),
+            None => Picked::Dismissed,
+        };
+        self.finish(picked);
         false
     }
 
@@ -949,7 +1126,7 @@ impl PickerPage {
         if self.finished {
             return false;
         }
-        self.finish(None);
+        self.finish(Picked::Dismissed);
         false
     }
 
@@ -958,6 +1135,13 @@ impl PickerPage {
     fn status_text(&self) -> String {
         if let Some(notice) = &self.notice {
             return notice.clone();
+        }
+        if let Some(list) = &self.fixed {
+            let total = list.rows.len();
+            if self.query.is_empty() {
+                return format!("{total} {}", list.noun);
+            }
+            return format!("{} of {total}", self.entries.len());
         }
         let total = if self.scope == PickerScope::RecentOnly {
             self.recent.len()
@@ -989,7 +1173,10 @@ impl PickerPage {
 
     /// The picker's heading: recents when it lists them, else the generic
     /// open prompt.
-    fn heading(&self) -> &'static str {
+    fn heading(&self) -> &str {
+        if let Some(list) = &self.fixed {
+            return &list.heading;
+        }
         match self.scope {
             PickerScope::RecentOnly => "Recents",
             PickerScope::RecentFirst if !self.recent.is_empty() => "Recents",
@@ -997,9 +1184,9 @@ impl PickerPage {
         }
     }
 
-    fn finish(&mut self, path: Option<PathBuf>) {
+    fn finish(&mut self, picked: Picked) {
         self.finished = true;
-        (self.done)(path);
+        (self.done)(picked);
     }
 
     fn paint_row(
@@ -1415,7 +1602,13 @@ impl Page for PickerPage {
         }
         self.rows.clear();
         if self.entries.is_empty() {
-            let message = if self.query.is_empty() {
+            let message = if self.fixed.is_some() {
+                if self.query.is_empty() {
+                    "Nothing to list."
+                } else {
+                    "No matches."
+                }
+            } else if self.query.is_empty() {
                 match self.scope {
                     PickerScope::RecentOnly => "No recent files.",
                     PickerScope::All if self.files_rx.is_some() => "Looking for files…",
@@ -1645,8 +1838,9 @@ mod tests {
             pointer: None,
             hover: None,
             modifiers: ModifiersState::empty(),
-            done,
+            done: path_only(done),
             finished: false,
+            fixed: None,
             mode: PickerMode::Search,
             line: LineEditor::default(),
             notice: None,

@@ -7,11 +7,13 @@
 
 use crate::{
     helpers::{self, HelperJob, HelperKind, Helpers, Locate},
+    nav::command::ListKind,
     page::DocPage,
     paint::Canvas,
-    window::{Page, PointerEvent},
+    picker::FixedList,
+    window::{Page, PointerEvent, WindowRequest},
 };
-use limpid_core::{doc::Mode, replies::source_hash, settings::Settings, transport::Handoff};
+use limpid_core::{doc::Mode, replies::source_hash, settings::Settings};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -258,12 +260,42 @@ impl Page for WatchedPage {
         self.page.closing()
     }
 
-    fn take_navigation(&mut self) -> Option<Handoff> {
-        self.page.take_navigation()
+    fn take_requests(&mut self) -> Vec<WindowRequest> {
+        self.page.take_requests()
     }
 
-    fn navigation_failed(&mut self, message: String) {
-        self.page.navigation_failed(message);
+    fn show_message(&mut self, message: String) {
+        self.page.show_message(message);
+    }
+
+    fn take_message(&mut self) -> Option<String> {
+        self.page.take_message()
+    }
+
+    fn show_list(&mut self, kind: ListKind, list: FixedList) {
+        self.page.show_list(kind, list);
+    }
+
+    fn modified(&self) -> bool {
+        self.page.modified()
+    }
+
+    fn buffer_path(&self) -> Option<PathBuf> {
+        Some(self.file.clone())
+    }
+
+    fn buffer_label(&self) -> (String, Option<String>) {
+        self.page.buffer_label()
+    }
+
+    fn became_visible(&mut self) {
+        // Look at the file on the next tick, which the window runs at once.
+        self.watcher.last_look = None;
+        self.page.became_visible();
+    }
+
+    fn discard_unsaved(&mut self) {
+        self.page.discard_unsaved();
     }
 
     fn wants_ticks(&self) -> bool {

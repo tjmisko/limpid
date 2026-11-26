@@ -1,0 +1,503 @@
+//! The pages a window has open, as vim's buffer list: numbered in the order
+//! they opened, one current and one alternate, the hidden ones kept alive.
+//!
+//! [`Buffers`] holds no window, so the rules run without a display. The
+//! window paints and feeds input to [`Buffers::current_mut`] only.
+
+use crate::{
+    nav::command::{BufferCommand, BufferTarget, ListKind},
+    picker::{FixedList, ListRow},
+    window::{Page, PageFactory, PointerEvent, WindowRequest},
+};
+use limpid_core::transport::Handoff;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use winit::keyboard::ModifiersState;
+
+/// A buffer's number. Numbers start at 1 and are never reused in a window.
+pub type BufferId = usize;
+
+/// How often a hidden buffer may look at its file. Pages change only when
+/// their file does, so a hidden one need not look often; it looks again at
+/// once when it is shown.
+pub const HIDDEN_TICK_PERIOD: Duration = Duration::from_secs(2);
+
+pub struct Buffer {
+    pub id: BufferId,
+    pub page: Box<dyn Page>,
+    /// The canonical path the page shows, when it has one.
+    pub path: Option<PathBuf>,
+    last_tick: Option<Instant>,
+}
+
+/// What a tick of every buffer did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Ticked {
+    /// The current page changed and needs a repaint.
+    pub repaint: bool,
+    /// How long the loop may sleep before the next tick; `None` when no
+    /// buffer wants ticks.
+    pub next: Option<Duration>,
+}
+
+pub struct Buffers {
+    /// In order of their numbers.
+    list: Vec<Buffer>,
+    current: BufferId,
+    alternate: Option<BufferId>,
+    next_id: BufferId,
+    modifiers: ModifiersState,
+}
+
+/// The path that names a buffer: canonical when the file exists.
+fn buffer_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+impl Buffers {
+    /// A window's list, with `page` as buffer 1.
+    pub fn new(page: Box<dyn Page>) -> Self {
+        let path = page.buffer_path().map(|path| buffer_key(&path));
+        Self {
+            list: vec![Buffer {
+                id: 1,
+                page,
+                path,
+                last_tick: None,
+            }],
+            current: 1,
+            alternate: None,
+            next_id: 2,
+            modifiers: ModifiersState::empty(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn current_id(&self) -> BufferId {
+        self.current
+    }
+
+    pub fn alternate_id(&self) -> Option<BufferId> {
+        self.alternate
+    }
+
+    pub fn ids(&self) -> Vec<BufferId> {
+        self.list.iter().map(|buffer| buffer.id).collect()
+    }
+
+    fn index_of(&self, id: BufferId) -> Option<usize> {
+        self.list.binary_search_by_key(&id, |buffer| buffer.id).ok()
+    }
+
+    pub fn get(&self, id: BufferId) -> Option<&Buffer> {
+        self.index_of(id).map(|at| &self.list[at])
+    }
+
+    pub fn get_mut(&mut self, id: BufferId) -> Option<&mut Buffer> {
+        self.index_of(id).map(|at| &mut self.list[at])
+    }
+
+    pub fn current(&self) -> &dyn Page {
+        &*self
+            .get(self.current)
+            .expect("the current buffer exists")
+            .page
+    }
+
+    pub fn current_mut(&mut self) -> &mut dyn Page {
+        let id = self.current;
+        &mut *self.get_mut(id).expect("the current buffer exists").page
+    }
+
+    pub fn pages_mut(&mut self) -> impl Iterator<Item = &mut Box<dyn Page>> {
+        self.list.iter_mut().map(|buffer| &mut buffer.page)
+    }
+
+    /// Tell the current page, and pages shown later, which modifiers are held.
+    pub fn modifiers_changed(&mut self, modifiers: ModifiersState) {
+        self.modifiers = modifiers;
+        self.current_mut().modifiers_changed(modifiers);
+    }
+
+    /// Show the current page `message` on its status line.
+    pub fn message(&mut self, message: impl Into<String>) {
+        self.current_mut().show_message(message.into());
+    }
+
+    /// The buffer that shows `path`, if any.
+    pub fn find_path(&self, path: &Path) -> Option<BufferId> {
+        let key = buffer_key(path);
+        self.list
+            .iter()
+            .find(|buffer| buffer.path.as_deref() == Some(key.as_path()))
+            .map(|buffer| buffer.id)
+    }
+
+    /// Add `page` as a new buffer, hidden. Returns its number.
+    pub fn push(&mut self, page: Box<dyn Page>) -> BufferId {
+        let id = self.next_id;
+        self.next_id += 1;
+        let path = page.buffer_path().map(|path| buffer_key(&path));
+        self.list.push(Buffer {
+            id,
+            page,
+            path,
+            last_tick: None,
+        });
+        id
+    }
+
+    /// Make `id` current; the buffer left becomes the alternate. Returns
+    /// whether anything changed.
+    pub fn switch_to(&mut self, id: BufferId) -> bool {
+        if id == self.current || self.index_of(id).is_none() {
+            return false;
+        }
+        let modifiers = self.modifiers;
+        if let Some(old) = self.get_mut(self.current) {
+            old.page.pointer(PointerEvent::Cancel);
+            old.page.modifiers_changed(ModifiersState::empty());
+        }
+        self.alternate = Some(self.current);
+        self.current = id;
+        let page = self.current_mut();
+        page.modifiers_changed(modifiers);
+        page.became_visible();
+        true
+    }
+
+    /// Show the page `handoff` names: the buffer that already has it, else a
+    /// new buffer made by `factory`.
+    pub fn open(
+        &mut self,
+        handoff: &Handoff,
+        factory: &mut PageFactory,
+    ) -> Result<BufferId, String> {
+        if let Some(id) = self.find_path(&handoff.path) {
+            self.switch_to(id);
+            return Ok(id);
+        }
+        let page = factory(handoff)?;
+        let id = self.push(page);
+        if let Some(buffer) = self.get_mut(id)
+            && buffer.path.is_none()
+        {
+            buffer.path = Some(buffer_key(&handoff.path));
+        }
+        self.switch_to(id);
+        Ok(id)
+    }
+
+    /// The buffer `target` names.
+    pub fn resolve(&self, target: &BufferTarget) -> Result<BufferId, String> {
+        let at = self.index_of(self.current).unwrap_or(0);
+        let last = self.list.len().saturating_sub(1);
+        match target {
+            BufferTarget::Number(number) => self
+                .index_of(*number)
+                .map(|_| *number)
+                .ok_or_else(|| format!("E86: Buffer {number} does not exist")),
+            BufferTarget::Name(name) => self.find_name(name),
+            BufferTarget::Alternate => self
+                .alternate
+                .ok_or_else(|| "E23: No alternate buffer".to_owned()),
+            BufferTarget::Next => Ok(self.list[if at == last { 0 } else { at + 1 }].id),
+            BufferTarget::Previous => Ok(self.list[if at == 0 { last } else { at - 1 }].id),
+            BufferTarget::First => Ok(self.list[0].id),
+            BufferTarget::Last => Ok(self.list[last].id),
+        }
+    }
+
+    /// The one buffer whose title or path contains `name`, ignoring case. A
+    /// title or file name equal to `name` wins over partial matches.
+    fn find_name(&self, name: &str) -> Result<BufferId, String> {
+        let wanted = name.to_lowercase();
+        let haystacks = |buffer: &Buffer| {
+            let (title, _) = buffer.page.buffer_label();
+            let path = buffer
+                .path
+                .as_deref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            let file = buffer
+                .path
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (
+                title.to_lowercase(),
+                path.to_lowercase(),
+                file.to_lowercase(),
+            )
+        };
+        let exact: Vec<BufferId> = self
+            .list
+            .iter()
+            .filter(|buffer| {
+                let (title, _, file) = haystacks(buffer);
+                title == wanted || file == wanted
+            })
+            .map(|buffer| buffer.id)
+            .collect();
+        let found: Vec<BufferId> = if exact.is_empty() {
+            self.list
+                .iter()
+                .filter(|buffer| {
+                    let (title, path, _) = haystacks(buffer);
+                    title.contains(&wanted) || path.contains(&wanted)
+                })
+                .map(|buffer| buffer.id)
+                .collect()
+        } else {
+            exact
+        };
+        match found.as_slice() {
+            [id] => Ok(*id),
+            [] => Err(format!("E94: No matching buffer for {name}")),
+            _ => Err(format!("E93: More than one match for {name}")),
+        }
+    }
+
+    /// `:b`, `:bn` and the rest. Returns whether the current buffer changed.
+    pub fn go(&mut self, target: &BufferTarget) -> bool {
+        match self.resolve(target) {
+            Ok(id) => self.switch_to(id),
+            Err(message) => {
+                self.message(message);
+                true
+            }
+        }
+    }
+
+    /// `:bd`: close a buffer, sending its saved feedback as closing a page
+    /// does. A buffer with unsaved changes is refused unless `force`, which
+    /// drops them first. The buffer leaves the list once its page has closed
+    /// (see [`Buffers::reap`]).
+    pub fn delete(&mut self, target: Option<&BufferTarget>, force: bool) -> Result<(), String> {
+        let id = match target {
+            Some(target) => self.resolve(target)?,
+            None => self.current,
+        };
+        let buffer = self.get_mut(id).expect("resolved buffers exist");
+        if buffer.page.modified() {
+            if !force {
+                return Err(format!(
+                    "E89: No write since last change for buffer {id} (add ! to override)"
+                ));
+            }
+            buffer.page.discard_unsaved();
+        }
+        buffer.page.close_requested();
+        Ok(())
+    }
+
+    /// Drop the buffers whose pages have closed. When the current one goes,
+    /// show the alternate, else the nearest lower number, else the nearest
+    /// higher one; its last message is carried over. Returns whether any
+    /// buffer went; the window closes when none are left.
+    pub fn reap(&mut self) -> bool {
+        if !self.list.iter().any(|buffer| buffer.page.closing()) {
+            return false;
+        }
+        let mut carried = None;
+        let closed: Vec<BufferId> = self
+            .list
+            .iter_mut()
+            .filter(|buffer| buffer.page.closing())
+            .map(|buffer| {
+                if let Some(message) = buffer.page.take_message() {
+                    carried = Some(message);
+                }
+                buffer.id
+            })
+            .collect();
+        self.list.retain(|buffer| !closed.contains(&buffer.id));
+        if self.alternate.is_some_and(|id| closed.contains(&id)) {
+            self.alternate = None;
+        }
+        if self.list.is_empty() {
+            return true;
+        }
+        if closed.contains(&self.current) {
+            let gone = self.current;
+            let next = self
+                .alternate
+                .or_else(|| {
+                    self.list
+                        .iter()
+                        .rev()
+                        .find(|buffer| buffer.id < gone)
+                        .map(|buffer| buffer.id)
+                })
+                .unwrap_or(self.list[0].id);
+            self.current = next;
+            if self.alternate == Some(next) {
+                self.alternate = None;
+            }
+            let modifiers = self.modifiers;
+            let page = self.current_mut();
+            page.modifiers_changed(modifiers);
+            page.became_visible();
+        }
+        if let Some(message) = carried {
+            self.message(message);
+        }
+        true
+    }
+
+    /// `:ls`: one row per buffer, with vim's flags.
+    pub fn list_rows(&self) -> FixedList {
+        let rows = self
+            .list
+            .iter()
+            .map(|buffer| {
+                let (title, project) = buffer.page.buffer_label();
+                let current = if buffer.id == self.current {
+                    '%'
+                } else if Some(buffer.id) == self.alternate {
+                    '#'
+                } else {
+                    ' '
+                };
+                let modified = if buffer.page.modified() { '+' } else { ' ' };
+                ListRow {
+                    label: format!("{:>3} {current}{modified} {title}", buffer.id),
+                    detail: project,
+                }
+            })
+            .collect();
+        FixedList {
+            heading: "Buffers".into(),
+            rows,
+            selected: self.index_of(self.current).unwrap_or(0),
+            noun: if self.list.len() == 1 {
+                "buffer".into()
+            } else {
+                "buffers".into()
+            },
+        }
+    }
+
+    /// Carry out what a page asked for. Returns whether the window needs a
+    /// repaint.
+    pub fn handle(&mut self, request: WindowRequest, factory: &mut PageFactory) -> bool {
+        match request {
+            WindowRequest::Open(handoff) => {
+                if let Err(error) = self.open(&handoff, factory) {
+                    self.message(format!("Could not open the page: {error}"));
+                }
+                true
+            }
+            WindowRequest::Command(command) => self.command(command),
+            WindowRequest::Chose(ListKind::Buffers, row) => {
+                let Some(id) = self.list.get(row).map(|buffer| buffer.id) else {
+                    return false;
+                };
+                self.switch_to(id);
+                true
+            }
+        }
+    }
+
+    fn command(&mut self, command: BufferCommand) -> bool {
+        match command {
+            // The page turns `:e PATH` into [`WindowRequest::Open`]; one that
+            // arrives here could not be read.
+            BufferCommand::Edit(path) => {
+                self.message(format!("E484: Cannot open {path}"));
+            }
+            BufferCommand::Go(target) => return self.go(&target),
+            BufferCommand::Delete { target, force } => {
+                if let Err(message) = self.delete(target.as_ref(), force) {
+                    self.message(message);
+                }
+            }
+            BufferCommand::List(ListKind::Buffers) => {
+                let rows = self.list_rows();
+                self.current_mut().show_list(ListKind::Buffers, rows);
+            }
+        }
+        true
+    }
+
+    /// Drain and carry out what every buffer asked for. Hidden pages ask too,
+    /// as when a remote send finishes. Returns whether to repaint.
+    pub fn drain_requests(&mut self, factory: &mut PageFactory) -> bool {
+        let mut changed = false;
+        loop {
+            let requests: Vec<WindowRequest> = self
+                .list
+                .iter_mut()
+                .flat_map(|buffer| buffer.page.take_requests())
+                .collect();
+            if requests.is_empty() {
+                return changed;
+            }
+            for request in requests {
+                changed |= self.handle(request, factory);
+            }
+        }
+    }
+
+    /// Tick the buffers that want it: the current one as often as it asks,
+    /// hidden ones no more than every [`HIDDEN_TICK_PERIOD`] unless they hold
+    /// unsaved work, which ticks at its own rate so autosave keeps running.
+    pub fn tick(&mut self, now: Instant) -> Ticked {
+        let mut ticked = Ticked::default();
+        let current = self.current;
+        for buffer in &mut self.list {
+            if !buffer.page.wants_ticks() {
+                continue;
+            }
+            let shown = buffer.id == current;
+            let own = buffer.page.tick_period();
+            let period = if shown || buffer.page.modified() {
+                own
+            } else {
+                own.max(HIDDEN_TICK_PERIOD)
+            };
+            let since = buffer
+                .last_tick
+                .map(|last| now.saturating_duration_since(last));
+            let due = shown || since.is_none_or(|since| since >= period);
+            let wait = if due {
+                buffer.last_tick = Some(now);
+                let changed = buffer.page.tick();
+                ticked.repaint |= changed && shown;
+                period
+            } else {
+                period.saturating_sub(since.unwrap_or_default())
+            };
+            ticked.next = Some(ticked.next.map_or(wait, |soonest| soonest.min(wait)));
+        }
+        ticked
+    }
+
+    /// The first buffer with unsaved changes, current first.
+    pub fn first_modified(&self) -> Option<&Buffer> {
+        self.get(self.current)
+            .filter(|buffer| buffer.page.modified())
+            .or_else(|| self.list.iter().find(|buffer| buffer.page.modified()))
+    }
+
+    pub fn describe(&self, id: BufferId) -> String {
+        let Some(buffer) = self.get(id) else {
+            return format!("buffer {id}");
+        };
+        let (title, _) = buffer.page.buffer_label();
+        format!("{id} \"{title}\"")
+    }
+}
+
+#[cfg(test)]
+mod tests;
