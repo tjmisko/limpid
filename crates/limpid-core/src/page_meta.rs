@@ -59,6 +59,12 @@ pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
     })
 }
 
+/// The working directory of the agent session that wrote `page`: the meta
+/// file's `cwd`, else the session transcript's. `None` for a plain file.
+pub fn session_cwd(_page: &Path, _home: Option<&Path>) -> Option<PathBuf> {
+    todo!()
+}
+
 /// Collapse whitespace and drop the markdown that survives in a stored title.
 pub fn clean_title(raw: &str) -> String {
     raw.replace(['`', '*'], "")

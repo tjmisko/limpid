@@ -2,6 +2,7 @@ pub mod agent_page;
 pub mod claude;
 pub mod codex;
 pub mod doc;
+pub mod file_refs;
 pub mod grammars;
 pub mod highlight;
 pub mod html;
