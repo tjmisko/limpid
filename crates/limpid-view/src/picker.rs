@@ -8,9 +8,15 @@ use crate::{
     theme::{Color, Theme},
     window::{Page, PointerEvent},
 };
-use limpid_core::{paths::Paths, recent, transport::Scheme};
+use limpid_core::{
+    page_meta::{self, PageInfo},
+    paths::Paths,
+    recent,
+    transport::Scheme,
+};
 use std::{
     cell::RefCell,
+    collections::{BTreeSet, HashMap},
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -292,7 +298,33 @@ struct Entry {
     path: PathBuf,
     label: String,
     recent: bool,
+    /// Match positions in the searchable text: the label, plus the project for
+    /// an agent page (see `searchable`).
     positions: Vec<usize>,
+    /// Set for an agent page, whose label is its title.
+    info: Option<PageInfo>,
+}
+
+/// The text a query is matched against: an agent page matches on its title
+/// and its project.
+fn searchable(label: &str, info: Option<&PageInfo>) -> String {
+    match info.and_then(|info| info.project.as_deref()) {
+        Some(project) => format!("{label}  {project}"),
+        None => label.to_owned(),
+    }
+}
+
+/// Split `text` into runs of matched and unmatched characters.
+fn runs(text: &str, marked: &BTreeSet<usize>) -> Vec<(String, bool)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for (at, character) in text.chars().enumerate() {
+        let matched = marked.contains(&at);
+        match runs.last_mut() {
+            Some((run, state)) if *state == matched => run.push(character),
+            _ => runs.push((character.to_string(), matched)),
+        }
+    }
+    runs
 }
 
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
@@ -559,6 +591,8 @@ pub struct PickerPage {
     scope: PickerScope,
     query: QueryLine,
     recent: Vec<PathBuf>,
+    /// Title, project and session of the recent agent pages.
+    infos: HashMap<PathBuf, PageInfo>,
     files: Vec<PathBuf>,
     files_rx: Option<Receiver<Vec<PathBuf>>>,
     entries: Vec<Entry>,
@@ -587,6 +621,13 @@ impl PickerPage {
             data: limpid_platform::dirs::data(),
         };
         let recent = recent::load(&paths);
+        let infos = recent
+            .iter()
+            .filter_map(|path| {
+                let info = page_meta::page_info(path, paths.home.as_deref())?;
+                Some((path.clone(), info))
+            })
+            .collect();
         let files_rx = if scope == PickerScope::RecentOnly {
             None
         } else {
@@ -606,6 +647,7 @@ impl PickerPage {
             scope,
             query: QueryLine::default(),
             recent,
+            infos,
             files: Vec::new(),
             files_rx,
             entries: Vec::new(),
@@ -626,6 +668,25 @@ impl PickerPage {
         relative_label(path, &self.root, self.home.as_deref())
     }
 
+    /// The row label for `path`: an agent page's title, else its path.
+    fn describe(&self, path: &Path) -> (String, Option<PageInfo>) {
+        match self.infos.get(path) {
+            Some(info) => (info.title.clone(), Some(info.clone())),
+            None => (self.label(path), None),
+        }
+    }
+
+    fn entry(&self, path: &Path, recent: bool) -> Entry {
+        let (label, info) = self.describe(path);
+        Entry {
+            path: path.to_path_buf(),
+            label,
+            recent,
+            positions: Vec::new(),
+            info,
+        }
+    }
+
     fn rebuild(&mut self) {
         let query = self.query.text().trim();
         let mut entries = Vec::new();
@@ -637,19 +698,14 @@ impl PickerPage {
                 PickerScope::RecentOnly => false,
             };
             if files {
-                entries.extend(self.files.iter().take(MAX_RESULTS).map(|path| Entry {
-                    path: path.clone(),
-                    label: self.label(path),
-                    recent: false,
-                    positions: Vec::new(),
-                }));
+                entries.extend(
+                    self.files
+                        .iter()
+                        .take(MAX_RESULTS)
+                        .map(|path| self.entry(path, false)),
+                );
             } else {
-                entries.extend(self.recent.iter().map(|path| Entry {
-                    path: path.clone(),
-                    label: self.label(path),
-                    recent: true,
-                    positions: Vec::new(),
-                }));
+                entries.extend(self.recent.iter().map(|path| self.entry(path, true)));
             }
         } else {
             let mut scored = Vec::new();
@@ -664,22 +720,16 @@ impl PickerPage {
                 if !seen.insert(path.clone()) {
                     continue;
                 }
-                let label = self.label(path);
-                let Some((mut score, positions)) = fuzzy_score(query, &label) else {
+                let mut entry = self.entry(path, is_recent);
+                let candidate = searchable(&entry.label, entry.info.as_ref());
+                let Some((mut score, positions)) = fuzzy_score(query, &candidate) else {
                     continue;
                 };
                 if is_recent {
                     score += 240;
                 }
-                scored.push((
-                    score,
-                    Entry {
-                        path: path.clone(),
-                        label,
-                        recent: is_recent,
-                        positions,
-                    },
-                ));
+                entry.positions = positions;
+                scored.push((score, entry));
             }
             scored.sort_by(|left, right| {
                 right
@@ -729,12 +779,123 @@ impl PickerPage {
         false
     }
 
+    /// The selected agent page's session and branch, else the search root.
+    fn footer_detail(&self) -> String {
+        let Some(info) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.info.as_ref())
+        else {
+            return self.root.display().to_string();
+        };
+        let mut parts = Vec::new();
+        if let Some(session) = info.session.as_deref() {
+            parts.push(format!(
+                "session {}",
+                session.chars().take(8).collect::<String>()
+            ));
+        }
+        if let Some(branch) = info.branch.as_deref() {
+            parts.push(branch.to_owned());
+        }
+        if parts.is_empty() {
+            return self.root.display().to_string();
+        }
+        parts.join(" · ")
+    }
+
     fn finish(&mut self, path: Option<PathBuf>) {
         self.finished = true;
         (self.done)(path);
     }
 
     fn paint_row(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        entry: &Entry,
+        selected: bool,
+        scale: f32,
+    ) {
+        match &entry.info {
+            Some(info) => self.paint_page_row(canvas, rect, entry, info, selected, scale),
+            None => self.paint_file_row(canvas, rect, entry, selected, scale),
+        }
+    }
+
+    /// An agent page: its title in sans, left, and its project muted on the
+    /// right. The session and branch show in the footer when it is selected.
+    fn paint_page_row(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        entry: &Entry,
+        info: &PageInfo,
+        selected: bool,
+        scale: f32,
+    ) {
+        let mut fonts = self.fonts.borrow_mut();
+        let size = (self.theme.font_size * 0.92 * scale).max(11.0 * scale);
+        let line = size * 1.35;
+        let pad = 12.0 * scale;
+        let (base, accent) = if selected {
+            (self.theme.strong, self.theme.teal)
+        } else {
+            (self.theme.ink, self.theme.amber)
+        };
+        let y = rect.y + (rect.h - line) / 2.0;
+        let mut project_width = 0.0;
+        if let Some(project) = info.project.as_deref() {
+            let mut block = TextBlock::new(&mut fonts, size * 0.82, line);
+            block.set_text(
+                &mut fonts,
+                project,
+                TextStyle::sans(self.theme.muted),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            project_width = block
+                .glyphs()
+                .map(|glyph| glyph.x + glyph.width)
+                .fold(0.0, f32::max);
+            canvas.draw_text(
+                &mut fonts,
+                &block,
+                rect.right() - project_width - pad,
+                y,
+                self.theme.muted,
+            );
+        }
+        let available = rect.w - pad * 2.0 - project_width - 16.0 * scale;
+        let max_chars = (available / (size * 0.55)).max(4.0) as usize;
+        let title = page_meta::shorten(&entry.label, max_chars);
+        let marked: BTreeSet<usize> = entry.positions.iter().copied().collect();
+        let spans: Vec<(String, TextStyle)> = runs(&title, &marked)
+            .into_iter()
+            .map(|(text, matched)| {
+                let color = if matched { accent } else { base };
+                (text, TextStyle::sans(color))
+            })
+            .collect();
+        let spans: Vec<Span> = spans
+            .iter()
+            .map(|(text, style)| Span {
+                text,
+                style: *style,
+            })
+            .collect();
+        let mut block = TextBlock::new(&mut fonts, size, line);
+        block.set_spans(
+            &mut fonts,
+            &spans,
+            TextStyle::sans(base),
+            &self.theme.families,
+        );
+        block.set_width(&mut fonts, None);
+        canvas.draw_text(&mut fonts, &block, rect.x + pad, y, base);
+    }
+
+    fn paint_file_row(
         &self,
         canvas: &mut Canvas,
         rect: Rect,
@@ -811,7 +972,9 @@ impl PickerPage {
             block.set_width(&mut fonts, None);
             canvas.draw_text(&mut fonts, &block, rect.x + 12.0 * scale, y, base);
         }
-        if entry.recent {
+        // In the plain recent list every row is recent; the tag only helps
+        // once recent files mix with the rest.
+        if entry.recent && !self.query.text().trim().is_empty() {
             let tag = "recent";
             let mut block = TextBlock::new(&mut fonts, size * 0.82, line);
             block.set_text(
@@ -1147,7 +1310,7 @@ impl Page for PickerPage {
             panel.bottom() - pad * 0.7 - status_size * 1.4,
             self.theme.muted,
         );
-        let root = self.root.display().to_string();
+        let root = self.footer_detail();
         let mut right = TextBlock::new(&mut fonts, status_size, status_size * 1.4);
         right.set_text(
             &mut fonts,
@@ -1344,6 +1507,7 @@ mod tests {
             scope: PickerScope::RecentFirst,
             query: QueryLine::default(),
             recent: vec![PathBuf::from("/tmp/b.md"), PathBuf::from("/tmp/a.md")],
+            infos: HashMap::new(),
             files: Vec::new(),
             files_rx: None,
             entries: Vec::new(),
@@ -1378,6 +1542,73 @@ mod tests {
         page.move_by(1);
         page.choose();
         assert_eq!(*chosen.borrow(), Some(PathBuf::from("/tmp/a.md")));
+    }
+
+    fn page_info(title: &str, project: &str) -> PageInfo {
+        PageInfo {
+            title: title.into(),
+            project: Some(project.into()),
+            branch: Some("main".into()),
+            session: Some("2e5492e9-a078-46b8".into()),
+        }
+    }
+
+    fn page_with_agent_rows() -> PickerPage {
+        let mut page = test_page(Box::new(|_| {}));
+        page.infos.insert(
+            PathBuf::from("/tmp/b.md"),
+            page_info("Versioning hurts", "functionary"),
+        );
+        page.rebuild();
+        page
+    }
+
+    #[test]
+    fn should_label_an_agent_page_by_its_title_when_it_has_meta() {
+        let page = page_with_agent_rows();
+        assert_eq!(page.entries[0].label, "Versioning hurts");
+        assert!(page.entries[0].info.is_some());
+        assert_eq!(page.entries[1].label, "a.md");
+        assert!(page.entries[1].info.is_none());
+    }
+
+    #[test]
+    fn should_match_an_agent_page_by_project_when_typing_the_project() {
+        let mut page = page_with_agent_rows();
+        page.query.insert("functionary");
+        page.rebuild();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].path, PathBuf::from("/tmp/b.md"));
+    }
+
+    #[test]
+    fn should_not_match_the_path_of_an_agent_page_when_it_has_a_title() {
+        let mut page = page_with_agent_rows();
+        page.query.insert("b.md");
+        page.rebuild();
+        assert!(page.entries.is_empty());
+    }
+
+    #[test]
+    fn should_show_session_and_branch_in_the_footer_when_an_agent_page_is_selected() {
+        let mut page = page_with_agent_rows();
+        assert_eq!(page.footer_detail(), "session 2e5492e9 · main");
+        page.move_by(1);
+        assert_eq!(page.footer_detail(), "/tmp");
+    }
+
+    #[test]
+    fn should_group_matched_characters_into_runs() {
+        let marked: BTreeSet<usize> = [1, 2].into_iter().collect();
+        assert_eq!(
+            runs("abcd", &marked),
+            vec![
+                ("a".into(), false),
+                ("bc".into(), true),
+                ("d".into(), false)
+            ]
+        );
+        assert!(runs("", &marked).is_empty());
     }
 
     fn key(name: &str) -> KeyInput {
