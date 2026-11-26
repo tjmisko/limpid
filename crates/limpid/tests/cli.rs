@@ -124,6 +124,49 @@ fn should_hand_the_first_file_and_the_whole_argument_list_when_given_several() {
 }
 
 #[test]
+fn should_ask_the_view_for_a_picker_window_when_given_no_target() {
+    let directory = std::env::temp_dir().join(format!(
+        "limpid-pick-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    let listener = UnixListener::bind(view_socket_path(&directory, Scheme::Dark)).unwrap();
+    let frame = std::thread::spawn(move || {
+        // The launcher first connects only to see that the viewer is up.
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut bytes = String::new();
+            stream.read_to_string(&mut bytes).unwrap();
+            if !bytes.is_empty() {
+                return bytes;
+            }
+        }
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        frame.join().unwrap().trim(),
+        limpid_core::transport::PICK_FRAME,
+        "no picker process, no second window: one frame to the viewer"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn should_refuse_several_targets_with_out() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .args(["--out", "/dev/null", "a.md", "b.md"])

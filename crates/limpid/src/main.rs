@@ -256,6 +256,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut target = match target {
         Some(target) => target,
         None if out.is_some() => return Err("missing target; use --help for usage".into()),
+        // One window that shows the picker and becomes the page chosen.
+        None if !separate && !bridged()? => return open_picker(scheme),
+        // A separate viewer or the bridge can only open a file: pick it here.
         None => match pick_file(scheme)? {
             Some(path) => path.into_os_string(),
             None => return Ok(()),
@@ -437,6 +440,25 @@ fn record_opened(target: &Target) {
     if let Err(error) = recent::record(&paths(), path) {
         eprintln!("limpid: could not record recent file: {error}");
     }
+}
+
+/// Whether this process opens pages through the bridge to another machine.
+fn bridged() -> Result<bool, Box<dyn Error>> {
+    #[cfg(unix)]
+    return Ok(limpid_bridge::bridge_relay::route_for_process()?.is_some());
+    #[cfg(not(unix))]
+    Ok(false)
+}
+
+/// `limpid` with no target: ask the native viewer, started if need be, for a
+/// window with the picker over an empty page.
+fn open_picker(scheme: Scheme) -> Result<(), Box<dyn Error>> {
+    let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+    let socket = Viewer::View.socket(&runtime, scheme);
+    let mut child = launch_viewer(Viewer::View, &socket, scheme)?;
+    wait_socket(Viewer::View, &socket, &mut child)?;
+    limpid_core::transport::send_pick(&socket)?;
+    Ok(())
 }
 
 fn pick_file(scheme: Scheme) -> Result<Option<PathBuf>, Box<dyn Error>> {

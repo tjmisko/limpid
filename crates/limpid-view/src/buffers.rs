@@ -310,6 +310,9 @@ impl Buffers {
             return Ok(id);
         }
         let page = factory(handoff)?;
+        if self.current().is_placeholder() {
+            return Ok(self.replace_placeholder(page, buffer_key(&handoff.path)));
+        }
         let id = self.push(page);
         if let Some(buffer) = self.get_mut(id)
             && buffer.path.is_none()
@@ -318,6 +321,31 @@ impl Buffers {
         }
         self.show(id);
         Ok(id)
+    }
+
+    /// The empty page gives way to the first page opened, which becomes
+    /// buffer 1 of the window.
+    fn replace_placeholder(&mut self, mut page: Box<dyn Page>, path: PathBuf) -> BufferId {
+        let id = self.current;
+        page.set_arg_position(self.args.position());
+        page.modifiers_changed(self.modifiers);
+        let path = page
+            .buffer_path()
+            .map(|path| buffer_key(&path))
+            .or(Some(path));
+        let buffer = self.get_mut(id).expect("the current buffer exists");
+        buffer.page = page;
+        buffer.path = path;
+        buffer.last_tick = None;
+        id
+    }
+
+    /// The buffers that count: all but an empty page.
+    fn real(&self) -> Vec<&Buffer> {
+        self.list
+            .iter()
+            .filter(|buffer| !buffer.page.is_placeholder())
+            .collect()
     }
 
     pub fn jumps(&self) -> &JumpList {
@@ -338,8 +366,10 @@ impl Buffers {
         if id == self.current || self.index_of(id).is_none() {
             return false;
         }
-        let here = self.here();
-        self.jumps.record(here);
+        if !self.current().is_placeholder() {
+            let here = self.here();
+            self.jumps.record(here);
+        }
         self.switch_to(id)
     }
 
@@ -400,21 +430,27 @@ impl Buffers {
 
     /// The buffer `target` names.
     pub fn resolve(&self, target: &BufferTarget) -> Result<BufferId, String> {
-        let at = self.index_of(self.current).unwrap_or(0);
-        let last = self.list.len().saturating_sub(1);
+        let real: Vec<BufferId> = self.real().iter().map(|buffer| buffer.id).collect();
+        let at = real.iter().position(|&id| id == self.current).unwrap_or(0);
+        let last = real.len().saturating_sub(1);
+        let any = || {
+            (!real.is_empty())
+                .then_some(())
+                .ok_or_else(|| "E85: There is no listed buffer".to_owned())
+        };
         match target {
-            BufferTarget::Number(number) => self
-                .index_of(*number)
-                .map(|_| *number)
+            BufferTarget::Number(number) => real
+                .contains(number)
+                .then_some(*number)
                 .ok_or_else(|| format!("E86: Buffer {number} does not exist")),
             BufferTarget::Name(name) => self.find_name(name),
             BufferTarget::Alternate => self
                 .alternate
                 .ok_or_else(|| "E23: No alternate buffer".to_owned()),
-            BufferTarget::Next => Ok(self.list[if at == last { 0 } else { at + 1 }].id),
-            BufferTarget::Previous => Ok(self.list[if at == 0 { last } else { at - 1 }].id),
-            BufferTarget::First => Ok(self.list[0].id),
-            BufferTarget::Last => Ok(self.list[last].id),
+            BufferTarget::Next => any().map(|()| real[if at == last { 0 } else { at + 1 }]),
+            BufferTarget::Previous => any().map(|()| real[if at == 0 { last } else { at - 1 }]),
+            BufferTarget::First => any().map(|()| real[0]),
+            BufferTarget::Last => any().map(|()| real[last]),
         }
     }
 
@@ -442,8 +478,8 @@ impl Buffers {
             )
         };
         let exact: Vec<BufferId> = self
-            .list
-            .iter()
+            .real()
+            .into_iter()
             .filter(|buffer| {
                 let (title, _, file) = haystacks(buffer);
                 title == wanted || file == wanted
@@ -451,8 +487,8 @@ impl Buffers {
             .map(|buffer| buffer.id)
             .collect();
         let found: Vec<BufferId> = if exact.is_empty() {
-            self.list
-                .iter()
+            self.real()
+                .into_iter()
                 .filter(|buffer| {
                     let (title, path, _) = haystacks(buffer);
                     title.contains(&wanted) || path.contains(&wanted)
@@ -558,8 +594,8 @@ impl Buffers {
 
     /// `:ls`: one row per buffer, with vim's flags.
     pub fn list_rows(&self) -> FixedList {
-        let rows = self
-            .list
+        let real = self.real();
+        let rows = real
             .iter()
             .map(|buffer| {
                 let (title, project) = buffer.page.buffer_label();
@@ -580,7 +616,10 @@ impl Buffers {
         FixedList {
             heading: "Buffers".into(),
             rows,
-            selected: self.index_of(self.current).unwrap_or(0),
+            selected: real
+                .iter()
+                .position(|buffer| buffer.id == self.current)
+                .unwrap_or(0),
             noun: if self.list.len() == 1 {
                 "buffer".into()
             } else {
@@ -601,7 +640,7 @@ impl Buffers {
             }
             WindowRequest::Command(command) => self.command(command, factory),
             WindowRequest::Chose(ListKind::Buffers, row) => {
-                let Some(id) = self.list.get(row).map(|buffer| buffer.id) else {
+                let Some(id) = self.real().get(row).map(|buffer| buffer.id) else {
                     return false;
                 };
                 self.show(id);

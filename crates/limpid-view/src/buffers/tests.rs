@@ -1257,3 +1257,124 @@ fn should_say_so_when_args_is_run_without_a_list() {
         "E163: There is only one file to edit"
     );
 }
+
+// A window opened with no document.
+
+struct Placeholder {
+    log: Shared,
+}
+
+impl Page for Placeholder {
+    fn title(&self) -> String {
+        "limpid".into()
+    }
+    fn paint(&mut self, _canvas: &mut Canvas, _scale: f32) {}
+    fn key(&mut self, _event: &KeyEvent) -> bool {
+        false
+    }
+    fn close_requested(&mut self) {
+        self.log.borrow_mut().closing = true;
+    }
+    fn closing(&self) -> bool {
+        self.log.borrow().closing
+    }
+    fn show_message(&mut self, message: String) {
+        self.log.borrow_mut().messages.push(message);
+    }
+    fn show_list(&mut self, _kind: ListKind, list: FixedList) {
+        self.log.borrow_mut().lists.push(list);
+    }
+    fn is_placeholder(&self) -> bool {
+        true
+    }
+}
+
+type Logs = Rc<RefCell<Vec<(PathBuf, Shared)>>>;
+
+fn empty_window() -> (Buffers, Shared, PageFactory, Logs) {
+    let log = Shared::default();
+    let logs = Rc::new(RefCell::new(Vec::new()));
+    let buffers = Buffers::new(Box::new(Placeholder { log: log.clone() }));
+    (buffers, log, factory(logs.clone()), logs)
+}
+
+#[test]
+fn should_make_the_chosen_file_buffer_one_of_an_empty_window() {
+    let (mut buffers, _, mut factory, _) = empty_window();
+    let id = buffers
+        .open(&handoff("/nowhere/a.md"), &mut factory)
+        .unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(buffers.ids(), vec![1], "no second buffer, no second window");
+    assert_eq!(buffers.alternate_id(), None);
+    assert!(!buffers.current().is_placeholder());
+    assert_eq!(buffers.current().title(), "a");
+    assert!(
+        buffers.jumps().entries().is_empty(),
+        "the empty page is no jump"
+    );
+    assert_eq!(
+        buffers
+            .open(&handoff("/nowhere/b.md"), &mut factory)
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn should_count_the_empty_page_as_no_buffer() {
+    let (mut buffers, log, mut factory, _) = empty_window();
+    for target in [BufferTarget::Next, BufferTarget::First, BufferTarget::Last] {
+        buffers.handle(
+            WindowRequest::Command(BufferCommand::Go(target)),
+            &mut factory,
+        );
+    }
+    buffers.handle(
+        WindowRequest::Command(BufferCommand::Go(BufferTarget::Number(1))),
+        &mut factory,
+    );
+    buffers.handle(
+        WindowRequest::Command(BufferCommand::List(ListKind::Buffers)),
+        &mut factory,
+    );
+    let log = log.borrow();
+    assert_eq!(
+        log.messages,
+        vec![
+            "E85: There is no listed buffer".to_owned(),
+            "E85: There is no listed buffer".to_owned(),
+            "E85: There is no listed buffer".to_owned(),
+            "E86: Buffer 1 does not exist".to_owned(),
+        ]
+    );
+    assert!(log.lists[0].rows.is_empty(), ":ls lists nothing");
+}
+
+#[test]
+fn should_close_an_empty_window_on_q() {
+    let (mut buffers, _, mut factory, _) = empty_window();
+    buffers.handle(
+        WindowRequest::Command(BufferCommand::Quit {
+            force: false,
+            write: false,
+        }),
+        &mut factory,
+    );
+    assert!(buffers.reap());
+    assert!(buffers.is_empty());
+}
+
+#[test]
+fn should_not_let_a_failed_open_replace_the_empty_page() {
+    let (mut buffers, log, mut factory, _) = empty_window();
+    buffers.handle(
+        WindowRequest::Open(handoff("/nowhere/missing.md")),
+        &mut factory,
+    );
+    assert!(buffers.current().is_placeholder());
+    assert_eq!(
+        log.borrow().messages,
+        vec!["Could not open the page: no such file".to_owned()]
+    );
+}

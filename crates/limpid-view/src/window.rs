@@ -126,6 +126,11 @@ pub trait Page {
     fn restore(&mut self, _position: Position) {}
     /// The window's argument list entry and length, for the status bar.
     fn set_arg_position(&mut self, _position: Option<(usize, usize)>) {}
+    /// Whether this is the empty page of a window opened with no document,
+    /// which counts as no buffer and gives way to the first page opened.
+    fn is_placeholder(&self) -> bool {
+        false
+    }
 }
 
 /// What a page asks of the window it is in.
@@ -174,10 +179,15 @@ pub const TICK_INTERVAL: Duration = Duration::from_millis(16);
 
 pub type PageFactory = Box<dyn FnMut(&Handoff) -> Result<Box<dyn Page>, String>>;
 
+/// Makes the empty page a window opened with no document shows.
+pub type EmptyFactory = Box<dyn FnMut() -> Box<dyn Page>>;
+
 /// Sent to the event loop from the socket thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserEvent {
     Open(Handoff),
+    /// `limpid` with no target: a window with the picker over an empty page.
+    Pick,
     CloseAll,
     // SIGINT or SIGTERM: close every window as if its close button was used.
     Terminate,
@@ -298,6 +308,7 @@ pub struct App {
     ever_opened: bool,
     exit_on_failed_open: bool,
     initial_page: Option<Box<dyn Page>>,
+    empty: Option<EmptyFactory>,
 }
 
 impl App {
@@ -312,7 +323,14 @@ impl App {
             ever_opened: false,
             exit_on_failed_open,
             initial_page: None,
+            empty: None,
         }
+    }
+
+    /// What [`UserEvent::Pick`] opens.
+    pub fn with_empty_page(mut self, empty: EmptyFactory) -> Self {
+        self.empty = Some(empty);
+        self
     }
 
     pub fn with_initial_page(mut self, page: Box<dyn Page>) -> Self {
@@ -499,6 +517,16 @@ impl ApplicationHandler<UserEvent> for App {
                     if self.exit_on_failed_open && self.windows.is_empty() {
                         event_loop.exit();
                     }
+                }
+            }
+            UserEvent::Pick => {
+                let Some(empty) = self.empty.as_mut() else {
+                    eprintln!("limpid-view: this viewer cannot open the picker");
+                    return;
+                };
+                let page = empty();
+                if let Err(error) = self.open_page(event_loop, page) {
+                    eprintln!("limpid-view: {error}");
                 }
             }
             UserEvent::CloseAll => {

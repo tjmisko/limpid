@@ -57,13 +57,25 @@ impl Overlay {
         fonts: Rc<RefCell<Fonts>>,
         modifiers: ModifiersState,
     ) {
-        if self.picker.is_some() {
-            return;
-        }
         let scope = match scope {
             PickScope::All => PickerScope::All,
             PickScope::Recent => PickerScope::RecentOnly,
         };
+        self.start_scope(scope, root, theme, fonts, modifiers);
+    }
+
+    /// The picker listing `scope`. A second call while one shows does nothing.
+    pub fn start_scope(
+        &mut self,
+        scope: PickerScope,
+        root: PathBuf,
+        theme: Theme,
+        fonts: Rc<RefCell<Fonts>>,
+        modifiers: ModifiersState,
+    ) {
+        if self.picker.is_some() {
+            return;
+        }
         let mut picker = PickerPage::overlay(root, scope, theme, fonts, self.done_sink());
         picker.modifiers_changed(modifiers);
         self.outcome.borrow_mut().take();
@@ -101,6 +113,13 @@ impl Overlay {
             },
             Picked::Command(command) => OverlayDone::Command(command),
         })
+    }
+
+    /// A message for the open overlay's status slot.
+    pub fn set_notice(&mut self, text: impl Into<String>) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_notice(text);
+        }
     }
 
     pub fn paint(&mut self, canvas: &mut Canvas, scale: f32) {

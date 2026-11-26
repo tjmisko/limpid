@@ -68,6 +68,17 @@ pub fn send(socket: &Path, handoff: &Handoff) -> Result<(), Box<dyn std::error::
     write_frame(ipc::connect(socket)?, handoff)
 }
 
+/// The frame that asks the native viewer for a window showing the picker
+/// over an empty page (`limpid` with no target).
+pub const PICK_FRAME: &str = r#"{"pick":true}"#;
+
+pub fn send_pick(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut stream = ipc::connect(socket)?;
+    stream.write_all(PICK_FRAME.as_bytes())?;
+    stream.write_all(b"\n")?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FeedbackSignal {

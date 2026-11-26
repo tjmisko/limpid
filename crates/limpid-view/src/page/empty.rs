@@ -1,0 +1,266 @@
+//! The page of a window opened with no document (`limpid` alone): the picker
+//! drawn over an empty background. Choosing a file makes it the window's
+//! first buffer; dismissing the picker closes the window. It counts as no
+//! buffer in `:ls` and the buffer commands.
+
+use super::overlay::{Overlay, OverlayDone};
+use crate::{
+    nav::command::{BufferCommand, ListKind},
+    paint::Canvas,
+    picker::{self, FixedList, PickerScope},
+    text::Fonts,
+    theme::Theme,
+    window::{Page, PointerEvent, WindowRequest},
+};
+use limpid_core::transport::Scheme;
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use winit::{event::KeyEvent, keyboard::ModifiersState, window::CursorIcon};
+
+pub struct EmptyPage {
+    overlay: Overlay,
+    scope: PickerScope,
+    root: PathBuf,
+    theme: Theme,
+    fonts: Rc<RefCell<Fonts>>,
+    modifiers: ModifiersState,
+    outbox: Vec<WindowRequest>,
+    /// A message waiting for the picker, shown in its status slot.
+    notice: Option<String>,
+    closing: bool,
+}
+
+impl EmptyPage {
+    /// The picker lists `scope`, searching files under `root`.
+    pub fn new(scope: PickerScope, root: PathBuf, theme: Theme, fonts: Rc<RefCell<Fonts>>) -> Self {
+        let mut page = Self {
+            overlay: Overlay::default(),
+            scope,
+            root,
+            theme,
+            fonts,
+            modifiers: ModifiersState::empty(),
+            outbox: Vec::new(),
+            notice: None,
+            closing: false,
+        };
+        page.ensure_overlay();
+        page
+    }
+
+    pub fn scheme(&self) -> Scheme {
+        self.theme.scheme
+    }
+
+    pub fn overlay_open(&self) -> bool {
+        self.overlay.is_open()
+    }
+
+    /// The picker comes back whenever nothing else is drawn, carrying any
+    /// message the window sent meanwhile.
+    fn ensure_overlay(&mut self) {
+        if self.closing {
+            return;
+        }
+        if !self.overlay.is_open() {
+            self.overlay.start_scope(
+                self.scope,
+                self.root.clone(),
+                self.theme.clone(),
+                self.fonts.clone(),
+                self.modifiers,
+            );
+        }
+        if let Some(notice) = self.notice.take() {
+            self.overlay.set_notice(notice);
+        }
+    }
+
+    /// Take what the overlay chose, if it has finished.
+    fn poll_overlay(&mut self) -> bool {
+        let Some(done) = self.overlay.poll() else {
+            return false;
+        };
+        match done {
+            // Nothing is behind the picker: dismissing it closes the window.
+            OverlayDone::Dismissed => self.closing = true,
+            OverlayDone::Open(path) => self.open(&path),
+            OverlayDone::Row(kind, row) => self.outbox.push(WindowRequest::Chose(kind, row)),
+            OverlayDone::Command(BufferCommand::Edit(path)) => {
+                let path = PathBuf::from(path.trim());
+                let path = if path.is_absolute() {
+                    path
+                } else {
+                    self.root.join(path)
+                };
+                self.open(&path);
+            }
+            OverlayDone::Command(command) => self.outbox.push(WindowRequest::Command(command)),
+        }
+        self.ensure_overlay();
+        true
+    }
+
+    fn open(&mut self, path: &std::path::Path) {
+        match picker::handoff_for(path, self.theme.scheme) {
+            Some(Ok(handoff)) => self.outbox.push(WindowRequest::Open(handoff)),
+            Some(Err(error)) => self.notice = Some(error),
+            None => {
+                if let Err(error) = picker::open_selected(path) {
+                    self.notice = Some(error);
+                }
+            }
+        }
+    }
+}
+
+impl Page for EmptyPage {
+    fn title(&self) -> String {
+        "limpid".into()
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, scale: f32) {
+        canvas.clear(self.theme.bg);
+        self.ensure_overlay();
+        self.overlay.paint(canvas, scale);
+    }
+
+    fn key(&mut self, event: &KeyEvent) -> bool {
+        self.overlay.key(event);
+        self.poll_overlay();
+        true
+    }
+
+    fn modifiers_changed(&mut self, modifiers: ModifiersState) {
+        self.modifiers = modifiers;
+        self.overlay.modifiers_changed(modifiers);
+    }
+
+    fn pointer(&mut self, event: PointerEvent) -> bool {
+        let changed = self.overlay.pointer(event);
+        self.poll_overlay() || changed
+    }
+
+    fn cursor_icon(&self) -> CursorIcon {
+        self.overlay.cursor_icon().unwrap_or_default()
+    }
+
+    fn close_requested(&mut self) {
+        self.closing = true;
+    }
+
+    fn closing(&self) -> bool {
+        self.closing
+    }
+
+    fn wants_ticks(&self) -> bool {
+        self.overlay.wants_ticks()
+    }
+
+    fn tick_period(&self) -> Duration {
+        self.overlay
+            .tick_period()
+            .unwrap_or(crate::window::TICK_INTERVAL)
+    }
+
+    fn tick(&mut self) -> bool {
+        let changed = self.overlay.tick();
+        self.poll_overlay() || changed
+    }
+
+    fn take_requests(&mut self) -> Vec<WindowRequest> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    fn show_message(&mut self, message: String) {
+        self.notice = Some(message);
+        self.ensure_overlay();
+    }
+
+    fn show_list(&mut self, kind: ListKind, list: FixedList) {
+        self.overlay.show_list(
+            kind,
+            list,
+            self.theme.clone(),
+            self.fonts.clone(),
+            self.modifiers,
+        );
+    }
+
+    fn is_placeholder(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::picker::Picked;
+
+    fn empty() -> EmptyPage {
+        EmptyPage::new(
+            PickerScope::RecentOnly,
+            std::env::temp_dir(),
+            Theme::dark(),
+            Rc::new(RefCell::new(Fonts::new())),
+        )
+    }
+
+    #[test]
+    fn should_open_with_the_picker_showing() {
+        let page = empty();
+        assert!(page.overlay_open());
+        assert!(page.is_placeholder());
+        assert!(!page.closing());
+    }
+
+    #[test]
+    fn should_close_the_window_when_the_picker_is_dismissed() {
+        let mut page = empty();
+        page.overlay.finish_with(Picked::Dismissed);
+        page.poll_overlay();
+        assert!(page.closing());
+        assert!(!page.overlay_open(), "the picker does not come back");
+    }
+
+    #[test]
+    fn should_ask_the_window_for_the_chosen_file() {
+        let dir = std::env::temp_dir().join(format!("limpid-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chosen.md");
+        std::fs::write(&file, "# Chosen\n").unwrap();
+        let mut page = empty();
+        page.overlay.finish_with(Picked::Path(file.clone()));
+        page.poll_overlay();
+        let requests = page.take_requests();
+        assert!(
+            matches!(&requests[..], [WindowRequest::Open(handoff)] if handoff.path == file.canonicalize().unwrap()),
+            "{requests:?}"
+        );
+        assert!(!page.closing());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_pass_buffer_commands_up_and_bring_the_picker_back_with_the_answer() {
+        let mut page = empty();
+        page.overlay
+            .finish_with(Picked::Command(BufferCommand::List(ListKind::Buffers)));
+        page.poll_overlay();
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Command(BufferCommand::List(
+                ListKind::Buffers
+            ))]
+        );
+        assert!(page.overlay_open(), "the picker is back");
+        page.show_message("E23: No alternate buffer".into());
+        assert!(page.overlay_open());
+    }
+
+    #[test]
+    fn should_close_on_a_window_close_request() {
+        let mut page = empty();
+        page.close_requested();
+        assert!(page.closing());
+    }
+}

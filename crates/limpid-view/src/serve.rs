@@ -16,6 +16,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Open(Handoff),
+    /// A window with the picker over an empty page.
+    Pick,
     Close,
 }
 
@@ -23,6 +25,10 @@ pub enum Request {
 pub fn parse_request(line: &[u8], allow_close: bool) -> Option<Request> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let object = value.as_object()?;
+    if object.contains_key("pick") {
+        let is_plain_pick = object.len() == 1 && object["pick"] == serde_json::Value::Bool(true);
+        return is_plain_pick.then_some(Request::Pick);
+    }
     if object.contains_key("close") {
         let is_plain_close = object.len() == 1 && object["close"] == serde_json::Value::Bool(true);
         return (allow_close && is_plain_close).then_some(Request::Close);
@@ -97,6 +103,16 @@ mod tests {
             handoff.args.is_empty(),
             "an old sender has no argument list"
         );
+    }
+
+    #[test]
+    fn should_parse_the_pick_frame_and_nothing_like_it() {
+        assert_eq!(
+            parse_request(limpid_core::transport::PICK_FRAME.as_bytes(), false),
+            Some(Request::Pick)
+        );
+        assert_eq!(parse_request(br#"{"pick":false}"#, false), None);
+        assert_eq!(parse_request(br#"{"pick":true,"path":"/x"}"#, false), None);
     }
 
     #[test]

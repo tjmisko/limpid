@@ -783,6 +783,12 @@ impl PickerPage {
         picker
     }
 
+    /// Show `text` in the status slot until the next key, as for a message
+    /// from the window the picker is drawn in.
+    pub fn set_notice(&mut self, text: impl Into<String>) {
+        self.notice = Some(text.into());
+    }
+
     /// `:open` and `:recent`: change what the picker lists, then go back to
     /// searching it.
     fn switch_scope(&mut self, scope: PickerScope) {

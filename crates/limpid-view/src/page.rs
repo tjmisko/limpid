@@ -4,6 +4,7 @@
 //! go to [`Nav`], which moves the cursor, searches, yanks and runs commands.
 
 use self::load::{Input, Loader, Waker};
+pub mod empty;
 mod mouse;
 pub mod overlay;
 use self::overlay::{Overlay, OverlayDone};

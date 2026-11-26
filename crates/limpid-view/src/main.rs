@@ -9,13 +9,16 @@ use limpid_view::{
     cli::{self, Args, Snapshot},
     feedback::{Feedback, host::EditorHost},
     nav::CloseKind,
-    page::{Closer, DocPage, SharedFonts, ZoomMemory, load::Waker, mode_for, theme_for},
+    page::{
+        Closer, DocPage, SharedFonts, ZoomMemory, empty::EmptyPage, load::Waker, mode_for,
+        theme_for,
+    },
     picker::PickerPage,
     serve::{self, Request},
     snapshot::{render, write_png},
     text::Fonts,
     watch::WatchedPage,
-    window::{App, Page, PageFactory, UserEvent, WindowConfig},
+    window::{App, EmptyFactory, Page, PageFactory, UserEvent, WindowConfig},
 };
 #[cfg(unix)]
 use signal_hook::{
@@ -239,6 +242,8 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
             }
         });
     }
+    let settings_for_empty = settings.clone();
+    let empty_fonts = fonts.clone();
     // Each active window gets its own editor; idle processes are reused.
     let editor_host = EditorHost::shared_default();
     let factory_proxy = proxy.clone();
@@ -287,6 +292,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
             serve::serve(listener, allow_close, |request| {
                 let event = match request {
                     Request::Open(handoff) => UserEvent::Open(handoff),
+                    Request::Pick => UserEvent::Pick,
                     Request::Close => UserEvent::CloseAll,
                 };
                 server_proxy.send_event(event).is_ok()
@@ -300,7 +306,19 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         }
     }
 
-    let mut app = App::new(factory, config, args.separate);
+    let picker_theme = theme_for(&settings_for_empty, args.scheme);
+    let picker_scope = args.picker_scope;
+    let empty: EmptyFactory = Box::new(move || {
+        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let page = EmptyPage::new(
+            picker_scope,
+            root,
+            picker_theme.clone(),
+            empty_fonts.clone(),
+        );
+        Box::new(page) as Box<dyn Page>
+    });
+    let mut app = App::new(factory, config, args.separate).with_empty_page(empty);
     let result = event_loop
         .run_app(&mut app)
         .map_err(|error| error.to_string());
