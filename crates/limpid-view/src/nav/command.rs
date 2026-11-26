@@ -157,7 +157,7 @@ pub fn parse(line: &str) -> Command {
 
 /// What the prompt shows while it is empty.
 pub const COMMAND_PLACEHOLDER: &str =
-    "q    w    wq    e    ls    b N    bd    open    recent    q!    qa    !cmd";
+    "q    w    wq    e    ls    b N    b#    bd    open    recent    q!    qa    !cmd";
 
 /// The text being typed on a prompt line. Edits happen at the end of the line
 /// only, as in a shell without cursor keys.

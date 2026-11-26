@@ -606,6 +606,9 @@ impl Nav {
             Action::ZoomReset => out.requests.push(Request::Zoom(ZoomStep::Reset)),
             Action::Reload => out.requests.push(Request::Reload),
             Action::Quit => self.quit(now_ms, io, out),
+            Action::AlternateBuffer => out.requests.push(Request::Buffer(BufferCommand::Go(
+                command::BufferTarget::Alternate,
+            ))),
             Action::SearchOpen => self.open_prompt(Mode::Search),
             Action::SearchNext => self.search_step(true, now_ms, env),
             Action::SearchPrev => self.search_step(false, now_ms, env),
@@ -1522,6 +1525,29 @@ mod tests {
     }
 
     // Commands.
+
+    #[test]
+    fn should_ask_for_the_alternate_buffer_on_each_alternate_key_and_b_hash() {
+        let alternate = vec![Request::Buffer(BufferCommand::Go(
+            command::BufferTarget::Alternate,
+        ))];
+        for key in ["f6", "ctrl+^", "ctrl+6"] {
+            let mut world = World::new("a\n", 600.0);
+            assert_eq!(world.press(key).requests, alternate, "{key}");
+        }
+        let mut world = World::new("a\n", 600.0);
+        world.press(":");
+        world.typed("b#");
+        assert_eq!(world.press("enter").requests, alternate);
+    }
+
+    #[test]
+    fn should_ignore_the_alternate_key_while_the_command_line_is_open() {
+        let mut world = World::new("a\n", 600.0);
+        world.press(":");
+        assert!(world.press("f6").requests.is_empty());
+        assert_eq!(world.nav.state(), StateName::Command);
+    }
 
     #[test]
     fn should_quit_the_window_when_running_q_with_nothing_unsaved() {

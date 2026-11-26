@@ -83,6 +83,7 @@ fn describe(action: Action) -> &'static str {
         Action::ZoomReset => "Reset zoom",
         Action::Reload => "Reload",
         Action::Quit => "Quit",
+        Action::AlternateBuffer => "Switch to the alternate buffer (:b#)",
         Action::Help => "Toggle this keymap",
         Action::Clear => "Clear selection and search highlight",
         Action::PickOption(_) => "Pick a question option",
@@ -174,6 +175,10 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
     rows.push(Row {
         keys: "1-9".into(),
         what: describe(Action::PickOption(1)),
+    });
+    rows.push(Row {
+        keys: ":e PATH  :ls  :b N  :bn  :bp  :bd".into(),
+        what: "Open / list / switch / next / previous / close buffers",
     });
     rows.push(Row {
         keys: ":w  :wq  :export  :q!  :qa".into(),

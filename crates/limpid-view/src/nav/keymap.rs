@@ -62,6 +62,8 @@ pub enum Action {
     ZoomReset,
     Reload,
     Quit,
+    /// Switch to the alternate buffer (vim's `ctrl+^`).
+    AlternateBuffer,
     Help,
     Clear,
     /// A digit on a focused question. Not remappable: digits are counts
@@ -113,6 +115,11 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::ZoomReset, "zoom_reset", "0"),
     (Action::Reload, "reload", "r"),
     (Action::Quit, "quit", "q, ctrl+q, ctrl+w"),
+    (
+        Action::AlternateBuffer,
+        "alternate_buffer",
+        "f6, ctrl+^, ctrl+6",
+    ),
     (Action::Help, "help", "?"),
     (Action::Clear, "clear", "escape"),
 ];
@@ -933,6 +940,61 @@ mod tests {
         assert_eq!(press(&mut map, "ctrl+n", 0), action(Action::NextBlock));
         assert_eq!(press(&mut map, "j", 0), Resolved::Unbound);
         assert_eq!(press(&mut map, "down", 0), Resolved::Unbound);
+    }
+
+    #[test]
+    fn should_bind_f6_ctrl_caret_and_ctrl_6_to_the_alternate_buffer() {
+        let mut map = map();
+        assert_eq!(press(&mut map, "f6", 0), action(Action::AlternateBuffer));
+        assert_eq!(
+            press(&mut map, "ctrl+^", 0),
+            action(Action::AlternateBuffer)
+        );
+        assert_eq!(
+            press(&mut map, "ctrl+6", 0),
+            action(Action::AlternateBuffer)
+        );
+    }
+
+    #[test]
+    fn should_resolve_the_alternate_chords_as_winit_reports_them() {
+        let mut map = map();
+        let control_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        // Shift-6 types `^`; shift is part of the symbol, so it folds away.
+        let caret = Chord::from_winit(&Key::Character("^".into()), control_shift).unwrap();
+        assert_eq!(caret, Chord::with_ctrl("^"));
+        // Some layouts report the unshifted key under Ctrl.
+        let six = Chord::from_winit(&Key::Character("6".into()), ModifiersState::CONTROL).unwrap();
+        assert_eq!(six, Chord::with_ctrl("6"));
+        let shifted_six = Chord::from_winit(&Key::Character("6".into()), control_shift).unwrap();
+        assert_eq!(shifted_six, Chord::with_ctrl("6"));
+        let f6 = Chord::from_winit(&Key::Named(NamedKey::F6), ModifiersState::empty()).unwrap();
+        for chord in [caret, six, shifted_six, f6] {
+            assert_eq!(map.feed(&chord, 0, true), action(Action::AlternateBuffer));
+        }
+    }
+
+    #[test]
+    fn should_not_take_ctrl_6_as_a_count() {
+        let mut map = map();
+        assert_eq!(Chord::with_ctrl("6").digit(), None);
+        assert_eq!(
+            press(&mut map, "ctrl+6", 0),
+            action(Action::AlternateBuffer)
+        );
+        assert_eq!(press(&mut map, "j", 1), action(Action::NextBlock));
+    }
+
+    #[test]
+    fn should_replace_the_alternate_defaults_when_the_user_overrides_them() {
+        let overrides = BTreeMap::from([("alternate_buffer".to_owned(), "ctrl+t".to_owned())]);
+        let mut map = Keymap::new(&overrides).unwrap();
+        assert_eq!(
+            press(&mut map, "ctrl+t", 0),
+            action(Action::AlternateBuffer)
+        );
+        assert_eq!(press(&mut map, "f6", 1), Resolved::Unbound);
+        assert_eq!(press(&mut map, "ctrl+^", 2), Resolved::Unbound);
     }
 
     #[test]

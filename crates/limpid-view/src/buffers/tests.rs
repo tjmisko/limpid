@@ -269,6 +269,32 @@ fn should_prefer_an_exact_title_when_a_name_also_matches_others_in_part() {
 }
 
 #[test]
+fn should_toggle_between_the_last_two_buffers_when_switching_to_the_alternate() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    world.open("/nowhere/c.md");
+    let alternate = || BufferCommand::Go(BufferTarget::Alternate);
+    world.run(alternate());
+    assert_eq!(world.buffers.current_id(), 2);
+    assert_eq!(world.buffers.alternate_id(), Some(3));
+    world.run(alternate());
+    assert_eq!(world.buffers.current_id(), 3);
+    world.run(alternate());
+    assert_eq!(world.buffers.current_id(), 2);
+}
+
+#[test]
+fn should_say_there_is_no_alternate_and_stay_when_only_one_buffer_exists() {
+    let mut world = World::new();
+    world.run(BufferCommand::Go(BufferTarget::Alternate));
+    assert_eq!(world.buffers.current_id(), 1);
+    assert_eq!(
+        world.first.borrow().messages,
+        vec!["E23: No alternate buffer".to_owned()]
+    );
+}
+
+#[test]
 fn should_refuse_to_delete_a_modified_buffer_unless_forced() {
     let mut world = World::new();
     world.open("/nowhere/b.md");
