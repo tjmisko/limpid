@@ -136,8 +136,9 @@ pub struct Theme {
     pub families: Families,
 }
 
-pub const DEFAULT_FONT_SIZE: f32 = 17.0;
-/// The font size the layout proportions are designed at.
+/// The font size the layout proportions are designed at. The palette
+/// constructors start from it; the size a user sees comes from
+/// `Settings::font_size`, whose default is 20.
 pub const REFERENCE_FONT_SIZE: f32 = 17.0;
 const DEFAULT_LINE_HEIGHT: f32 = 1.65;
 const DEFAULT_CONTENT_WIDTH: f32 = 860.0;
@@ -185,7 +186,7 @@ impl Theme {
                 property: rgb(0xb4befe),
                 number: rgb(0xfab387),
             },
-            font_size: DEFAULT_FONT_SIZE,
+            font_size: REFERENCE_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
             content_width: DEFAULT_CONTENT_WIDTH,
             rail_width: DEFAULT_RAIL_WIDTH,
@@ -231,7 +232,7 @@ impl Theme {
                 property: rgb(0x966024),
                 number: rgb(0x6955a5),
             },
-            font_size: DEFAULT_FONT_SIZE,
+            font_size: REFERENCE_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
             content_width: DEFAULT_CONTENT_WIDTH,
             rail_width: DEFAULT_RAIL_WIDTH,
@@ -248,14 +249,13 @@ impl Theme {
         }
     }
 
-    /// The scheme's palette with the `[style]` settings applied. The `[view]`
-    /// keys are applied by the caller.
+    /// The scheme's palette with the `[style]` settings and the resolved font
+    /// size (`view.font_size`, then `style.font_size`) applied. The other
+    /// `[view]` keys are applied by the caller.
     pub fn from_settings(settings: &Settings, scheme: Scheme) -> Self {
         let mut theme = Self::for_scheme(scheme);
         let style = &settings.style;
-        if style.font_size > 0 {
-            theme.font_size = style.font_size as f32;
-        }
+        theme.font_size = settings.font_size() as f32;
         if let Some(value) = style.line_height {
             theme.line_height = value;
         }
@@ -332,7 +332,7 @@ mod tests {
         let settings = Settings::parse("[style]\nfont_size = 0\n").unwrap();
         assert_eq!(
             Theme::from_settings(&settings, Scheme::Dark).font_size,
-            17.0
+            limpid_core::settings::DEFAULT_FONT_SIZE as f32
         );
     }
 

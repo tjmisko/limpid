@@ -279,7 +279,7 @@ fn select_with_path_and_config(
 fn view_font_size(config_dir: Option<&Path>) -> f32 {
     config_dir
         .and_then(|dir| crate::settings::Settings::load_from(dir).ok())
-        .map(|settings| settings.view.font_size as f32)
+        .map(|settings| settings.font_size() as f32)
         .unwrap_or(mathjax::DEFAULT_FONT_SIZE_PX)
 }
 

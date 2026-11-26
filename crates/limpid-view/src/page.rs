@@ -56,11 +56,6 @@ pub fn theme_for(settings: &Settings, scheme: Scheme) -> Theme {
         ViewTheme::Light => Scheme::Light,
     };
     let mut theme = Theme::from_settings(settings, scheme);
-    // `style.font_size` predates `view.font_size`; the newer key wins only
-    // when it was moved off its default.
-    if view.font_size > 0 && view.font_size != limpid_core::settings::View::default().font_size {
-        theme.font_size = view.font_size as f32;
-    }
     if settings.style.line_height.is_none()
         && view.line_height.is_finite()
         && view.line_height > 0.0
@@ -2077,6 +2072,20 @@ mod tests {
     fn should_follow_the_cli_scheme_when_view_theme_is_auto() {
         let theme = theme_for(&Settings::default(), Scheme::Light);
         assert_eq!(theme.scheme, Scheme::Light);
+    }
+
+    #[test]
+    fn should_let_view_font_size_win_when_it_equals_the_default() {
+        let settings =
+            Settings::parse("[view]\nfont_size = 20\n[style]\nfont_size = 17\n").unwrap();
+        assert_eq!(theme_for(&settings, Scheme::Dark).font_size, 20.0);
+    }
+
+    #[test]
+    fn should_let_view_font_size_win_when_style_font_size_is_set() {
+        let settings =
+            Settings::parse("[view]\nfont_size = 22\n[style]\nfont_size = 17\n").unwrap();
+        assert_eq!(theme_for(&settings, Scheme::Dark).font_size, 22.0);
     }
 
     #[test]

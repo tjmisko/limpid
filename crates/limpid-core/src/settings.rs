@@ -104,6 +104,10 @@ pub enum ViewTheme {
     Light,
 }
 
+/// The font size in CSS px when neither `view.font_size` nor `style.font_size`
+/// is set.
+pub const DEFAULT_FONT_SIZE: u32 = 20;
+
 /// The native viewer's look and feel.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -111,8 +115,9 @@ pub struct View {
     /// Family name, or `sans-serif` / `serif` / `monospace`.
     pub font: String,
     pub mono_font: String,
-    /// CSS px at scale 1.
-    pub font_size: u32,
+    /// CSS px at scale 1. When set it wins over `style.font_size`; `None`
+    /// falls back to that key and then to `DEFAULT_FONT_SIZE`.
+    pub font_size: Option<u32>,
     pub line_height: f32,
     /// Width of the page column, in px.
     pub content_width: u32,
@@ -137,7 +142,7 @@ impl Default for View {
         Self {
             font: "sans-serif".into(),
             mono_font: "monospace".into(),
-            font_size: 20,
+            font_size: None,
             line_height: 1.65,
             content_width: 860,
             rail_width: 220,
@@ -273,6 +278,15 @@ pub enum HelperWindow {
 }
 
 impl Settings {
+    /// The font size in CSS px: `view.font_size` when set, else a positive
+    /// `style.font_size`, else `DEFAULT_FONT_SIZE`.
+    pub fn font_size(&self) -> u32 {
+        self.view
+            .font_size
+            .or(self.style.font_size.filter(|size| *size > 0))
+            .unwrap_or(DEFAULT_FONT_SIZE)
+    }
+
     pub fn parse(source: &str) -> Result<Self, toml::de::Error> {
         let settings: Self = toml::from_str(source)?;
         settings.check_ranges()?;
@@ -296,7 +310,9 @@ impl Settings {
             )))
         }
         let view = &self.view;
-        within("view.font_size", view.font_size, 6, 72)?;
+        if let Some(size) = view.font_size {
+            within("view.font_size", size, 6, 72)?;
+        }
         within("view.line_height", view.line_height, 1.0, 3.0)?;
         within("view.content_width", view.content_width, 100, 4000)?;
         within("view.rail_width", view.rail_width, 100, 4000)?;
@@ -357,10 +373,12 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Style {
-    pub font_size: u32,
+    /// Older spelling of `view.font_size`, which wins when both are set.
+    /// `0` counts as unset.
+    pub font_size: Option<u32>,
     /// Extra stylesheet for the WebKit host. The native viewer ignores it.
     pub css: Option<String>,
     /// Overrides `view.line_height` when set.
@@ -382,29 +400,6 @@ pub struct Style {
     pub focus_alpha: Option<f32>,
     /// Alpha of the selection band, 0 to 1.
     pub selection_alpha: Option<f32>,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            font_size: 20,
-            css: None,
-            line_height: None,
-            content_width: None,
-            bg: None,
-            surface: None,
-            raised: None,
-            rule: None,
-            ink: None,
-            muted: None,
-            faint: None,
-            teal: None,
-            blue: None,
-            amber: None,
-            focus_alpha: None,
-            selection_alpha: None,
-        }
-    }
 }
 
 /// `#rrggbb`, the only colour form the style keys take.
@@ -450,14 +445,15 @@ mod tests {
         let settings = Settings::parse("[reply]\ncommand = 'limpid-core send'\n").unwrap();
         assert_eq!(settings.reply.command, "limpid-core send");
         assert_eq!(settings.highlight.theme, "default");
-        assert_eq!(settings.style.font_size, 20);
+        assert_eq!(settings.style.font_size, None);
+        assert_eq!(settings.font_size(), 20);
         assert_eq!(settings.style.css, None);
     }
 
     #[test]
     fn style_overrides_size_and_stylesheet() {
         let settings = Settings::parse("[style]\nfont_size = 20\ncss = 'mine.css'\n").unwrap();
-        assert_eq!(settings.style.font_size, 20);
+        assert_eq!(settings.style.font_size, Some(20));
         assert_eq!(settings.style.css.as_deref(), Some("mine.css"));
         let dir = Path::new("/tmp/limpid-style");
         assert_eq!(settings.style.css_path(dir), dir.join("mine.css"));
@@ -493,7 +489,8 @@ mod tests {
         let settings = Settings::parse("").unwrap();
         assert_eq!(settings.view.font, "sans-serif");
         assert_eq!(settings.view.mono_font, "monospace");
-        assert_eq!(settings.view.font_size, 20);
+        assert_eq!(settings.view.font_size, None);
+        assert_eq!(settings.font_size(), 20);
         assert_eq!(settings.view.line_height, 1.65);
         assert_eq!(settings.view.content_width, 860);
         assert_eq!(settings.view.rail_width, 220);
@@ -530,7 +527,7 @@ mod tests {
         .unwrap();
         assert_eq!(settings.view.font, "Inter");
         assert_eq!(settings.view.mono_font, "Fira Code");
-        assert_eq!(settings.view.font_size, 19);
+        assert_eq!(settings.view.font_size, Some(19));
         assert_eq!(settings.view.line_height, 1.4);
         assert_eq!(settings.view.content_width, 700);
         assert_eq!(settings.view.rail_width, 180);
@@ -617,6 +614,53 @@ mod tests {
             let source = format!("[mermaid]\ntimeout_seconds = {value}");
             assert!(Settings::parse(&source).is_err(), "{source}");
         }
+    }
+
+    fn font_size_of(source: &str) -> u32 {
+        Settings::parse(source).unwrap().font_size()
+    }
+
+    #[test]
+    fn should_use_view_font_size_when_it_equals_the_default_and_style_differs() {
+        assert_eq!(
+            font_size_of("[view]\nfont_size = 20\n[style]\nfont_size = 17\n"),
+            20
+        );
+    }
+
+    #[test]
+    fn should_use_view_font_size_when_style_font_size_is_also_set() {
+        assert_eq!(
+            font_size_of("[view]\nfont_size = 22\n[style]\nfont_size = 17\n"),
+            22
+        );
+    }
+
+    #[test]
+    fn should_use_style_font_size_when_view_font_size_is_unset() {
+        assert_eq!(font_size_of("[style]\nfont_size = 17\n"), 17);
+    }
+
+    #[test]
+    fn should_use_the_default_font_size_when_neither_key_is_set() {
+        assert_eq!(font_size_of(""), 20);
+    }
+
+    #[test]
+    fn should_use_the_default_font_size_when_style_font_size_is_zero() {
+        assert_eq!(font_size_of("[style]\nfont_size = 0\n"), 20);
+    }
+
+    #[test]
+    fn should_reject_view_font_size_when_out_of_range_despite_style_font_size() {
+        for source in [
+            "[view]\nfont_size = 5\n[style]\nfont_size = 17\n",
+            "[view]\nfont_size = 73\n[style]\nfont_size = 17\n",
+        ] {
+            assert!(Settings::parse(source).is_err(), "{source}");
+        }
+        assert_eq!(font_size_of("[view]\nfont_size = 6\n"), 6);
+        assert_eq!(font_size_of("[view]\nfont_size = 72\n"), 72);
     }
 
     fn range_error(source: &str) -> String {

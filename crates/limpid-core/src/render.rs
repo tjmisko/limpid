@@ -664,7 +664,7 @@ fn page_css(paths: &Paths) -> String {
     {
         css.push_str(&format!(
             ":root{{--page-font-size:{}px}}",
-            settings.style.font_size
+            settings.font_size()
         ));
         if let Some(custom) = settings.custom_css(&dir) {
             css.push_str(&custom);
