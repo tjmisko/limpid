@@ -9,7 +9,7 @@ use crate::nav::keymap::Chord;
 use limpid_core::doc::{AnnotationKind, Block, BlockKind, Doc};
 use std::{collections::HashMap, ops::Range};
 
-pub use crate::clipboard::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard};
+pub use crate::clipboard::{Clipboard, NoClipboard, Paste, SystemClipboard};
 
 struct Edit {
     range: Range<usize>,
@@ -732,24 +732,5 @@ mod tests {
     #[test]
     fn should_refuse_to_copy_when_no_clipboard_is_configured() {
         assert!(NoClipboard.copy("text").is_err());
-    }
-
-    #[test]
-    fn should_pipe_the_text_into_the_command_when_copying() {
-        let dir = std::env::temp_dir().join(format!("limpid-view-yank-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let out = dir.join("copied.txt");
-        let mut clipboard = ReplyCommand {
-            command: format!("cat > '{}'", out.display()),
-            source: None,
-        };
-        clipboard.copy("hello\nworld\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello\nworld\n");
-        let mut failing = ReplyCommand {
-            command: "exit 3".into(),
-            source: None,
-        };
-        assert!(failing.copy("x").is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

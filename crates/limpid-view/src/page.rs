@@ -26,7 +26,7 @@ use crate::{
         keymap::{KeyInput, Keymap},
         path_bar::{self, PathLabel},
         search, selection_tint, status,
-        yank::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard},
+        yank::{Clipboard, NoClipboard, Paste, SystemClipboard},
     },
     paint::Canvas,
     picker::{self, FixedList},
@@ -707,14 +707,11 @@ impl DocPage {
     }
 
     /// Turn the page into what a window shows: the status bar, focus band and
-    /// search highlights, and yanks that go through `reply.command`. `path` is
+    /// search highlights, and yanks that reach the system clipboard. `path` is
     /// the file `r` reloads.
     pub fn interactive(mut self, path: Option<PathBuf>) -> Self {
         self.chrome = true;
-        self.clipboard = Box::new(ReplyCommand {
-            command: self.settings.reply.command.clone(),
-            source: path.clone(),
-        });
+        self.clipboard = Box::new(SystemClipboard);
         self.mouse_clipboard = Box::new(SystemClipboard);
         self.paste = Box::new(SystemClipboard);
         self.remote_page = path.as_deref().is_some_and(is_remote_page);

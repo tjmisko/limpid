@@ -1,31 +1,9 @@
-use std::path::PathBuf;
-
 /// Where yanked text goes.
 pub trait Clipboard {
     fn copy(&mut self, text: &str) -> Result<(), String>;
 }
 
-/// Pipes the text into `reply.command`, as a reply is delivered.
-pub struct ReplyCommand {
-    pub command: String,
-    pub source: Option<PathBuf>,
-}
-
-impl Clipboard for ReplyCommand {
-    fn copy(&mut self, text: &str) -> Result<(), String> {
-        limpid_core::replies::deliver_reply(
-            &self.command,
-            text,
-            "file",
-            None,
-            self.source.as_deref(),
-            None,
-        )
-        .map_err(|error| error.to_string())
-    }
-}
-
-/// The desktop clipboard, independent of the configured feedback command.
+/// The desktop clipboard, through the `[clipboard]` commands or the detected tool.
 pub struct SystemClipboard;
 
 impl Clipboard for SystemClipboard {
