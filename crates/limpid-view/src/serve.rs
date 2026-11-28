@@ -2,7 +2,7 @@
 //! `{"close":true}` for tests, which is accepted only when the process was
 //! started with `LIMPID_WINDOW_CLASS` set.
 
-use limpid_core::transport::Handoff;
+use limpid_core::transport::{Handoff, Pick};
 use limpid_platform::ipc;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -17,7 +17,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub enum Request {
     Open(Handoff),
     /// A window with the picker over an empty page.
-    Pick,
+    Pick(Pick),
     Close,
 }
 
@@ -26,8 +26,14 @@ pub fn parse_request(line: &[u8], allow_close: bool) -> Option<Request> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let object = value.as_object()?;
     if object.contains_key("pick") {
-        let is_plain_pick = object.len() == 1 && object["pick"] == serde_json::Value::Bool(true);
-        return is_plain_pick.then_some(Request::Pick);
+        if object["pick"] != serde_json::Value::Bool(true) {
+            return None;
+        }
+        let mut rest = object.clone();
+        rest.remove("pick");
+        return serde_json::from_value(serde_json::Value::Object(rest))
+            .ok()
+            .map(Request::Pick);
     }
     if object.contains_key("close") {
         let is_plain_close = object.len() == 1 && object["close"] == serde_json::Value::Bool(true);
@@ -109,10 +115,30 @@ mod tests {
     fn should_parse_the_pick_frame_and_nothing_like_it() {
         assert_eq!(
             parse_request(limpid_core::transport::PICK_FRAME.as_bytes(), false),
-            Some(Request::Pick)
+            Some(Request::Pick(Pick::default()))
         );
         assert_eq!(parse_request(br#"{"pick":false}"#, false), None);
         assert_eq!(parse_request(br#"{"pick":true,"path":"/x"}"#, false), None);
+        assert_eq!(parse_request(br#"{"pick":"yes","dir":"/x"}"#, false), None);
+        assert_eq!(parse_request(br#"{"dir":"/x"}"#, false), None);
+    }
+
+    #[test]
+    fn should_parse_the_directory_when_the_pick_frame_names_one() {
+        assert_eq!(
+            parse_request(br#"{"pick":true,"dir":"/notes","dir_only":true}"#, false),
+            Some(Request::Pick(Pick {
+                dir: Some("/notes".into()),
+                dir_only: true,
+            }))
+        );
+        assert_eq!(
+            parse_request(br#"{"pick":true,"dir":"/notes"}"#, false),
+            Some(Request::Pick(Pick {
+                dir: Some("/notes".into()),
+                dir_only: false,
+            }))
+        );
     }
 
     #[test]

@@ -226,6 +226,7 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
             source_hash: None,
             source_backed: true,
             args: Vec::new(),
+            cwd: None,
         };
         let result = limpid_core::replies::deliver_or_wake(&paths(), &request, MESSAGE);
         if std::env::var_os("LIMPID_TEST_DELIVERY_ERROR").is_some() {

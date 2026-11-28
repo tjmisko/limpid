@@ -234,6 +234,7 @@ mod tests {
             pane: None,
             theme: Scheme::Dark,
             args: Vec::new(),
+            cwd: None,
         }
     }
 

@@ -44,6 +44,11 @@ pub struct Handoff {
     /// older viewers still read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<PathBuf>,
+    /// The directory `limpid` was run in: the window's working directory,
+    /// which `:cd` changes and `:e` and `:open` resolve against. Left out
+    /// when unknown, so older viewers still read the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
 }
 
 pub fn socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
@@ -69,12 +74,40 @@ pub fn send(socket: &Path, handoff: &Handoff) -> Result<(), Box<dyn std::error::
 }
 
 /// The frame that asks the native viewer for a window showing the picker
-/// over an empty page (`limpid` with no target).
+/// over an empty page, with nothing said about where to search.
 pub const PICK_FRAME: &str = r#"{"pick":true}"#;
 
-pub fn send_pick(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// A request for a window showing the picker over an empty page: `limpid`
+/// with no target, or `limpid DIR`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    /// The directory the picker searches and the window starts in; the
+    /// viewer's own working directory when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    /// List only the files under `dir`, without the recent files first
+    /// (`limpid DIR`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dir_only: bool,
+}
+
+#[derive(Serialize)]
+struct PickFrame<'a> {
+    pick: bool,
+    #[serde(flatten)]
+    request: &'a Pick,
+}
+
+pub fn send_pick(socket: &Path, request: &Pick) -> Result<(), Box<dyn std::error::Error>> {
     let mut stream = ipc::connect(socket)?;
-    stream.write_all(PICK_FRAME.as_bytes())?;
+    serde_json::to_writer(
+        &mut stream,
+        &PickFrame {
+            pick: true,
+            request,
+        },
+    )?;
     stream.write_all(b"\n")?;
     Ok(())
 }
@@ -219,6 +252,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         };
         assert_eq!(
             serde_json::from_slice::<Handoff>(&serde_json::to_vec(&request).unwrap()).unwrap(),
@@ -252,6 +286,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: vec!["/tmp/a.md".into(), "/tmp/b.md".into()],
+            cwd: None,
         };
         let written = serde_json::to_string(&request).unwrap();
         assert_eq!(serde_json::from_str::<Handoff>(&written).unwrap(), request);
@@ -282,6 +317,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &request).unwrap();
@@ -298,6 +334,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &handoff).unwrap();
@@ -431,6 +468,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         };
         send(&socket, &request).unwrap();
         assert_eq!(

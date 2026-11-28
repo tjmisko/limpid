@@ -83,6 +83,7 @@ fn open(markdown_path: &std::path::Path, settings: &Settings) -> Opened {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     assert_eq!(mode_for(&handoff), Mode::Agent);
     let page =

@@ -30,6 +30,7 @@ struct Log {
     restored: Vec<Position>,
     jumps: Vec<Position>,
     arg_position: Option<(usize, usize)>,
+    working_dir: Option<PathBuf>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -100,6 +101,9 @@ impl Page for Fake {
     fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
         self.log.borrow_mut().arg_position = position;
     }
+    fn set_working_dir(&mut self, dir: &Path) {
+        self.log.borrow_mut().working_dir = Some(dir.to_path_buf());
+    }
     fn take_jumps(&mut self) -> Vec<Position> {
         std::mem::take(&mut self.log.borrow_mut().jumps)
     }
@@ -141,6 +145,7 @@ fn handoff(path: &str) -> Handoff {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     }
 }
 
@@ -178,6 +183,22 @@ impl World {
             first,
             factory: factory(logs.clone()),
             logs,
+        }
+    }
+
+    /// [`World::new`] with the window started in `dir`.
+    fn in_dir(dir: &Path) -> Self {
+        let World {
+            buffers,
+            first,
+            logs,
+            factory,
+        } = World::new();
+        World {
+            buffers: buffers.with_working_dir(dir.to_path_buf()),
+            first,
+            logs,
+            factory,
         }
     }
 
@@ -873,6 +894,7 @@ mod sending {
                 source_hash: None,
                 source_backed: false,
                 args: Vec::new(),
+                cwd: None,
             };
             let mut feedback = Feedback::new(handoff, page.title(), &settings);
             let doc = page.doc().clone();
@@ -980,6 +1002,7 @@ mod sending {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         })
         .unwrap();
         assert!(saved.has_feedback(), "recover and a reopen still find it");
@@ -1377,4 +1400,143 @@ fn should_not_let_a_failed_open_replace_the_empty_page() {
         log.borrow().messages,
         vec!["Could not open the page: no such file".to_owned()]
     );
+}
+
+/// A fresh directory with `subdirs` inside it, canonical.
+fn cd_scratch(name: &str, subdirs: &[&str]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("limpid-cd-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in subdirs {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+#[test]
+fn should_resolve_a_relative_cd_from_the_current_directory() {
+    let dir = cd_scratch("relative", &["plans/sprint"]);
+    assert_eq!(
+        cd_target(Some("plans/sprint"), &dir, None, None),
+        Ok(dir.join("plans/sprint"))
+    );
+    assert_eq!(
+        cd_target(Some(".."), &dir.join("plans"), None, None),
+        Ok(dir.clone()),
+        "`..` is resolved, not kept"
+    );
+    assert_eq!(
+        cd_target(Some(dir.to_str().unwrap()), Path::new("/"), None, None),
+        Ok(dir.clone()),
+        "an absolute path ignores the current directory"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_go_home_when_cd_has_no_argument_or_a_tilde() {
+    let dir = cd_scratch("home", &["notes"]);
+    assert_eq!(
+        cd_target(None, Path::new("/"), None, Some(&dir)),
+        Ok(dir.clone())
+    );
+    assert_eq!(
+        cd_target(Some("  "), Path::new("/"), None, Some(&dir)),
+        Ok(dir.clone())
+    );
+    assert_eq!(
+        cd_target(Some("~"), Path::new("/"), None, Some(&dir)),
+        Ok(dir.clone())
+    );
+    assert_eq!(
+        cd_target(Some("~/notes"), Path::new("/"), None, Some(&dir)),
+        Ok(dir.join("notes"))
+    );
+    assert!(cd_target(None, Path::new("/"), None, None).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_go_back_when_cd_is_given_a_dash() {
+    let dir = cd_scratch("dash", &[]);
+    assert_eq!(
+        cd_target(Some("-"), Path::new("/"), Some(&dir), None),
+        Ok(dir.clone())
+    );
+    assert_eq!(
+        cd_target(Some("-"), Path::new("/"), None, None),
+        Err("E186: No previous directory".to_owned())
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_refuse_to_cd_into_a_missing_directory_or_a_file() {
+    let dir = cd_scratch("refuse", &[]);
+    std::fs::write(dir.join("notes.md"), "# x\n").unwrap();
+    for typed in ["nowhere", "notes.md"] {
+        let error = cd_target(Some(typed), &dir, None, None).unwrap_err();
+        assert!(error.starts_with("E344"), "{error}");
+        assert!(error.contains(typed), "{error}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_give_every_page_the_working_directory_the_window_starts_in() {
+    let dir = cd_scratch("start", &[]);
+    let mut world = World::in_dir(&dir);
+    assert_eq!(world.first.borrow().working_dir, Some(dir.clone()));
+    world.open("/nowhere/b.md");
+    assert_eq!(
+        world.log("/nowhere/b.md").borrow().working_dir,
+        Some(dir.clone()),
+        "a page opened later starts where the window is"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_move_every_page_of_the_window_when_cd_succeeds() {
+    let dir = cd_scratch("move", &["plans"]);
+    let mut world = World::in_dir(&dir);
+    world.open("/nowhere/b.md");
+    world.run(BufferCommand::Cd(Some("plans".into())));
+    let plans = dir.join("plans");
+    assert_eq!(world.buffers.working_dir(), plans);
+    assert_eq!(
+        world.first.borrow().working_dir,
+        Some(plans.clone()),
+        "hidden pages too"
+    );
+    assert_eq!(
+        world.log("/nowhere/b.md").borrow().working_dir,
+        Some(plans.clone())
+    );
+    assert_eq!(world.messages().last(), Some(&plans.display().to_string()));
+    world.run(BufferCommand::Cd(Some("-".into())));
+    assert_eq!(world.buffers.working_dir(), dir, "`:cd -` goes back");
+    world.run(BufferCommand::Cd(Some("-".into())));
+    assert_eq!(world.buffers.working_dir(), plans, "and forth");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_stay_put_and_say_why_when_cd_fails() {
+    let dir = cd_scratch("stay", &[]);
+    let mut world = World::in_dir(&dir);
+    world.run(BufferCommand::Cd(Some("nowhere".into())));
+    assert_eq!(world.buffers.working_dir(), dir);
+    let messages = world.messages();
+    assert!(messages.last().unwrap().starts_with("E344"), "{messages:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_print_the_working_directory_on_pwd() {
+    let dir = cd_scratch("pwd", &[]);
+    let mut world = World::in_dir(&dir);
+    world.run(BufferCommand::Pwd);
+    assert_eq!(world.messages(), vec![dir.display().to_string()]);
+    std::fs::remove_dir_all(dir).unwrap();
 }

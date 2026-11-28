@@ -56,6 +56,7 @@ their source.
 ```sh
 limpid notes.md
 limpid                         # pick a recent page in a new window
+limpid .                       # pick a page under this directory, and only there
 limpid a.md b.md c.md          # open a.md; :n and :N step through the rest
 cat response.md | limpid -
 limpid page.html               # needs limpid-host
@@ -82,7 +83,12 @@ and `:bd` closes one (refused while it has unsaved changes; `:bd!` drops them).
 (searches, `gg`, `G`, `{`, `}`, the outline and buffer switches), across pages;
 `:jumps` lists them. Several files on the command line form the argument list:
 `:args` lists it, `:n`, `:N`, `:first` and `:last` move through it, and the
-status bar shows `[2/5]`. `--out` writes a
+status bar shows `[2/5]`.
+
+Each window has a working directory, as Vim does: the directory `limpid` ran
+in, or the one `limpid DIR` named. `:e PATH` and `:!cmd` start there and
+`:open` searches under it. `:cd DIR` moves the window (`:cd` alone goes home,
+`:cd -` back), and `:pwd` shows where it is. `--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`
 and `--light` select separate viewers. The native viewer listens on

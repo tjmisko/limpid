@@ -1,4 +1,4 @@
-use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
+use limpid_core::transport::{Handoff, Pick, Scheme, socket_path, view_socket_path};
 use limpid_core::{paths::Paths, recent, render, settings::Settings};
 use limpid_platform::ipc;
 use std::{
@@ -234,7 +234,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->...]\n       limpid with no target opens the recent-file picker; several targets open the first and fill the argument list (:args, :n, :N)"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->...]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N)"
                 );
                 return Ok(());
             }
@@ -257,13 +257,44 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some(target) => target,
         None if out.is_some() => return Err("missing target; use --help for usage".into()),
         // One window that shows the picker and becomes the page chosen.
-        None if !separate && !bridged()? => return open_picker(scheme),
+        None if !separate && !bridged()? => {
+            return open_picker(
+                scheme,
+                &Pick {
+                    dir: std::env::current_dir().ok(),
+                    dir_only: false,
+                },
+            );
+        }
         // A separate viewer or the bridge can only open a file: pick it here.
-        None => match pick_file(scheme)? {
+        None => match pick_file(scheme, None)? {
             Some(path) => path.into_os_string(),
             None => return Ok(()),
         },
     };
+    // `limpid DIR`: the picker over that directory and nothing else.
+    if target != "codex" && Path::new(&target).is_dir() {
+        if out.is_some() {
+            return Err("--out takes a file, not a directory".into());
+        }
+        if !extra_targets.is_empty() {
+            return Err("a directory cannot be one of several targets".into());
+        }
+        let dir = Path::new(&target).canonicalize()?;
+        if !separate && !bridged()? {
+            return open_picker(
+                scheme,
+                &Pick {
+                    dir: Some(dir),
+                    dir_only: true,
+                },
+            );
+        }
+        target = match pick_file(scheme, Some(&dir))? {
+            Some(path) => path.into_os_string(),
+            None => return Ok(()),
+        };
+    }
     let mut generated = false;
     if target == "codex" {
         let sibling = std::env::current_exe()?.with_file_name("limpid-core");
@@ -452,25 +483,30 @@ fn bridged() -> Result<bool, Box<dyn Error>> {
 
 /// `limpid` with no target: ask the native viewer, started if need be, for a
 /// window with the picker over an empty page.
-fn open_picker(scheme: Scheme) -> Result<(), Box<dyn Error>> {
+fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
     let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
     let socket = Viewer::View.socket(&runtime, scheme);
     let mut child = launch_viewer(Viewer::View, &socket, scheme)?;
     wait_socket(Viewer::View, &socket, &mut child)?;
-    limpid_core::transport::send_pick(&socket)?;
+    limpid_core::transport::send_pick(&socket, request)?;
     Ok(())
 }
 
-fn pick_file(scheme: Scheme) -> Result<Option<PathBuf>, Box<dyn Error>> {
+/// The picker in a process of its own, for a separate viewer or the bridge.
+/// `dir` lists only the files under it (`limpid DIR`).
+fn pick_file(scheme: Scheme, dir: Option<&Path>) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let sibling = std::env::current_exe()?.with_file_name("limpid-view");
     let executable = if sibling.exists() {
         sibling
     } else {
         PathBuf::from("limpid-view")
     };
-    let output = Command::new(executable)
-        .arg("--picker")
-        .arg(scheme_flag(scheme))
+    let mut command = Command::new(executable);
+    command.arg("--picker").arg(scheme_flag(scheme));
+    if let Some(dir) = dir {
+        command.arg("--picker-mode").arg("all").current_dir(dir);
+    }
+    let output = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -540,6 +576,7 @@ fn view_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
         source_hash,
         source_backed: opening.source_backed,
         args: opening.args.clone(),
+        cwd: std::env::current_dir().ok(),
     })
 }
 
@@ -576,6 +613,7 @@ fn host_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
         source_hash,
         source_backed: opening.source_backed,
         args: Vec::new(),
+        cwd: None,
     })
 }
 

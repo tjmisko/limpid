@@ -10,12 +10,12 @@ use crate::{
     paint::Canvas,
     picker::FixedList,
 };
-use limpid_core::transport::{Handoff, Scheme};
+use limpid_core::transport::{Handoff, Pick, Scheme};
 use softbuffer::{Context, Surface};
 use std::{
     collections::HashMap,
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -126,6 +126,9 @@ pub trait Page {
     fn restore(&mut self, _position: Position) {}
     /// The window's argument list entry and length, for the status bar.
     fn set_arg_position(&mut self, _position: Option<(usize, usize)>) {}
+    /// The window's working directory, which `:e`, `:open` and `:!` work
+    /// in; `:cd` changes it for every page of the window.
+    fn set_working_dir(&mut self, _dir: &Path) {}
     /// Whether this is the empty page of a window opened with no document,
     /// which counts as no buffer and gives way to the first page opened.
     fn is_placeholder(&self) -> bool {
@@ -179,15 +182,23 @@ pub const TICK_INTERVAL: Duration = Duration::from_millis(16);
 
 pub type PageFactory = Box<dyn FnMut(&Handoff) -> Result<Box<dyn Page>, String>>;
 
-/// Makes the empty page a window opened with no document shows.
-pub type EmptyFactory = Box<dyn FnMut() -> Box<dyn Page>>;
+/// Makes the empty page a window opened with no document shows: the picker
+/// searching `dir`, over that directory only when `dir_only`.
+pub type EmptyFactory = Box<dyn FnMut(&Path, bool) -> Box<dyn Page>>;
+
+/// The viewer's own working directory, for a window whose launcher did not
+/// say where it ran.
+fn own_working_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+}
 
 /// Sent to the event loop from the socket thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserEvent {
     Open(Handoff),
-    /// `limpid` with no target: a window with the picker over an empty page.
-    Pick,
+    /// `limpid` with no target, or `limpid DIR`: a window with the picker
+    /// over an empty page.
+    Pick(Pick),
     CloseAll,
     // SIGINT or SIGTERM: close every window as if its close button was used.
     Terminate,
@@ -375,7 +386,8 @@ impl App {
 
     fn open(&mut self, event_loop: &ActiveEventLoop, request: &Handoff) -> Result<(), String> {
         let page = (self.factory)(request)?;
-        let id = self.open_page(event_loop, page)?;
+        let dir = request.cwd.clone().unwrap_or_else(own_working_dir);
+        let id = self.open_page(event_loop, page, dir)?;
         if !request.args.is_empty()
             && let Some(open) = self.windows.get_mut(&id)
         {
@@ -384,10 +396,12 @@ impl App {
         Ok(())
     }
 
+    /// Open `page` in a window of its own, whose working directory is `dir`.
     pub fn open_page(
         &mut self,
         event_loop: &ActiveEventLoop,
         page: Box<dyn Page>,
+        dir: PathBuf,
     ) -> Result<WindowId, String> {
         #[cfg(unix)]
         let class = self.config.class.clone();
@@ -417,7 +431,9 @@ impl App {
         let mut open = OpenWindow {
             window: window.clone(),
             surface: surface?,
-            buffers: Buffers::new(page).with_scheme(self.config.scheme),
+            buffers: Buffers::new(page)
+                .with_scheme(self.config.scheme)
+                .with_working_dir(dir),
             redraw_queued: false,
             title,
         };
@@ -537,7 +553,7 @@ fn quit_all(windows: &mut [&mut Buffers], force: bool) -> Option<String> {
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(page) = self.initial_page.take()
-            && let Err(error) = self.open_page(event_loop, page)
+            && let Err(error) = self.open_page(event_loop, page, own_working_dir())
         {
             eprintln!("limpid-view: {error}");
             event_loop.exit();
@@ -554,13 +570,14 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::Pick => {
+            UserEvent::Pick(pick) => {
                 let Some(empty) = self.empty.as_mut() else {
                     eprintln!("limpid-view: this viewer cannot open the picker");
                     return;
                 };
-                let page = empty();
-                if let Err(error) = self.open_page(event_loop, page) {
+                let dir = pick.dir.unwrap_or_else(own_working_dir);
+                let page = empty(&dir, pick.dir_only);
+                if let Err(error) = self.open_page(event_loop, page, dir) {
                     eprintln!("limpid-view: {error}");
                 }
             }
@@ -624,7 +641,10 @@ impl ApplicationHandler<UserEvent> for App {
         self.dispatch_window_event(event_loop, id, event);
         #[cfg(unix)]
         {
-            if self.focused.is_some_and(|id| !self.windows.contains_key(&id)) {
+            if self
+                .focused
+                .is_some_and(|id| !self.windows.contains_key(&id))
+            {
                 self.focused = None;
             }
             self.sync_announce();

@@ -180,6 +180,7 @@ impl Page for EmptyPage {
         self.overlay.show_list(
             kind,
             list,
+            self.root.clone(),
             self.theme.clone(),
             self.fonts.clone(),
             self.modifiers,
@@ -188,6 +189,19 @@ impl Page for EmptyPage {
 
     fn is_placeholder(&self) -> bool {
         true
+    }
+
+    /// `:cd` from the picker: search the new directory. A list showing
+    /// (`:ls`) stays; the picker that comes back after it searches there.
+    fn set_working_dir(&mut self, dir: &std::path::Path) {
+        if self.root == dir {
+            return;
+        }
+        self.root = dir.to_path_buf();
+        if self.overlay.is_open() && self.overlay.list_kind().is_none() {
+            self.overlay = Overlay::default();
+        }
+        self.ensure_overlay();
     }
 }
 
@@ -255,6 +269,51 @@ mod tests {
         assert!(page.overlay_open(), "the picker is back");
         page.show_message("E23: No alternate buffer".into());
         assert!(page.overlay_open());
+    }
+
+    #[test]
+    fn should_search_the_new_directory_when_the_window_changes_directory() {
+        let mut page = empty();
+        let dir = std::env::temp_dir().join(format!("limpid-empty-cd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        page.set_working_dir(&dir);
+        assert_eq!(page.overlay.picker_root(), Some(dir.as_path()));
+        assert!(page.overlay_open());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_keep_a_list_showing_when_the_window_changes_directory() {
+        let mut page = empty();
+        page.show_list(
+            ListKind::Buffers,
+            FixedList {
+                heading: "Buffers".into(),
+                rows: Vec::new(),
+                selected: 0,
+                noun: "buffers".into(),
+            },
+        );
+        page.set_working_dir(std::path::Path::new("/"));
+        assert_eq!(page.overlay.list_kind(), Some(ListKind::Buffers));
+    }
+
+    #[test]
+    fn should_open_an_edit_path_relative_to_its_directory() {
+        let dir = std::env::temp_dir().join(format!("limpid-empty-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plan.md"), "# Plan\n").unwrap();
+        let mut page = empty();
+        page.set_working_dir(&dir);
+        page.overlay
+            .finish_with(Picked::Command(BufferCommand::Edit("plan.md".into())));
+        page.poll_overlay();
+        let requests = page.take_requests();
+        assert!(
+            matches!(&requests[..], [WindowRequest::Open(handoff)] if handoff.path == dir.join("plan.md").canonicalize().unwrap()),
+            "{requests:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

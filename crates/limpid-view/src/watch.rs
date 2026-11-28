@@ -318,6 +318,10 @@ impl Page for WatchedPage {
         self.page.set_arg_position(position);
     }
 
+    fn set_working_dir(&mut self, dir: &Path) {
+        self.page.set_working_dir(dir);
+    }
+
     fn wants_ticks(&self) -> bool {
         self.page.wants_ticks()
             || self.watcher.enabled()

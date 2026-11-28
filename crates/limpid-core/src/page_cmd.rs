@@ -484,6 +484,7 @@ fn handoff(path: PathBuf, source: Option<(PathBuf, &str)>) -> Handoff {
         source,
         source_hash: hash,
         args: Vec::new(),
+        cwd: None,
     }
 }
 

@@ -13,7 +13,7 @@ use limpid_view::{
         Closer, DocPage, SharedFonts, ZoomMemory, empty::EmptyPage, load::Waker, mode_for,
         theme_for,
     },
-    picker::PickerPage,
+    picker::{PickerPage, PickerScope},
     serve::{self, Request},
     snapshot::{render, write_png},
     text::Fonts,
@@ -168,6 +168,7 @@ fn handoff_for(target: &Path, scheme: Scheme) -> Handoff {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     }
 }
 
@@ -292,7 +293,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
             serve::serve(listener, allow_close, |request| {
                 let event = match request {
                     Request::Open(handoff) => UserEvent::Open(handoff),
-                    Request::Pick => UserEvent::Pick,
+                    Request::Pick(pick) => UserEvent::Pick(pick),
                     Request::Close => UserEvent::CloseAll,
                 };
                 server_proxy.send_event(event).is_ok()
@@ -308,11 +309,15 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
 
     let picker_theme = theme_for(&settings_for_empty, args.scheme);
     let picker_scope = args.picker_scope;
-    let empty: EmptyFactory = Box::new(move || {
-        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let empty: EmptyFactory = Box::new(move |dir: &Path, dir_only: bool| {
+        let scope = if dir_only {
+            PickerScope::All
+        } else {
+            picker_scope
+        };
         let page = EmptyPage::new(
-            picker_scope,
-            root,
+            scope,
+            dir.to_path_buf(),
             picker_theme.clone(),
             empty_fonts.clone(),
         );
@@ -372,6 +377,7 @@ mod tests {
             source_hash: None,
             source_backed: true,
             args: Vec::new(),
+            cwd: None,
         };
         assert_eq!(recent_path(&request), Path::new("/work/notes.md"));
         let cached = Handoff {

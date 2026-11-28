@@ -123,15 +123,10 @@ fn should_hand_the_first_file_and_the_whole_argument_list_when_given_several() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-#[test]
-fn should_ask_the_view_for_a_picker_window_when_given_no_target() {
-    let directory = std::env::temp_dir().join(format!(
-        "limpid-pick-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    fs::create_dir_all(&directory).unwrap();
-    let listener = UnixListener::bind(view_socket_path(&directory, Scheme::Dark)).unwrap();
+/// Run `limpid` in `cwd` with `args` against a fake viewer socket in
+/// `runtime`, and return the one frame the launcher sent it.
+fn pick_frame(runtime: &Path, cwd: &Path, args: &[&str]) -> String {
+    let listener = UnixListener::bind(view_socket_path(runtime, Scheme::Dark)).unwrap();
     let frame = std::thread::spawn(move || {
         // The launcher first connects only to see that the viewer is up.
         loop {
@@ -147,9 +142,11 @@ fn should_ask_the_view_for_a_picker_window_when_given_no_target() {
         }
     });
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
-        .env(limpid_platform::dirs::CACHE_HOME, &directory)
-        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
+        .args(args)
+        .current_dir(cwd)
+        .env(limpid_platform::dirs::RUNTIME_DIR, runtime)
+        .env(limpid_platform::dirs::CACHE_HOME, runtime)
+        .env(limpid_platform::dirs::CONFIG_HOME, runtime)
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -158,11 +155,94 @@ fn should_ask_the_view_for_a_picker_window_when_given_no_target() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    frame.join().unwrap()
+}
+
+fn scratch_dir(name: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "limpid-{name}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    directory.canonicalize().unwrap()
+}
+
+#[test]
+fn should_ask_the_view_for_a_picker_window_in_the_callers_directory_when_given_no_target() {
+    let directory = scratch_dir("pick");
+    let frame = pick_frame(&directory, &directory, &[]);
+    let value: serde_json::Value = serde_json::from_str(frame.trim()).unwrap();
     assert_eq!(
-        frame.join().unwrap().trim(),
-        limpid_core::transport::PICK_FRAME,
+        value,
+        serde_json::json!({"pick": true, "dir": directory}),
         "no picker process, no second window: one frame to the viewer"
     );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_ask_for_a_picker_over_that_directory_only_when_given_a_directory() {
+    let directory = scratch_dir("pick-dir");
+    let plans = directory.join("2026-11-25 - Sprint Master Plan");
+    fs::create_dir_all(&plans).unwrap();
+    let frame = pick_frame(&directory, &plans, &["."]);
+    let value: serde_json::Value = serde_json::from_str(frame.trim()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"pick": true, "dir": plans, "dir_only": true})
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_resolve_a_relative_directory_against_the_callers_directory() {
+    let directory = scratch_dir("pick-relative");
+    fs::create_dir_all(directory.join("notes/sub")).unwrap();
+    let frame = pick_frame(&directory, &directory.join("notes"), &["sub/"]);
+    let value: serde_json::Value = serde_json::from_str(frame.trim()).unwrap();
+    assert_eq!(value["dir"], serde_json::json!(directory.join("notes/sub")));
+    assert_eq!(value["dir_only"], serde_json::json!(true));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_send_the_callers_directory_with_a_file_it_opens() {
+    let directory = scratch_dir("open-cwd");
+    fs::write(directory.join("a.md"), "# A\n").unwrap();
+    let frame = pick_frame(&directory, &directory, &["a.md"]);
+    let handoff: Handoff = serde_json::from_str(frame.trim()).unwrap();
+    assert_eq!(handoff.cwd.as_deref(), Some(directory.as_path()));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_refuse_a_directory_among_several_targets() {
+    let directory = scratch_dir("dir-among");
+    fs::write(directory.join("a.md"), "# A\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .args([".", "a.md"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("directory"), "{stderr}");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_refuse_a_directory_with_out() {
+    let directory = scratch_dir("dir-out");
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .args(["--out", "/dev/null", "."])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("directory"), "{stderr}");
     fs::remove_dir_all(directory).unwrap();
 }
 

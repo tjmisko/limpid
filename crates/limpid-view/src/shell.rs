@@ -2,6 +2,7 @@
 
 use std::{
     ffi::OsStr,
+    path::Path,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, TryRecvError, channel},
     thread,
@@ -22,17 +23,19 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn start(&mut self, command: &str) {
+    /// Run `command` in `dir`, the window's working directory.
+    pub fn start(&mut self, command: &str, dir: &Path) {
         let shell = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
-        self.start_with(&shell, command);
+        self.start_with(&shell, command, dir);
     }
 
-    fn start_with(&mut self, shell: &OsStr, command: &str) {
+    fn start_with(&mut self, shell: &OsStr, command: &str, dir: &Path) {
         let (sender, receiver) = channel();
         let command = command.to_owned();
         let shell = shell.to_owned();
+        let dir = dir.to_path_buf();
         thread::spawn(move || {
-            let _ = sender.send(run(&shell, &command));
+            let _ = sender.send(run(&shell, &command, &dir));
         });
         self.runs.push(receiver);
     }
@@ -56,10 +59,11 @@ impl Shell {
     }
 }
 
-fn run(shell: &OsStr, command: &str) -> Run {
+fn run(shell: &OsStr, command: &str, dir: &Path) -> Run {
     match Command::new(shell)
         .arg("-c")
         .arg(command)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -111,7 +115,7 @@ mod tests {
     #[test]
     fn should_capture_stdout_and_stderr_when_the_command_writes_both() {
         let mut shell = Shell::default();
-        shell.start_with(sh(), "echo out; echo err >&2");
+        shell.start_with(sh(), "echo out; echo err >&2", Path::new("/"));
         assert!(shell.busy());
         let run = finish(&mut shell);
         assert!(run.success);
@@ -121,9 +125,18 @@ mod tests {
     }
 
     #[test]
+    fn should_run_in_the_directory_it_is_given() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let mut shell = Shell::default();
+        shell.start_with(sh(), "pwd -P", &dir);
+        let run = finish(&mut shell);
+        assert_eq!(run.output.trim(), dir.to_str().unwrap());
+    }
+
+    #[test]
     fn should_report_failure_when_the_command_exits_non_zero() {
         let mut shell = Shell::default();
-        shell.start_with(sh(), "echo bad >&2; exit 3");
+        shell.start_with(sh(), "echo bad >&2; exit 3", Path::new("/"));
         let run = finish(&mut shell);
         assert!(!run.success);
         assert!(run.output.contains("bad"));

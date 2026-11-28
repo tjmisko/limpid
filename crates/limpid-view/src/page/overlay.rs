@@ -38,6 +38,15 @@ impl Overlay {
         self.picker.is_some()
     }
 
+    /// Where the file picker showing searches.
+    #[cfg(test)]
+    pub fn picker_root(&self) -> Option<&std::path::Path> {
+        self.picker
+            .as_ref()
+            .filter(|_| self.kind.is_none())
+            .map(|picker| picker.root())
+    }
+
     /// Whether a list (not the file picker) is showing.
     pub fn list_kind(&self) -> Option<ListKind> {
         self.picker.as_ref().and(self.kind)
@@ -88,11 +97,12 @@ impl Overlay {
         &mut self,
         kind: ListKind,
         list: FixedList,
+        root: PathBuf,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         modifiers: ModifiersState,
     ) {
-        let mut picker = PickerPage::list(list, theme, fonts, self.done_sink());
+        let mut picker = PickerPage::list(list, root, theme, fonts, self.done_sink());
         picker.modifiers_changed(modifiers);
         self.outcome.borrow_mut().take();
         self.picker = Some(picker);

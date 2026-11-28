@@ -277,6 +277,7 @@ fn should_match_an_ordinary_local_agent_page_when_comparing_files_and_handoff() 
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         }
     );
     assert!(

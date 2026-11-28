@@ -221,8 +221,9 @@ pub enum InputMode {
 }
 
 /// The file `:e` names: `~` is the home directory, and a relative path is
-/// found from the working directory, else beside the page shown.
-fn expand_path(typed: &str, beside: Option<&Path>) -> PathBuf {
+/// found from the window's working directory `cwd`, else beside the page
+/// shown.
+fn expand_path(typed: &str, cwd: &Path, beside: Option<&Path>) -> PathBuf {
     let typed = typed.trim();
     let path = match typed.strip_prefix("~/") {
         Some(rest) => match limpid_platform::dirs::home() {
@@ -237,15 +238,13 @@ fn expand_path(typed: &str, beside: Option<&Path>) -> PathBuf {
     if path.is_absolute() {
         return path;
     }
-    let from_cwd = std::env::current_dir().map(|dir| dir.join(&path));
-    if let Ok(found) = &from_cwd
-        && found.exists()
-    {
-        return found.clone();
+    let from_cwd = cwd.join(&path);
+    if from_cwd.exists() {
+        return from_cwd;
     }
     match beside.and_then(Path::parent) {
         Some(dir) if dir.join(&path).exists() => dir.join(&path),
-        _ => from_cwd.unwrap_or(path),
+        _ => from_cwd,
     }
 }
 
@@ -267,6 +266,8 @@ pub struct DocPage {
     menu: Option<mouse::ContextMenu>,
     settings: Settings,
     path: Option<PathBuf>,
+    /// The window's working directory, where `:e`, `:open` and `:!` start.
+    working_dir: PathBuf,
     fonts: SharedFonts,
     layout: Option<Layout>,
     laid_for: Option<LayoutKey>,
@@ -543,6 +544,7 @@ impl DocPage {
             menu: None,
             settings: settings.clone(),
             path: None,
+            working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             fonts,
             layout: None,
             laid_for: None,
@@ -1106,14 +1108,15 @@ impl DocPage {
     /// window gets the page to open.
     fn buffer_command(&mut self, command: BufferCommand) {
         let beside = self.path.clone();
+        let working_dir = self.working_dir.clone();
         let expand = |typed: &str| {
-            expand_path(typed, beside.as_deref())
+            expand_path(typed, &working_dir, beside.as_deref())
                 .to_string_lossy()
                 .into_owned()
         };
         let command = match command {
             BufferCommand::Edit(path) => {
-                let path = expand_path(&path, self.path.as_deref());
+                let path = expand_path(&path, &self.working_dir, self.path.as_deref());
                 return self.open_here(&path);
             }
             BufferCommand::ArgAdd(path) => BufferCommand::ArgAdd(expand(&path)),
@@ -1174,7 +1177,7 @@ impl DocPage {
 
     /// `:!cmd`: run `cmd` in the user's shell; the output opens in a new page.
     fn start_shell(&mut self, command: &str) {
-        self.shell.start(command);
+        self.shell.start(command, &self.working_dir);
         self.flash(format!("!{command}"));
     }
 
@@ -1182,13 +1185,7 @@ impl DocPage {
         if self.overlay.is_open() {
             return;
         }
-        let root = std::env::current_dir().unwrap_or_else(|_| {
-            self.path
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("/"))
-        });
+        let root = self.working_dir.clone();
         self.overlay.start_picker(
             scope,
             root,
@@ -1255,6 +1252,7 @@ impl DocPage {
                 source_hash: None,
                 source_backed: false,
                 args: Vec::new(),
+                cwd: None,
             };
             opened |= self
                 .closer
@@ -1434,6 +1432,7 @@ impl Page for DocPage {
         self.overlay.show_list(
             kind,
             list,
+            self.working_dir.clone(),
             self.theme.clone(),
             self.fonts.clone(),
             self.modifiers,
@@ -1475,6 +1474,10 @@ impl Page for DocPage {
 
     fn set_arg_position(&mut self, position: Option<(usize, usize)>) {
         self.nav.set_arg_position(position);
+    }
+
+    fn set_working_dir(&mut self, dir: &Path) {
+        self.working_dir = dir.to_path_buf();
     }
 
     fn write(&mut self) -> Result<(), String> {
@@ -3292,7 +3295,7 @@ mod tests {
         let opened = Rc::new(Cell::new(0));
         let mut page = chrome_page("text\n").with_closer(Box::new(Opened(opened.clone())));
         paint(&mut page, 500, 300, 1.0);
-        page.shell.start("echo hi");
+        page.shell.start("echo hi", Path::new("/"));
         let deadline = Instant::now() + Duration::from_secs(5);
         while opened.get() == 0 && Instant::now() < deadline {
             page.tick();
@@ -3509,6 +3512,7 @@ mod tests {
             source_hash: None,
             source_backed: false,
             args: Vec::new(),
+            cwd: None,
         };
         let feedback = Feedback::new(handoff, page.title(), &Settings::default());
         assert_eq!(feedback.title(), "feedback-title");
@@ -3643,6 +3647,7 @@ mod tests {
             source_hash: None,
             source_backed: true,
             args: Vec::new(),
+            cwd: None,
         }
     }
 
@@ -3982,6 +3987,53 @@ mod tests {
         let handoff = take_open(&mut page).expect(":e asks for the page");
         assert_eq!(handoff.path, sibling.canonicalize().unwrap());
         std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn should_open_an_edit_path_relative_to_the_working_directory_the_window_set() {
+        let current = scratch_file("edit-cwd-page", "# Page\n");
+        let elsewhere = scratch_file("edit-cwd-target", "# Target\n");
+        let dir = elsewhere.parent().unwrap().canonicalize().unwrap();
+        let name = elsewhere.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut page =
+            DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+        page.set_working_dir(&dir);
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, &format!("e {name}"));
+        press(&mut page, "enter");
+        let handoff = take_open(&mut page).expect(":e asks for the page");
+        assert_eq!(handoff.path, elsewhere.canonicalize().unwrap());
+        std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_pass_cd_up_to_the_window_unresolved() {
+        let mut page = page("# Hello\n");
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "cd plans");
+        press(&mut page, "enter");
+        assert_eq!(
+            page.take_requests(),
+            vec![WindowRequest::Command(BufferCommand::Cd(Some(
+                "plans".into()
+            )))],
+            "the window resolves it against its own directory"
+        );
+    }
+
+    #[test]
+    fn should_search_the_working_directory_when_open_is_run() {
+        let mut page = page("# Hello\n");
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        page.set_working_dir(&dir);
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "open");
+        press(&mut page, "enter");
+        assert_eq!(page.overlay.picker_root(), Some(dir.as_path()));
     }
 
     #[test]

@@ -141,6 +141,7 @@ fn harness_with(name: &str, source: &str, file_backed: bool, settings: &str) -> 
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     let script = Rc::new(RefCell::new(Script {
         running: true,
@@ -1188,6 +1189,7 @@ fn should_show_what_the_sidecar_already_holds_when_the_page_opens() {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     let fb = Feedback::new(handoff, "t".into(), &Settings::default());
     assert_eq!(fb.pending().reply("q2"), Some("earlier"));
@@ -1629,6 +1631,7 @@ fn should_pass_the_configured_command_and_size_to_the_spawner() {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     let mut fb = Feedback::new(handoff, "t".into(), &settings).with_spawner(spawner);
     let doc = parse(QUESTIONS, Mode::File, &settings);
@@ -1667,6 +1670,7 @@ fn should_flash_a_problem_when_the_sidecar_cannot_be_read() {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     let mut fb = Feedback::new(handoff, "t".into(), &Settings::default());
     let flashes = fb.take_flashes();
@@ -1691,6 +1695,7 @@ fn second_window(h: &Harness) -> Feedback {
         source_hash: None,
         source_backed: false,
         args: Vec::new(),
+        cwd: None,
     };
     let mut other = Feedback::new(handoff, "Other".into(), &settings).with_host(h.fb.host.clone());
     let doc = parse(QUESTIONS, Mode::File, &settings);

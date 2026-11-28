@@ -594,6 +594,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
                     source_hash: None,
                     source_backed: false,
                     args: Vec::new(),
+                    cwd: None,
                 })
                 .map_err(|error| describe(error, &markdown)),
         );
@@ -609,6 +610,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
             source_hash: Some(limpid_core::replies::source_hash(&bytes)),
             source_backed: true,
             args: Vec::new(),
+            cwd: None,
         });
     Some(opened.map_err(|error| describe(error, path)))
 }
@@ -730,15 +732,17 @@ impl PickerPage {
     /// A list of rows that are not files (`:ls`), drawn over the page. It
     /// searches and moves like the file picker; choosing a row reports its
     /// index.
+    /// `root` is where `:open` typed on the list searches.
     pub fn list(
         list: FixedList,
+        root: PathBuf,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         done: Box<dyn FnMut(Picked)>,
     ) -> Self {
         let selected = list.selected;
         let mut picker = Self {
-            root: PathBuf::new(),
+            root,
             home: None,
             theme,
             fonts,
@@ -783,6 +787,11 @@ impl PickerPage {
         picker
     }
 
+    #[cfg(test)]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Show `text` in the status slot until the next key, as for a message
     /// from the window the picker is drawn in.
     pub fn set_notice(&mut self, text: impl Into<String>) {
@@ -795,7 +804,6 @@ impl PickerPage {
         self.mode = PickerMode::Search;
         if self.fixed.take().is_some() {
             self.scope = scope;
-            self.root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
             self.load_recent();
             if scope != PickerScope::RecentOnly {
                 self.files_rx = Some(spawn_scan(self.root.clone()));
@@ -1010,7 +1018,13 @@ impl PickerPage {
         } else {
             let mut scored = Vec::new();
             let mut seen = std::collections::BTreeSet::new();
-            let recent = self.recent.iter().map(|path| (path, true));
+            // `:open` searches the working directory: a recent file elsewhere
+            // is not under it.
+            let recent = self
+                .recent
+                .iter()
+                .filter(|path| self.scope != PickerScope::All || path.starts_with(&self.root))
+                .map(|path| (path, true));
             let files = self
                 .files
                 .iter()
@@ -1866,6 +1880,44 @@ mod tests {
         page.rebuild();
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].label, "a.md");
+    }
+
+    #[test]
+    fn should_leave_out_recent_files_outside_the_root_when_listing_all() {
+        let mut page = test_page(Box::new(|_| {}));
+        page.root = PathBuf::from("/tmp/plans");
+        page.scope = PickerScope::All;
+        page.recent = vec![
+            PathBuf::from("/tmp/plans/sprint.md"),
+            PathBuf::from("/tmp/plansaside/sprint.md"),
+            PathBuf::from("/elsewhere/sprint.md"),
+        ];
+        page.files = vec![PathBuf::from("/tmp/plans/retro.md")];
+        page.query.insert("r");
+        page.rebuild();
+        let paths: Vec<_> = page
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/tmp/plans/sprint.md"),
+                PathBuf::from("/tmp/plans/retro.md")
+            ],
+            "a sibling directory sharing the prefix is outside too"
+        );
+    }
+
+    #[test]
+    fn should_keep_recent_files_from_anywhere_when_listing_recent_first() {
+        let mut page = test_page(Box::new(|_| {}));
+        page.root = PathBuf::from("/tmp/plans");
+        page.recent = vec![PathBuf::from("/elsewhere/sprint.md")];
+        page.query.insert("s");
+        page.rebuild();
+        assert_eq!(page.entries.len(), 1);
     }
 
     #[test]

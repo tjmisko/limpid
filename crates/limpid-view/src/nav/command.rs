@@ -123,6 +123,11 @@ pub enum BufferCommand {
     WriteAll,
     /// `:wqa`, `:xa`: `:wa`, then `:qa`.
     WriteQuitAll,
+    /// `:cd [DIR]`: change the window's working directory. `None` is home,
+    /// `-` the directory before; a relative path starts from the current one.
+    Cd(Option<String>),
+    /// `:pwd`
+    Pwd,
 }
 
 /// `:b`'s argument: `#`, a number, or a name.
@@ -199,6 +204,10 @@ fn parse_buffer_command(name: &str) -> Option<Command> {
             Some(Command::Buffer(BufferCommand::QuitAll { force: true }))
         }
         "wa" | "wall" if no_argument => Some(Command::Buffer(BufferCommand::WriteAll)),
+        "cd" | "chd" | "chdir" | "lcd" | "lch" | "lchdir" => Some(Command::Buffer(
+            BufferCommand::Cd((!no_argument).then(|| argument.to_owned())),
+        )),
+        "pw" | "pwd" if no_argument => Some(Command::Buffer(BufferCommand::Pwd)),
         "wqa" | "wqall" | "xa" | "xall" if no_argument => {
             Some(Command::Buffer(BufferCommand::WriteQuitAll))
         }
@@ -231,7 +240,7 @@ pub fn parse(line: &str) -> Command {
 
 /// What the prompt shows while it is empty.
 pub const COMMAND_PLACEHOLDER: &str =
-    "q    w    wq    wa    e    ls    b N    b#    bd    open    recent    q!    qa    !cmd";
+    "q    w    wq    wa    e    ls    b N    b#    bd    open    recent    cd    q!    qa    !cmd";
 
 /// The text being typed on a prompt line. Edits happen at the end of the line
 /// only, as in a shell without cursor keys.
@@ -408,6 +417,33 @@ fn extent(block: &TextBlock) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_parse_cd_with_and_without_a_directory() {
+        let cd = |argument: Option<&str>| {
+            Command::Buffer(BufferCommand::Cd(argument.map(str::to_owned)))
+        };
+        assert_eq!(parse("cd"), cd(None));
+        assert_eq!(parse("cd ~/Projects/limpid"), cd(Some("~/Projects/limpid")));
+        assert_eq!(parse("cd -"), cd(Some("-")));
+        assert_eq!(parse("cd .."), cd(Some("..")));
+        assert_eq!(
+            parse("cd.."),
+            cd(Some("..")),
+            "vim needs no space before .."
+        );
+        assert_eq!(
+            parse("cd  2026-11-25 - Sprint Master Plan  "),
+            cd(Some("2026-11-25 - Sprint Master Plan")),
+            "spaces inside a name stay"
+        );
+        assert_eq!(parse("chdir /tmp"), cd(Some("/tmp")));
+        assert_eq!(parse("lcd /tmp"), cd(Some("/tmp")));
+        assert_eq!(parse("pwd"), Command::Buffer(BufferCommand::Pwd));
+        assert_eq!(parse("pw"), Command::Buffer(BufferCommand::Pwd));
+        assert_eq!(parse("pwd x"), Command::Unknown("pwd x".into()));
+        assert_eq!(parse("cdx"), Command::Unknown("cdx".into()));
+    }
 
     #[test]
     fn should_parse_the_known_commands_when_the_line_is_exact() {

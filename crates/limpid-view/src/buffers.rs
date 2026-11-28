@@ -73,6 +73,43 @@ pub struct Buffers {
     alternate: Option<BufferId>,
     next_id: BufferId,
     modifiers: ModifiersState,
+    /// Where `:e`, `:open` and `:!` start from in every page of the window;
+    /// `:cd` changes it.
+    working_dir: PathBuf,
+    /// Where `:cd -` goes back to.
+    working_dir_previous: Option<PathBuf>,
+}
+
+/// Where `:cd ARGUMENT` goes from `current`: home with no argument, the
+/// directory before for `-`, else the path named, `~` expanded and a
+/// relative one taken from `current`. The result is canonical.
+pub fn cd_target(
+    argument: Option<&str>,
+    current: &Path,
+    previous: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let argument = argument.map(str::trim).filter(|typed| !typed.is_empty());
+    let named = match argument {
+        None => home
+            .map(Path::to_path_buf)
+            .ok_or("E472: Command failed: no home directory")?,
+        Some("-") => previous
+            .map(Path::to_path_buf)
+            .ok_or("E186: No previous directory")?,
+        Some("~") => home
+            .map(Path::to_path_buf)
+            .ok_or("E472: Command failed: no home directory")?,
+        Some(typed) => match (typed.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => current.join(typed),
+        },
+    };
+    let shown = argument.unwrap_or("~");
+    match named.canonicalize() {
+        Ok(dir) if dir.is_dir() => Ok(dir),
+        _ => Err(format!("E344: Can't find directory \"{shown}\" in cdpath")),
+    }
 }
 
 /// The handoff that shows a path; `None` for a page only the WebKit host
@@ -104,7 +141,47 @@ impl Buffers {
             alternate: None,
             next_id: 2,
             modifiers: ModifiersState::empty(),
+            working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            working_dir_previous: None,
         }
+    }
+
+    /// Start the window in `dir`.
+    pub fn with_working_dir(mut self, dir: PathBuf) -> Self {
+        self.working_dir = dir;
+        self.sync_working_dir();
+        self
+    }
+
+    pub fn working_dir(&self) -> &Path {
+        &self.working_dir
+    }
+
+    /// Tell every page the window's working directory.
+    fn sync_working_dir(&mut self) {
+        for buffer in &mut self.list {
+            buffer.page.set_working_dir(&self.working_dir);
+        }
+    }
+
+    /// `:cd`: move the window to the directory `argument` names, or say why not.
+    fn change_dir(&mut self, argument: Option<&str>) {
+        let home = limpid_platform::dirs::home();
+        let target = cd_target(
+            argument,
+            &self.working_dir,
+            self.working_dir_previous.as_deref(),
+            home.as_deref(),
+        );
+        let dir = match target {
+            Ok(dir) => dir,
+            Err(message) => return self.message(message),
+        };
+        if dir != self.working_dir {
+            self.working_dir_previous = Some(std::mem::replace(&mut self.working_dir, dir));
+            self.sync_working_dir();
+        }
+        self.message(self.working_dir.display().to_string());
     }
 
     /// The scheme of the pages this window opens by path.
@@ -270,6 +347,7 @@ impl Buffers {
         let path = page.buffer_path().map(|path| buffer_key(&path));
         let mut page = page;
         page.set_arg_position(self.args.position());
+        page.set_working_dir(&self.working_dir);
         self.list.push(Buffer {
             id,
             page,
@@ -328,6 +406,7 @@ impl Buffers {
     fn replace_placeholder(&mut self, mut page: Box<dyn Page>, path: PathBuf) -> BufferId {
         let id = self.current;
         page.set_arg_position(self.args.position());
+        page.set_working_dir(&self.working_dir);
         page.modifiers_changed(self.modifiers);
         let path = page
             .buffer_path()
@@ -718,6 +797,8 @@ impl Buffers {
             }
             BufferCommand::WriteAll => self.app_requests.push(AppRequest::WriteAll),
             BufferCommand::WriteQuitAll => self.app_requests.push(AppRequest::WriteQuitAll),
+            BufferCommand::Cd(argument) => self.change_dir(argument.as_deref()),
+            BufferCommand::Pwd => self.message(self.working_dir.display().to_string()),
         }
         true
     }
