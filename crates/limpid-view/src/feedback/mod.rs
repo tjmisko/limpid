@@ -974,6 +974,8 @@ impl Feedback {
             self.reload = true;
         }
         self.stale = true;
+        let used = self.handoff.source.as_deref().unwrap_or(&self.handoff.path);
+        limpid_core::recent::touch_or_log(&crate::paths::paths(), used);
         Ok(())
     }
 
