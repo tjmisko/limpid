@@ -1,5 +1,5 @@
 use limpid_core::transport::{Handoff, Pick, Scheme, socket_path, view_socket_path};
-use limpid_core::{paths::Paths, recent, render, settings::Settings};
+use limpid_core::{paths::Paths, render, settings::Settings};
 use limpid_platform::ipc;
 use std::{
     error::Error,
@@ -450,7 +450,6 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
         let mut stdin = child.stdin.take().ok_or("viewer has no stdin")?;
         serde_json::to_writer(&mut stdin, &handoff)?;
         stdin.write_all(b"\n")?;
-        record_opened(&opening.target);
         return Ok(());
     }
     let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
@@ -458,19 +457,7 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
     let mut child = launch_viewer(opening.viewer, &socket, opening.scheme)?;
     wait_socket(opening.viewer, &socket, &mut child)?;
     limpid_core::transport::send(&socket, &handoff)?;
-    record_opened(&opening.target);
     Ok(())
-}
-
-fn record_opened(target: &Target) {
-    let path = match target {
-        Target::Markdown(path) => path,
-        Target::Html { path, .. } => path,
-        Target::Stdin => return,
-    };
-    if let Err(error) = recent::record(&paths(), path) {
-        eprintln!("limpid: could not record recent file: {error}");
-    }
 }
 
 /// Whether this process opens pages through the bridge to another machine.
