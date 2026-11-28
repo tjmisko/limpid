@@ -184,6 +184,73 @@ pub fn write_last_delivery(request: &Handoff, last: &LastDelivery) -> Result<(),
     replies::write_atomic(&meta_path, &pretty).map_err(|error| error.to_string())
 }
 
+/// The prefix of the error an undelivered page records.
+pub const DROPPED_AFTER_QUEUEING: &str = "agent dropped the prompt after queueing it";
+
+/// `limpid-core undeliver`: the agent's listener acknowledged the prompt for
+/// `page` as queued, so the viewer recorded it delivered, but the agent later
+/// dropped it. Removes `delivered_hash` from the meta, so the page is unsent
+/// again, and records a failed attempt in the meta and the log. The log's
+/// socket outcome is `refused`, since the agent turned the prompt down.
+pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<(), String> {
+    let request = agent_page_request(page);
+    let meta_path = request.path.with_extension("meta.json");
+    if !meta_path.is_file() {
+        return Err(format!(
+            "{} is not an agent page: it has no {}",
+            page.display(),
+            meta_path.display()
+        ));
+    }
+    let saved = replies::saved_replies(&request).map_err(|error| error.to_string())?;
+    let report = DeliveryReport {
+        via: DeliveryVia::None,
+        socket_outcome: Some(FeedbackOutcome::Refused(reason.to_owned())),
+        error: Some(format!("{DROPPED_AFTER_QUEUEING}: {reason}")),
+        feedback_hash: replies::feedback_hash(&saved),
+    };
+    clear_delivered_hash(&meta_path)?;
+    record_attempt(paths, &request, &report)
+}
+
+/// The handoff the native viewer opens an agent page with: its `.md` when the
+/// page was named by its `.html`, so the feedback read is the one it saved.
+fn agent_page_request(page: &Path) -> Handoff {
+    let is_html = page.extension().is_some_and(|extension| extension == "html");
+    let markdown = page.with_extension("md");
+    let path = if is_html && markdown.is_file() {
+        markdown
+    } else {
+        page.to_path_buf()
+    };
+    Handoff {
+        path,
+        theme: Scheme::Dark,
+        pane: None,
+        source: None,
+        source_hash: None,
+        source_backed: false,
+        args: Vec::new(),
+        cwd: None,
+    }
+}
+
+/// Removes `delivered_hash` from the meta at `meta_path`.
+fn clear_delivered_hash(meta_path: &Path) -> Result<(), String> {
+    let bytes =
+        fs::read(meta_path).map_err(|error| format!("{}: {error}", meta_path.display()))?;
+    let mut meta: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{}: {error}", meta_path.display()))?;
+    let Some(object) = meta.as_object_mut() else {
+        return Err(format!("{} is not a JSON object", meta_path.display()));
+    };
+    if object.remove(replies::DELIVERED_HASH).is_none() {
+        return Ok(());
+    }
+    let pretty = serde_json::to_vec_pretty(&meta).map_err(|error| error.to_string())?;
+    replies::write_atomic(meta_path, &pretty).map_err(|error| error.to_string())
+}
+
 /// Appends `record` as one line: the log is opened with `O_APPEND` and the
 /// line goes out in one `write`, so lines from several processes never
 /// interleave. A log past [`TRIM_ABOVE_BYTES`] is trimmed first.
@@ -858,5 +925,102 @@ mod tests {
 
         assert_eq!(unsent.len(), 1);
         assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
+    }
+
+    fn delivered_page(directory: &TestDir) -> (Handoff, Paths) {
+        let request = agent_page(&directory.0, "claude-a", Some("yes"));
+        replies::record_delivered(&request).unwrap();
+        assert!(replies::delivered_hash(&request).unwrap().is_some());
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+        (request, paths)
+    }
+
+    #[test]
+    fn should_clear_delivered_hash_and_record_a_failed_last_delivery_when_undeliver_runs() {
+        let directory = TestDir::new("undeliver");
+        let (request, paths) = delivered_page(&directory);
+
+        // The listener's frame names the page by the `.md` the viewer opened;
+        // the `.html` the tools name it by works the same.
+        record_undelivered(&paths, &directory.0.join("claude-a.html"), "a hook refused it")
+            .unwrap();
+
+        let meta = replies::page_meta(&request).unwrap();
+        assert!(meta.get(replies::DELIVERED_HASH).is_none());
+        let error = "agent dropped the prompt after queueing it: a hook refused it";
+        assert_eq!(meta[LAST_DELIVERY]["via"], "none");
+        assert_eq!(meta[LAST_DELIVERY]["error"], error);
+        assert!(meta[LAST_DELIVERY]["at"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(meta["title"], "Title of claude-a", "other fields survive");
+        let log = fs::read_to_string(log_path(&paths).unwrap()).unwrap();
+        let lines: Vec<DeliveryRecord> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(lines[0].via, DeliveryVia::None);
+        assert_eq!(lines[0].socket, "refused");
+        assert_eq!(lines[0].error.as_deref(), Some(error));
+        assert_eq!(lines[0].session_id.as_deref(), Some("session-1"));
+        let saved = replies::saved_replies(&request).unwrap();
+        assert_eq!(lines[0].feedback_hash, replies::feedback_hash(&saved));
+    }
+
+    #[test]
+    fn should_list_the_page_in_unsent_after_undeliver() {
+        let directory = TestDir::new("undeliver-unsent");
+        let (request, paths) = delivered_page(&directory);
+        assert!(unsent_pages(&directory.0).unwrap().is_empty());
+
+        record_undelivered(&paths, &request.path, "interrupted").unwrap();
+
+        let unsent = unsent_pages(&directory.0).unwrap();
+        assert_eq!(unsent.len(), 1);
+        assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(
+            unsent[0].last_delivery.as_ref().unwrap().error.as_deref(),
+            Some("agent dropped the prompt after queueing it: interrupted")
+        );
+    }
+
+    #[test]
+    fn should_fail_with_a_plain_message_when_undeliver_names_a_page_without_meta() {
+        let directory = TestDir::new("undeliver-no-meta");
+        let page = directory.0.join("notes.md");
+        fs::write(&page, "# Notes\n").unwrap();
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+
+        let error = record_undelivered(&paths, &page, "gone").unwrap_err();
+
+        assert_eq!(
+            error,
+            format!(
+                "{} is not an agent page: it has no {}",
+                page.display(),
+                directory.0.join("notes.meta.json").display()
+            )
+        );
+        assert!(!log_path(&paths).unwrap().exists(), "nothing is logged");
+    }
+
+    #[test]
+    fn should_fail_with_a_plain_message_when_undeliver_names_a_missing_page() {
+        let directory = TestDir::new("undeliver-missing");
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+
+        let error =
+            record_undelivered(&paths, &directory.0.join("claude-gone.html"), "x").unwrap_err();
+
+        assert!(error.contains("is not an agent page"), "{error}");
     }
 }
