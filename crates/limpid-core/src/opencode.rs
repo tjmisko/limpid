@@ -35,6 +35,7 @@ pub fn parse_export(
                     turns.push(Turn {
                         prompt: prompt.clone(),
                         response: text.to_owned(),
+                        at: None,
                     });
                 }
             }
@@ -60,7 +61,8 @@ mod tests {
             turns,
             vec![Turn {
                 prompt: "hi".into(),
-                response: "hello".into()
+                response: "hello".into(),
+                at: None,
             }]
         );
         assert_eq!(session.as_deref(), Some("ses_1"));

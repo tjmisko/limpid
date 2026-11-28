@@ -380,6 +380,7 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
                 vec![limpid_core::codex::Turn {
                     prompt: String::new(),
                     response: response.to_owned(),
+                    at: None,
                 }]
             } else {
                 let messages = value

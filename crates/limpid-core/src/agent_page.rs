@@ -106,10 +106,22 @@ pub fn write_page(
             turn_ordinal: identity.ordinal,
             turn_ordinals: Some(identity.ordinals).filter(|ordinals| !ordinals.is_empty()),
             turn_excerpt: identity.excerpt,
-            turn_at: None,
+            turn_at: newest_chosen_time(turns, spec),
         })?,
     )?;
     Ok(destination)
+}
+
+/// The time of the newest response `spec` picks out of `turns`, skipping
+/// empty responses as the page builder does.
+fn newest_chosen_time(turns: &[Turn], spec: &str) -> Option<String> {
+    let kept: Vec<_> = turns
+        .iter()
+        .filter(|turn| !turn.response.trim().is_empty())
+        .collect();
+    let resolved = spec::resolve(&spec::parse(spec).ok()?, kept.len()).ok()?;
+    let newest = resolved.indices.iter().min().copied()?;
+    kept[kept.len() - 1 - newest].at.clone()
 }
 
 pub fn page_filename(agent: &str, session: Option<&str>, spec: &str, content_hash: &str) -> String {
@@ -348,10 +360,12 @@ mod tests {
             Turn {
                 prompt: "first".into(),
                 response: "## Plan\n\none".into(),
+                at: None,
             },
             Turn {
                 prompt: "second".into(),
                 response: "## Plan\n\ntwo".into(),
+                at: None,
             },
         ];
         let page = build(&turns, "0..2", Some("model"), &["Questions".into()]).unwrap();
@@ -367,6 +381,7 @@ mod tests {
         let turns = [Turn {
             prompt: "p".into(),
             response: "## Plan\n\n- a\n".into(),
+            at: None,
         }];
         let page = build(&turns, "", None, &[]).unwrap();
         assert_eq!(page.markdown, "## Plan\n\n- a\n");
@@ -377,6 +392,7 @@ mod tests {
         let turn = |prompt: &str, response: &str| Turn {
             prompt: prompt.into(),
             response: response.into(),
+            at: None,
         };
         let page = build(
             &[turn("first\nask", "one"), turn("", "two")],
@@ -396,6 +412,7 @@ mod tests {
         let turn = |response: &str| Turn {
             prompt: "p".into(),
             response: response.into(),
+            at: None,
         };
         let page = build(
             &[turn("## one\n\nalpha"), turn("## two\n\nbeta")],
@@ -413,6 +430,7 @@ mod tests {
         let turn = |prompt: &str, response: &str| Turn {
             prompt: prompt.into(),
             response: response.into(),
+            at: None,
         };
         let before = [turn("x", "oldest"), turn("a", "one"), turn("b", "two")];
         let after = [
@@ -441,6 +459,7 @@ mod tests {
         let turn = |response: &str| Turn {
             prompt: "p".into(),
             response: response.into(),
+            at: None,
         };
         let no_model = build(&[turn("# Hi")], "", None, &[]).unwrap();
         assert!(no_model.html.contains("<p class=\"meta\">turn 0</p>"));
@@ -675,6 +694,7 @@ mod tests {
             .map(|response| crate::codex::Turn {
                 prompt: "question".into(),
                 response: (*response).into(),
+                at: None,
             })
             .collect::<Vec<_>>();
         let paths = Paths {
@@ -724,6 +744,57 @@ mod tests {
         let text = serde_json::to_string(&meta).unwrap();
         assert!(!text.contains("turn_at"), "unknown time is omitted: {text}");
         assert!(!text.contains("turn_ordinals"), "{text}");
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    fn timed_meta(cache: &Path, spec: &str) -> PageMeta {
+        let turns = [
+            ("one", Some("2026-11-28T10:00:00.000Z")),
+            ("", Some("2026-11-28T10:30:00.000Z")),
+            ("two", None),
+            ("three", Some("2026-11-28T12:00:00.000Z")),
+        ]
+        .iter()
+        .map(|(response, at)| Turn {
+            prompt: "q".into(),
+            response: (*response).into(),
+            at: at.map(str::to_owned),
+        })
+        .collect::<Vec<_>>();
+        let paths = Paths {
+            cache: Some(cache.to_path_buf()),
+            ..Paths::default()
+        };
+        let page = write_page(
+            &turns,
+            spec,
+            PageSession {
+                agent: "claude",
+                session_id: Some("timed".into()),
+                ..PageSession::default()
+            },
+            &[],
+            &paths,
+        )
+        .unwrap();
+        serde_json::from_slice(&std::fs::read(page.with_extension("meta.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn should_record_the_chosen_turn_time_when_the_turn_has_one() {
+        let cache = std::env::temp_dir().join(format!("limpid-meta-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        assert_eq!(
+            timed_meta(&cache, "2").turn_at.as_deref(),
+            Some("2026-11-28T10:00:00.000Z"),
+            "the empty response is skipped when counting back"
+        );
+        assert_eq!(timed_meta(&cache, "1").turn_at, None);
+        assert_eq!(
+            timed_meta(&cache, "0..=2").turn_at.as_deref(),
+            Some("2026-11-28T12:00:00.000Z"),
+            "a range records its newest response's time"
+        );
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
