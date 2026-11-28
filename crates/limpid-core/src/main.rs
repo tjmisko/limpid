@@ -75,6 +75,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
             &paths,
         )?,
+        Some("claude-index") if args.len() == 1 => agent_index("claude", &paths)?,
         Some("pi") if args.len() <= 2 => stdin_agent(
             "pi",
             args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
@@ -87,7 +88,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
             );
         }
     }
@@ -383,25 +384,7 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
                     at: None,
                 }]
             } else {
-                let messages = value
-                    .get("messages")
-                    .and_then(Value::as_array)
-                    .ok_or("claude input requires a messages array or last_assistant_message")?;
-                let messages = messages
-                    .iter()
-                    .filter_map(|message| {
-                        let role = match message.get("role")?.as_str()? {
-                            "user" => limpid_core::claude::Role::User,
-                            "assistant" => limpid_core::claude::Role::Assistant,
-                            _ => return None,
-                        };
-                        Some(limpid_core::claude::Message {
-                            role,
-                            text: message.get("text")?.as_str()?,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                limpid_core::claude::collect_turns(&messages)
+                claude_message_turns(&value)?
             }
         }
         _ => return Err("unsupported agent".into()),
@@ -427,6 +410,92 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
         cwd,
         paths,
     )
+}
+
+/// Turns from the `messages` rows the Claude Code plugin sends on stdin. They
+/// carry no times.
+fn claude_message_turns(value: &Value) -> Result<Vec<limpid_core::codex::Turn>, Box<dyn Error>> {
+    let messages = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("claude input requires a messages array or last_assistant_message")?;
+    let messages = messages
+        .iter()
+        .filter_map(|message| {
+            let role = match message.get("role")?.as_str()? {
+                "user" => limpid_core::claude::Role::User,
+                "assistant" => limpid_core::claude::Role::Assistant,
+                _ => return None,
+            };
+            Some(limpid_core::claude::Message {
+                role,
+                text: message.get("text")?.as_str()?,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(limpid_core::claude::collect_turns(&messages))
+}
+
+/// `/fread`: index every response of the session for the turn picker and
+/// print the index's path. Reads the same stdin as `limpid-core claude`.
+fn agent_index(agent: &'static str, paths: &Paths) -> Result<(), Box<dyn Error>> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let value: Value = serde_json::from_str(&input)?;
+    let path = write_agent_index(agent, &value, paths)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// The session's transcript when one is found, because only it has times;
+/// else the stdin `messages`.
+fn write_agent_index(
+    agent: &'static str,
+    value: &Value,
+    paths: &Paths,
+) -> Result<PathBuf, Box<dyn Error>> {
+    if agent != "claude" {
+        return Err(format!("{agent}-index is not supported yet").into());
+    }
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let session = text("session_id");
+    let transcript = paths
+        .home
+        .as_deref()
+        .zip(session.as_deref())
+        .and_then(|(home, session)| limpid_core::page_meta::find_claude_transcript(home, session));
+    let parsed = transcript
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|input| limpid_core::claude::parse_transcript(&input))
+        .filter(|(turns, _, _)| !turns.is_empty());
+    let (turns, transcript_model, source) = match parsed {
+        Some((turns, _, model)) => (turns, model, transcript),
+        None => (claude_message_turns(value)?, None, None),
+    };
+    // The hook runs in the agent's working directory unless it says otherwise.
+    let cwd = text("cwd").or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().into_owned())
+    });
+    let index = limpid_core::turn_index::TurnIndex {
+        agent: agent.to_owned(),
+        session_id: session,
+        model: text("model").or(transcript_model),
+        feedback_sock: text("feedback_sock"),
+        cwd,
+        source,
+        created_at: limpid_core::turn_index::utc_timestamp(std::time::SystemTime::now()),
+        turns: limpid_core::turn_index::index_turns(&turns),
+    };
+    index.write(paths)
 }
 
 /// Render from a transcript on disk, for readers outside the agent (herdr).
@@ -815,5 +884,189 @@ mod tests {
         ] {
             assert!(parse_feedback_args(&args(&bad)).is_err(), "{bad:?}");
         }
+    }
+
+    fn index_scratch(name: &str) -> (PathBuf, Paths) {
+        let root =
+            std::env::temp_dir().join(format!("limpid-cindex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            home: Some(root.join("home")),
+            cache: Some(root.join("cache")),
+            ..Paths::default()
+        };
+        (root, paths)
+    }
+
+    fn transcript_line(kind: &str, at: &str, text: &str) -> String {
+        serde_json::json!({
+            "type": kind,
+            "timestamp": at,
+            "sessionId": "0b5e7d2c-1111-2222-3333-444455556666",
+            "message": {"role": kind, "model": "claude-test", "content": [{"type": "text", "text": text}]},
+        })
+        .to_string()
+    }
+
+    fn put_transcript(paths: &Paths, lines: &[String]) -> PathBuf {
+        let project = paths
+            .home
+            .as_ref()
+            .unwrap()
+            .join(".claude/projects/-work-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("0b5e7d2c-1111-2222-3333-444455556666.jsonl");
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        path
+    }
+
+    fn stdin_value() -> Value {
+        serde_json::json!({
+            "session_id": "0b5e7d2c-1111-2222-3333-444455556666",
+            "model": "opus",
+            "feedback_sock": "/run/limpid/claude-x.sock",
+            "cwd": "/work/project",
+            "messages": [
+                {"role": "user", "text": "first"},
+                {"role": "assistant", "text": "stdin one"},
+                {"role": "user", "text": "second"},
+                {"role": "assistant", "text": "stdin two"},
+                {"role": "user", "text": "<command-name>/fread</command-name>"},
+            ],
+        })
+    }
+
+    #[test]
+    fn should_index_every_turn_newest_first_when_claude_index_runs() {
+        let (root, paths) = index_scratch("order");
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert!(path.starts_with(paths.cache_dir().unwrap()));
+        assert_eq!(index.agent, "claude");
+        assert_eq!(index.model.as_deref(), Some("opus"));
+        assert_eq!(
+            index.feedback_sock.as_deref(),
+            Some("/run/limpid/claude-x.sock")
+        );
+        assert_eq!(index.cwd.as_deref(), Some("/work/project"));
+        assert!(index.created_at.ends_with('Z'), "{}", index.created_at);
+        let rows: Vec<_> = index
+            .turns
+            .iter()
+            .map(|row| (row.rel, row.ordinal, row.response.as_str()))
+            .collect();
+        assert_eq!(rows, vec![(0, 2, "stdin two"), (1, 1, "stdin one")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn should_take_timestamps_from_the_transcript_when_the_sessions_jsonl_is_found() {
+        let (root, paths) = index_scratch("transcript");
+        let transcript = put_transcript(
+            &paths,
+            &[
+                transcript_line("user", "2026-11-28T10:00:00.000Z", "first"),
+                transcript_line("assistant", "2026-11-28T10:00:07.000Z", "disk one"),
+                transcript_line("user", "2026-11-28T10:05:00.000Z", "second"),
+                transcript_line("assistant", "2026-11-28T10:05:09.000Z", "disk two"),
+                transcript_line("assistant", "2026-11-28T10:06:00.000Z", "disk three"),
+            ],
+        );
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.source.as_deref(), Some(transcript.as_path()));
+        assert_eq!(index.model.as_deref(), Some("opus"), "stdin model wins");
+        let rows: Vec<_> = index
+            .turns
+            .iter()
+            .map(|row| (row.ordinal, row.response.as_str(), row.at.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (3, "disk three", Some("2026-11-28T10:06:00.000Z")),
+                (2, "disk two", Some("2026-11-28T10:05:09.000Z")),
+                (1, "disk one", Some("2026-11-28T10:00:07.000Z")),
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn should_fall_back_to_stdin_messages_without_times_when_no_transcript_is_found() {
+        let (root, paths) = index_scratch("fallback");
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.source, None);
+        assert!(index.turns.iter().all(|row| row.at.is_none()));
+        assert_eq!(index.turns[0].response, "stdin two");
+        // A transcript with no readable turns is no better than none.
+        put_transcript(&paths, &["not json".to_owned()]);
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.turns[0].response, "stdin two");
+        let error = write_agent_index("claude", &serde_json::json!({}), &paths).unwrap_err();
+        assert!(error.to_string().contains("messages array"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "bench: run with --ignored --nocapture"]
+    fn should_index_a_2000_turn_transcript_in_under_a_second() {
+        let (root, paths) = index_scratch("bench");
+        let body = "Some response text with `code` and **bold**.\n".repeat(60);
+        let mut lines = Vec::new();
+        for turn in 0..2000 {
+            lines.push(transcript_line(
+                "user",
+                "2026-11-28T10:00:00.000Z",
+                &format!("prompt {turn}"),
+            ));
+            lines.push(transcript_line(
+                "assistant",
+                "2026-11-28T10:00:01.000Z",
+                &body,
+            ));
+        }
+        put_transcript(&paths, &lines);
+        let started = std::time::Instant::now();
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("2000-turn index: {elapsed:?}");
+        assert_eq!(
+            limpid_core::turn_index::TurnIndex::load(&path)
+                .unwrap()
+                .turns
+                .len(),
+            2000
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Times the index over a real transcript: `LIMPID_INDEX_BENCH=PATH`.
+    #[test]
+    #[ignore = "bench: needs LIMPID_INDEX_BENCH=PATH"]
+    fn should_report_the_index_time_when_given_a_real_transcript() {
+        let Some(source) = std::env::var_os("LIMPID_INDEX_BENCH") else {
+            return;
+        };
+        let (root, paths) = index_scratch("real");
+        let lines: Vec<String> = std::fs::read_to_string(&source)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        put_transcript(&paths, &lines);
+        let started = std::time::Instant::now();
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let elapsed = started.elapsed();
+        let turns = limpid_core::turn_index::TurnIndex::load(&path)
+            .unwrap()
+            .turns
+            .len();
+        eprintln!("real transcript index: {elapsed:?} for {turns} turns");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
