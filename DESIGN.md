@@ -315,7 +315,9 @@ editor box (every key is Neovim's), the `:` command line, or the `/` search
 line (see MINIMAL.md, "Key routing"). Every page key can be remapped under
 `[view.keys]`; `limpid-view`'s `nav::Action` names the actions and their
 defaults match the table above. `h` / `l` scroll a focused table or code block,
-`v` / `y` / `Y` select and copy, `Q` jumps to the first unanswered question,
+`v` / `y` / `Y` select and copy to the system clipboard (`Y` and `:copy` lead
+the page with a link to its file), `F` and `:feedback` copy the feedback the
+same way, `Q` jumps to the first unanswered question,
 and `r`, `+`, `-`, `0` reload and zoom.
 
 ## Replies
@@ -548,8 +550,9 @@ available, a formula or diagram shows its source.
 
 ## Dependencies
 
-- **Runtime:** a Wayland or X11 session, `nvim`, `wl-copy`, and `wezterm` for
-  `send`. WebKitGTK 6.0 and GTK4 only for `limpid-host` (`--features webkit`).
+- **Runtime:** a Wayland or X11 session, `nvim`, a clipboard tool
+  (`wl-copy`, `xclip` or `xsel`; none on macOS or Windows, or `[clipboard]`
+  commands), and `wezterm` for `send`. WebKitGTK 6.0 and GTK4 only for `limpid-host` (`--features webkit`).
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
   `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`, `gtk4`,

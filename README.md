@@ -42,7 +42,8 @@ Native viewer (default):
 |---|---|
 | Wayland or X11 session | the window |
 | `nvim` | reply and comment editing; `editor.command` names another binary |
-| `codex`, `wezterm`, or `wl-copy` | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
+| `codex`, `wezterm`, or a clipboard tool | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
+| a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS and Windows need nothing. `[clipboard]` names another |
 | a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | optional: better math typesetting. `math.backend = "auto"` tries them in that order and falls back to the built-in MathJax, so math works with none installed |
 
 With `LIMPID_WEBKIT=1` the build also produces `limpid-host`, which shows
@@ -188,7 +189,8 @@ the saved answers of every page in the window; with no live agent session the
 window closes anyway, keeps them on disk for `limpid recover`, and says they
 were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
 limpid window. `/` searches; `n` and `N` center the current
-match like Vim's `nzz`. `v` and `y` select and copy, `Y` copies the page,
+match like Vim's `nzz`. `v` and `y` select and copy, `Y` (or `:copy`) copies
+the page led by a link to its file, `F` (or `:feedback`, `:fb`) copies the feedback,
 `t` or `F1` toggles the contents rail, `F8` the bar along the top that shows the file's full path (after the title and project, for an agent page), `r` reloads, and `+`, `-` and `0` zoom.
 `gf` opens the file a block (or the visual selection) names: Markdown opens as a buffer, anything else runs `[view] open_command`, and several matches show a picker.
 `h` / `l` (or Left / Right) scroll the focused table or code block sideways, or
@@ -196,17 +198,17 @@ the first wide one in view when the focus is elsewhere. With the mouse, a
 sideways trackpad swipe or Shift plus the wheel over a wide block scrolls it;
 the edge that hides text fades. Every key can be remapped under `[view.keys]`.
 
-`yy` copies a block, `yG` copies from the cursor to the end, and `yas` / `yis`
-copy the section with / without its heading. Copies include your replies and
+Copies go to the system clipboard. `yy` copies a block, `yG` copies from the
+cursor to the end, and `yas` / `yis` copy the section with / without its
+heading. Copies include your replies and
 comments in their document positions, including changes you have not saved to
 the page yet. A response copied on its own yields its text; a larger selection
 keeps responses as `<!-- limpid … -->` annotations alongside the Markdown.
 
 The native viewer also accepts mouse input. Click a block to focus it, or
 click and drag across blocks to select a range; `y` copies that selection.
-Double-click a block to copy it directly to the system clipboard (`wl-copy`
-on Wayland, `xclip` on X11), using the same Markdown and code-block text as a
-keyboard copy. Click a heading in the contents sidebar to jump to it, and
+Double-click a block to copy it to the system clipboard, using the same
+Markdown and code-block text as a keyboard copy. Click a heading in the contents sidebar to jump to it, and
 drag the sidebar's right edge to resize it for that window.
 
 The latest keyboard or mouse input sets the input mode. Mouse motion changes
@@ -244,6 +246,13 @@ The hook receives the exported text on stdin and the original file path in
 `LIMPID_SOURCE`. It is disabled by default. A hook failure is reported while
 keeping the exported file, so you can still pass it to an AI session.
 
+`:feedback` or `:fb` (`F`) saves pending feedback and puts the same composed message on
+the system clipboard instead, led by a Markdown link to the original file
+(`[/path/plan.md](file:///path/plan.md)`). It writes no file and does not run
+the export hook. An empty review produces an error and leaves the clipboard
+untouched. `:copy` (`Y`) copies the whole page, with your replies and comments
+in place, behind the same link.
+
 ## Send answers back
 
 Saved answers live beside the page. `limpid-core feedback <page>` prints them
@@ -278,6 +287,10 @@ headings = ["Questions", "Open questions", "Questions for you"]
 
 [reply]
 command = "limpid-core send" # or "wl-copy" for clipboard-only delivery
+
+[clipboard]                  # empty detects the platform's tool
+copy = ""                    # reads stdin, e.g. "pbcopy" or "xsel --clipboard --input"
+paste = ""                   # prints the clipboard, e.g. "wl-paste --no-newline"
 
 [view]
 font = "sans-serif"          # family name, or sans-serif / serif / monospace

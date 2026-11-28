@@ -60,6 +60,7 @@ pub enum Action {
     Visual,
     Yank,
     YankPage,
+    CopyFeedback,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -118,6 +119,7 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::Visual, "visual", "v"),
     (Action::Yank, "yank", "y"),
     (Action::YankPage, "yank_page", "shift+y"),
+    (Action::CopyFeedback, "copy_feedback", "shift+f"),
     (Action::ZoomIn, "zoom_in", "+, ="),
     (Action::ZoomOut, "zoom_out", "-"),
     (Action::ZoomReset, "zoom_reset", "0"),
@@ -1053,9 +1055,9 @@ mod tests {
 
     #[test]
     fn should_remap_goto_file_when_overridden() {
-        let overrides = BTreeMap::from([("goto_file".to_owned(), "shift+f".to_owned())]);
+        let overrides = BTreeMap::from([("goto_file".to_owned(), "shift+k".to_owned())]);
         let mut map = Keymap::new(&overrides).unwrap();
-        assert_eq!(press(&mut map, "shift+f", 0), action(Action::GotoFile));
+        assert_eq!(press(&mut map, "shift+k", 0), action(Action::GotoFile));
         press(&mut map, "g", 1);
         assert_eq!(press(&mut map, "f", 2), Resolved::Unbound);
     }

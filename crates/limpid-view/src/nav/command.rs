@@ -29,6 +29,11 @@ pub enum Command {
     },
     /// Save and export feedback, keeping the window open.
     Export,
+    /// Copy the whole page, led by a link to its file, as `Y` does.
+    Copy,
+    /// Save and copy the feedback, led by a link to the original file. No
+    /// file is written and the export hook does not run.
+    Feedback,
     /// `:!cmd`, run by the user's shell.
     Shell(String),
     Open,
@@ -153,6 +158,8 @@ const COMMANDS: &[(&[&str], &[&str])] = &[
     (&["write"], &["w"]),
     (&["wq", "xit", "exit"], &["x"]),
     (&["export"], &[]),
+    (&["copy"], &[]),
+    (&["feedback"], &["fb"]),
     (&["open"], &[]),
     (&["recent"], &[]),
     (&["edit"], &["e"]),
@@ -249,6 +256,8 @@ fn parse_named(name: &str) -> Option<Command> {
         (_, true) => return None,
         ("write", _) => Command::Write,
         ("export", _) => Command::Export,
+        ("copy", _) => Command::Copy,
+        ("feedback", _) => Command::Feedback,
         ("open", _) => Command::Open,
         ("recent", _) => Command::Recent,
         ("bnext", _) => target(BufferTarget::Next),
@@ -800,6 +809,10 @@ mod tests {
         assert_eq!(parse("wq"), Command::WriteQuit { force: false });
         assert_eq!(parse("x"), Command::WriteQuit { force: false });
         assert_eq!(parse("export"), Command::Export);
+        assert_eq!(parse("copy"), Command::Copy);
+        assert_eq!(parse(" :copy "), Command::Copy);
+        assert_eq!(parse("feedback"), Command::Feedback);
+        assert_eq!(parse("fb"), Command::Feedback);
         assert_eq!(parse("open"), Command::Open);
         assert_eq!(parse("recent"), Command::Recent);
     }

@@ -79,7 +79,8 @@ fn describe(action: Action) -> &'static str {
         Action::ShellOpen => "Shell command",
         Action::Visual => "Visual selection",
         Action::Yank => "Yank: yy block, yis section, y j / k blocks",
-        Action::YankPage => "Yank the whole page",
+        Action::YankPage => "Copy the whole page, led by a link to its file",
+        Action::CopyFeedback => "Copy the feedback, led by a link to its file",
         Action::ZoomIn => "Zoom in",
         Action::ZoomOut => "Zoom out",
         Action::ZoomReset => "Reset zoom",
@@ -193,8 +194,8 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
         what: "The files named on the command line",
     });
     rows.push(Row {
-        keys: ":w  :wq  :export  :q!  :qa".into(),
-        what: "Save / save and send / export / discard / close all",
+        keys: ":w  :wq  :export  :copy  :fb  :q!  :qa".into(),
+        what: "Save / save and send / export / copy page / copy feedback / discard / close all",
     });
     rows.push(Row {
         keys: "Tab, Shift-Tab after :".into(),

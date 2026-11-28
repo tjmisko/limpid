@@ -159,6 +159,16 @@ pub trait PageActions {
         ActionResult::Nothing("no feedback to export".into())
     }
 
+    /// `:feedback` and `F`
+    fn copy_feedback(&mut self) -> ActionResult {
+        ActionResult::Nothing("no feedback to copy".into())
+    }
+
+    /// The file the page shows, linked at the head of a copied page.
+    fn origin(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// `:w`
     fn write(&mut self) -> ActionResult {
         ActionResult::Nothing("nothing to save".into())
@@ -814,9 +824,10 @@ impl Nav {
             }
             Action::Yank if self.visual_anchor.is_some() => self.yank_selection(now_ms, env, io),
             Action::Yank => self.operator = Some(Operator::start_with_count(now_ms, count)),
-            Action::YankPage => {
-                let text = io.actions.yank_document(env.doc).page_text();
-                self.copy(&text, "page", now_ms, io);
+            Action::YankPage => self.copy_page(now_ms, env, io),
+            Action::CopyFeedback => {
+                let result = io.actions.copy_feedback();
+                self.report(result, now_ms, "no feedback to copy");
             }
             Action::Clear if self.fleeting && !self.clear() => self.close_fleeting(out),
             Action::Clear => out.redraw = self.clear(),
@@ -1037,12 +1048,19 @@ impl Nav {
                 self.search_submit(&text, forward, now_ms, env);
                 self.note_jump(from, env);
             }
-            Mode::Command => self.run_command(&text, now_ms, io, out),
+            Mode::Command => self.run_command(&text, now_ms, env, io, out),
             Mode::Page | Mode::Help => {}
         }
     }
 
-    fn run_command(&mut self, line: &str, now_ms: u64, io: &mut Io, out: &mut Outcome) {
+    fn run_command(
+        &mut self,
+        line: &str,
+        now_ms: u64,
+        env: &mut Env,
+        io: &mut Io,
+        out: &mut Outcome,
+    ) {
         match command::parse(line) {
             Command::Empty => {}
             Command::Quit => self.quit(false, now_ms, io, out),
@@ -1050,6 +1068,11 @@ impl Nav {
             Command::Export => {
                 let result = io.actions.export();
                 self.report(result, now_ms, "no feedback to export");
+            }
+            Command::Copy => self.copy_page(now_ms, env, io),
+            Command::Feedback => {
+                let result = io.actions.copy_feedback();
+                self.report(result, now_ms, "no feedback to copy");
             }
             Command::Write => {
                 let result = io.actions.write();
@@ -1263,6 +1286,20 @@ impl Nav {
         self.copy(text, &label, now_ms, io);
     }
 
+    /// `Y` and `:copy`: the page as Markdown, saved comments inline, led by a
+    /// link to its file when it has one.
+    fn copy_page(&mut self, now_ms: u64, env: &mut Env, io: &mut Io) {
+        let text = io.actions.yank_document(env.doc).page_text();
+        if text.trim().is_empty() {
+            return self.flash("nothing to yank", now_ms);
+        }
+        let text = match io.actions.origin() {
+            Some(origin) => format!("{}\n\n{text}", limpid_core::replies::file_link(&origin)),
+            None => text,
+        };
+        self.copy(&text, "page", now_ms, io);
+    }
+
     fn copy(&mut self, text: &str, label: &str, now_ms: u64, io: &mut Io) {
         if text.trim().is_empty() {
             return self.flash("nothing to yank", now_ms);
@@ -1329,9 +1366,21 @@ mod tests {
         fields: bool,
         picked: Vec<FeedbackAction>,
         write_result: Option<ActionResult>,
+        origin: Option<std::path::PathBuf>,
+        feedback_copies: usize,
+        feedback_result: Option<ActionResult>,
     }
 
     impl PageActions for Fake {
+        fn origin(&self) -> Option<std::path::PathBuf> {
+            self.origin.clone()
+        }
+        fn copy_feedback(&mut self) -> ActionResult {
+            self.feedback_copies += 1;
+            self.feedback_result
+                .clone()
+                .unwrap_or(ActionResult::Nothing("no feedback to copy".into()))
+        }
         fn export(&mut self) -> ActionResult {
             self.write_result
                 .clone()
@@ -2479,6 +2528,56 @@ mod tests {
         world.keys(&["y", "i", "s"]);
         assert_eq!(world.clipboard.copied[1], "alpha\n");
         assert_eq!(world.message(), "Yanked section");
+    }
+
+    #[test]
+    fn should_lead_the_copied_page_with_a_link_to_its_file_when_pressing_capital_y() {
+        let mut world = World::new("# T\n\nbody\n", 600.0);
+        world.actions.origin = Some("/notes/my plan.md".into());
+        world.press("shift+y");
+        assert_eq!(
+            world.clipboard.copied,
+            vec!["[/notes/my plan.md](file:///notes/my%20plan.md)\n\n# T\n\nbody\n"]
+        );
+        assert_eq!(world.message(), "Yanked page");
+    }
+
+    #[test]
+    fn should_copy_the_same_text_as_capital_y_when_running_copy() {
+        let mut world = World::new("# T\n\nbody\n", 600.0);
+        world.actions.origin = Some("/notes/plan.md".into());
+        world.press("shift+y");
+        world.press(":");
+        world.typed("copy");
+        let outcome = world.press("enter");
+        assert!(outcome.requests.is_empty());
+        assert_eq!(world.clipboard.copied.len(), 2);
+        assert_eq!(world.clipboard.copied[0], world.clipboard.copied[1]);
+        assert_eq!(world.nav.state(), StateName::Page);
+    }
+
+    #[test]
+    fn should_copy_the_feedback_when_pressing_capital_f_or_running_feedback() {
+        let mut world = World::new("a\n", 600.0);
+        world.actions.feedback_result = Some(ActionResult::Done("Feedback copied".into()));
+        world.press("shift+f");
+        assert_eq!(world.actions.feedback_copies, 1);
+        assert_eq!(world.message(), "Feedback copied");
+        world.press(":");
+        world.typed("feedback");
+        world.press("enter");
+        assert_eq!(world.actions.feedback_copies, 2);
+        assert!(
+            world.clipboard.copied.is_empty(),
+            "the page copies its own feedback"
+        );
+    }
+
+    #[test]
+    fn should_report_when_there_is_no_feedback_to_copy() {
+        let mut world = World::new("a\n", 600.0);
+        world.press("shift+f");
+        assert_eq!(world.message(), "no feedback to copy");
     }
 
     #[test]

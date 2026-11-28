@@ -1572,6 +1572,27 @@ impl Feedback {
         }
     }
 
+    /// Save, then put the saved feedback, led by a link to the original
+    /// file, on the system clipboard.
+    pub fn copy_feedback(&mut self) -> ActionResult {
+        if self.open.is_some() {
+            return ActionResult::Failed("close the editor with :wq before copying".into());
+        }
+        if self.pending.has_unsaved()
+            && let Err(error) = self.save()
+        {
+            return ActionResult::Failed(format!("not saved: {error}"));
+        }
+        let text = match replies::copy_feedback_text(&self.handoff, &self.title) {
+            Ok(text) => text,
+            Err(error) => return ActionResult::Failed(error.to_string()),
+        };
+        if let Err(error) = self.clipboard.copy(&text) {
+            return ActionResult::Failed(format!("not copied: {error}"));
+        }
+        ActionResult::Done("Feedback copied".into())
+    }
+
     pub fn write(&mut self) -> ActionResult {
         if !self.pending.has_unsaved() {
             if self.has_edits() {
@@ -1876,6 +1897,21 @@ impl PageActions for FeedbackHandle {
 
     fn export(&mut self) -> ActionResult {
         self.0.borrow_mut().export()
+    }
+
+    fn copy_feedback(&mut self) -> ActionResult {
+        self.0.borrow_mut().copy_feedback()
+    }
+
+    fn origin(&self) -> Option<std::path::PathBuf> {
+        let feedback = self.0.borrow();
+        Some(
+            feedback
+                .handoff
+                .source
+                .clone()
+                .unwrap_or_else(|| feedback.handoff.path.clone()),
+        )
     }
 
     fn write(&mut self) -> ActionResult {

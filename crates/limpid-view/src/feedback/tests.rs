@@ -2573,3 +2573,95 @@ fn export_write_failure_keeps_feedback_saved_and_skips_hook() {
     assert_eq!(h.fb.saved().unwrap().replies["q1"], "SQLite");
     assert!(!copied.exists());
 }
+
+struct BrokenClipboard;
+
+impl Clipboard for BrokenClipboard {
+    fn copy(&mut self, _text: &str) -> Result<(), String> {
+        Err("no wl-copy".into())
+    }
+}
+
+impl Paste for BrokenClipboard {
+    fn paste(&mut self) -> Result<String, String> {
+        Err("no wl-paste".into())
+    }
+}
+
+#[test]
+fn should_copy_saved_feedback_led_by_a_link_to_the_original_file_when_copying() {
+    for file_backed in [true, false] {
+        let mut h = harness(QUESTIONS, file_backed);
+        h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
+        let paragraph = h.paragraph_src();
+        h.fb.act(FeedbackAction::OpenComment, Some(&paragraph));
+        h.say(EditorEvent::Save("Please expand this. λ".into()));
+        h.say(EditorEvent::Quit { discard: false });
+        let result = h.fb.copy_feedback();
+        assert!(matches!(result, ActionResult::Done(_)), "{result:?}");
+        assert!(!h.fb.has_unsaved(), "copy saves pending feedback first");
+        let copied = h.clipboard.borrow().text.clone();
+        let link = format!("[{}](file://{})\n\n", h.page.display(), h.page.display());
+        assert!(copied.starts_with(&link), "{copied}");
+        assert!(copied.contains("q1: SQLite"), "{copied}");
+        assert!(copied.contains("Please expand this. λ"), "{copied}");
+        assert!(!copied.contains("Original file:"), "{copied}");
+    }
+}
+
+#[test]
+fn should_write_no_file_and_run_no_hook_when_copying() {
+    let mut h = harness(QUESTIONS, true);
+    let hooked = h.dir.join("hooked");
+    h.fb.settings.feedback.export_hook = format!("cat > {}", hooked.display());
+    h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
+    assert!(matches!(h.fb.copy_feedback(), ActionResult::Done(_)));
+    assert!(!h.dir.join("page.md.feedback.md").exists());
+    assert!(!hooked.exists());
+}
+
+#[test]
+fn should_fail_and_leave_the_clipboard_alone_when_there_is_no_feedback_to_copy() {
+    let mut h = harness(QUESTIONS, true);
+    h.clipboard.borrow_mut().text = "earlier".into();
+    let ActionResult::Failed(error) = h.fb.copy_feedback() else {
+        panic!("expected failure")
+    };
+    assert!(error.contains("no feedback to copy"), "{error}");
+    assert_eq!(h.clipboard.borrow().text, "earlier");
+}
+
+#[test]
+fn should_refuse_to_copy_when_the_editor_is_open() {
+    let mut h = harness(QUESTIONS, true);
+    let paragraph = h.paragraph_src();
+    h.fb.act(FeedbackAction::OpenComment, Some(&paragraph));
+    let ActionResult::Failed(error) = h.fb.copy_feedback() else {
+        panic!("expected failure")
+    };
+    assert!(error.contains("before copying"), "{error}");
+    assert_eq!(h.clipboard.borrow().text, "");
+}
+
+#[test]
+fn should_keep_feedback_saved_and_report_the_error_when_the_clipboard_fails() {
+    let mut h = harness(QUESTIONS, true);
+    h.fb.clipboard = Box::new(BrokenClipboard);
+    h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
+    let ActionResult::Failed(error) = h.fb.copy_feedback() else {
+        panic!("expected failure")
+    };
+    assert!(error.contains("not copied: no wl-copy"), "{error}");
+    assert!(!h.fb.has_unsaved());
+    assert_eq!(h.fb.saved().unwrap().replies["q1"], "SQLite");
+}
+
+#[test]
+fn should_refuse_to_copy_without_touching_the_clipboard_when_the_file_changed_on_disk() {
+    let mut h = harness(QUESTIONS, true);
+    h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
+    std::fs::write(&h.page, format!("{QUESTIONS}External change")).unwrap();
+    assert!(matches!(h.fb.copy_feedback(), ActionResult::Failed(_)));
+    assert!(h.fb.has_unsaved());
+    assert_eq!(h.clipboard.borrow().text, "");
+}

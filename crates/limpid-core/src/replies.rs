@@ -1276,6 +1276,49 @@ pub fn export_feedback(
     Ok(path)
 }
 
+/// Saved feedback for the clipboard: a Markdown link to the original file,
+/// then the composed feedback. Nothing is written to disk and no hook runs.
+pub fn copy_feedback_text(request: &Handoff, title: &str) -> Result<String, Box<dyn Error>> {
+    let saved = saved_replies(request)?;
+    if !saved.has_feedback() {
+        return Err("no feedback to copy".into());
+    }
+    let base = request.source.as_ref().unwrap_or(&request.path);
+    Ok(format!(
+        "{}\n\n{}",
+        file_link(base),
+        compose_for_page(request, title, &saved)?,
+    ))
+}
+
+/// A Markdown link to `path`, its text the path itself, for the head of
+/// copied text.
+pub fn file_link(path: &Path) -> String {
+    let text = path
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    format!("[{text}]({})", file_url(path))
+}
+
+/// A `file://` URL for `path`, percent-encoding every byte outside RFC 3986's
+/// unreserved set and `/`, so spaces and brackets cannot break the link.
+fn file_url(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut url = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                url.push(byte as char)
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
 pub fn replies_from_value(value: &serde_json::Value) -> Result<AgentReplies, Box<dyn Error>> {
     let mut replies = AgentReplies::default();
     if let Some(map) = value.get("replies").and_then(serde_json::Value::as_object) {
@@ -1552,6 +1595,27 @@ mod tests {
     use crate::transport::Scheme;
     #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn should_percent_encode_spaces_brackets_and_unicode_when_building_a_file_url() {
+        assert_eq!(
+            file_url(Path::new("/a/b-c_d.e~f.md")),
+            "file:///a/b-c_d.e~f.md"
+        );
+        assert_eq!(
+            file_url(Path::new("/my notes/[draft] (1).md")),
+            "file:///my%20notes/%5Bdraft%5D%20%281%29.md"
+        );
+        assert_eq!(file_url(Path::new("/café.md")), "file:///caf%C3%A9.md");
+    }
+
+    #[test]
+    fn should_escape_brackets_in_the_link_text_when_linking_a_file() {
+        assert_eq!(
+            file_link(Path::new("/a/[draft].md")),
+            "[/a/\\[draft\\].md](file:///a/%5Bdraft%5D.md)"
+        );
+    }
 
     #[test]
     fn block_replacement_checks_utf8_ranges_and_rejects_a_changed_revision() {
