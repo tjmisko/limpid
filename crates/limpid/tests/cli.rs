@@ -578,6 +578,7 @@ fn opening_markdown_starts_the_view_and_its_socket_when_a_display_exists() {
         .env(limpid_platform::dirs::RUNTIME_DIR, &runtime)
         .env(limpid_platform::dirs::CACHE_HOME, &runtime)
         .env(limpid_platform::dirs::CONFIG_HOME, &runtime)
+        .env(limpid_platform::dirs::DATA_HOME, &runtime)
         .env("LIMPID_WINDOW_CLASS", "limpid-test")
         .output()
         .unwrap();
