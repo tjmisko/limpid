@@ -1,7 +1,7 @@
 use limpid_core::{
     doc::{self, Block, BlockKind},
     paths::Paths,
-    replies::{self, Delivery},
+    replies::{self, CheckedDelivery},
     transport::{Handoff, Scheme},
 };
 use limpid_platform::ipc;
@@ -287,10 +287,23 @@ fn close(page: &mut Page) -> Result<(), Box<dyn Error>> {
         Some(dir) => limpid_core::settings::Settings::load_from(&dir)?,
         None => limpid_core::settings::Settings::default(),
     };
-    match replies::deliver_changed_with(&page.request, &page.title, &settings.reply.command)? {
-        Delivery::Sent => println!("Sent"),
-        Delivery::Unchanged => println!("already delivered"),
-        Delivery::NoFeedback => println!("no feedback to send"),
+    let checked = replies::deliver_changed_logged(
+        &page.paths,
+        &page.request,
+        &page.title,
+        &settings.reply.command,
+        limpid_core::transport::FEEDBACK_TIMEOUT,
+    )?;
+    match checked {
+        CheckedDelivery::NoFeedback => println!("no feedback to send"),
+        CheckedDelivery::Unchanged => println!("already delivered"),
+        CheckedDelivery::Attempted(report) if report.delivered() => println!("Sent"),
+        CheckedDelivery::Attempted(report) => {
+            return Err(report
+                .error
+                .unwrap_or_else(|| "feedback was not delivered".into())
+                .into());
+        }
     }
     Ok(())
 }

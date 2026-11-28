@@ -58,6 +58,11 @@ pub trait Page {
     fn focus_lost(&mut self) {}
     // The window was asked to close; save and send what is left first.
     fn close_requested(&mut self) {}
+    /// `:wq` closed the page: save and send, even where a plain close would
+    /// keep the feedback on disk (after a send that failed).
+    fn write_and_close_requested(&mut self) {
+        self.close_requested();
+    }
     /// Whether the page asked for its window to close.
     fn closing(&self) -> bool {
         false

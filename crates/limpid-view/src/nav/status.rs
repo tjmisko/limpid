@@ -4,8 +4,9 @@
 use crate::{
     paint::{Canvas, Rect},
     text::{Fonts, TextBlock, TextStyle},
-    theme::Theme,
+    theme::{Color, Theme},
 };
+use limpid_core::transport::Scheme;
 
 /// How long a flash stays up unless configured otherwise.
 pub const DEFAULT_FLASH_MS: u64 = 1600;
@@ -81,6 +82,23 @@ pub struct Prompt {
     pub placeholder: &'static str,
 }
 
+/// How a [`Notice`] is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeTone {
+    /// Work under way, as a send waiting for the agent.
+    Busy,
+    /// Something the user must know about until it is resolved.
+    Error,
+}
+
+/// A short state the page holds until it changes, unlike a flash that the
+/// next message replaces: `sending…`, `disconnected from agent session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub tone: NoticeTone,
+}
+
 /// Everything the bar shows for one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusView {
@@ -89,6 +107,8 @@ pub struct StatusView {
     pub prompt: Option<Prompt>,
     /// Right-aligned: the active search, or keys typed so far.
     pub right: String,
+    /// Shown left of `right` for as long as the page holds it.
+    pub notice: Option<Notice>,
 }
 
 /// Height of the bar in device pixels.
@@ -103,6 +123,15 @@ pub fn height(theme: &Theme, scale: f32) -> f32 {
 
 fn font_size(theme: &Theme) -> f32 {
     (theme.font_size * 0.8).round().max(8.0)
+}
+
+/// A muted red for errors, readable on either scheme's surface.
+fn notice_color(theme: &Theme, tone: NoticeTone) -> Color {
+    match (tone, theme.scheme) {
+        (NoticeTone::Busy, _) => theme.muted,
+        (NoticeTone::Error, Scheme::Dark) => Color::rgb(0xd9, 0x8a, 0x8a),
+        (NoticeTone::Error, Scheme::Light) => Color::rgb(0xa8, 0x44, 0x42),
+    }
 }
 
 fn text_width(block: &TextBlock) -> f32 {
@@ -171,6 +200,20 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     let right_left = right
         .as_ref()
         .map_or(width, |block| width - pad - text_width(block));
+    let notice = view.notice.as_ref().map(|notice| {
+        let color = notice_color(theme, notice.tone);
+        let block = shape(fonts, theme, scale, &notice.text, TextStyle::mono(color));
+        (block, color)
+    });
+    let notice_left = notice.as_ref().map_or(right_left, |(block, _)| {
+        let gap = if right.is_some() { 14.0 * scale } else { 0.0 };
+        let edge = if right.is_some() {
+            right_left
+        } else {
+            width - pad
+        };
+        edge - gap - text_width(block)
+    });
 
     if let Some(prompt) = &view.prompt {
         let line = format!("{}{}", prompt.sigil, prompt.text);
@@ -187,7 +230,7 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
             );
             canvas.draw_text(fonts, &hint, caret_x, text_y, theme.faint);
         }
-        caret_x = caret_x.min(right_left - size * 0.6);
+        caret_x = caret_x.min(notice_left - size * 0.6);
         canvas.fill_rect(
             Rect::new(
                 caret_x,
@@ -208,6 +251,9 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
         canvas.draw_text(fonts, &message, x, text_y, theme.ink);
     }
 
+    if let Some((notice, color)) = notice {
+        canvas.draw_text(fonts, &notice, notice_left, text_y, color);
+    }
     if let Some(right) = right {
         canvas.draw_text(fonts, &right, right_left, text_y, theme.muted);
     }
@@ -270,7 +316,53 @@ mod tests {
             message: "hello".into(),
             prompt: None,
             right: "[1/3]".into(),
+            notice: None,
         }
+    }
+
+    fn painted(theme: &Theme, view: &StatusView) -> Vec<u32> {
+        let (width, canvas_height) = (600u32, 120u32);
+        let mut pixels = vec![0u32; (width * canvas_height) as usize];
+        paint(
+            &mut Canvas::new(&mut pixels, width, canvas_height),
+            &mut Fonts::new(),
+            theme,
+            1.0,
+            view,
+        );
+        pixels
+    }
+
+    #[test]
+    fn should_paint_a_notice_in_its_own_colour_when_the_page_holds_one() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let plain = view(StateName::Page);
+            let mut with_notice = plain.clone();
+            with_notice.notice = Some(Notice {
+                text: "disconnected from agent session".into(),
+                tone: NoticeTone::Error,
+            });
+            let without = painted(&theme, &plain);
+            let with = painted(&theme, &with_notice);
+            assert_ne!(with, without, "the notice is drawn");
+            let error = notice_color(&theme, NoticeTone::Error);
+            assert_ne!(error, theme.ink);
+            assert_ne!(error, theme.muted);
+        }
+    }
+
+    #[test]
+    fn should_paint_a_notice_alone_when_nothing_else_is_on_the_right() {
+        let theme = Theme::dark();
+        let mut lone = view(StateName::Page);
+        lone.message.clear();
+        lone.right.clear();
+        let blank = painted(&theme, &lone);
+        lone.notice = Some(Notice {
+            text: "sending…".into(),
+            tone: NoticeTone::Busy,
+        });
+        assert_ne!(painted(&theme, &lone), blank);
     }
 
     #[test]

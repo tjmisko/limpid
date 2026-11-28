@@ -488,6 +488,7 @@ impl Nav {
             message: self.status.current(now_ms).unwrap_or("").to_owned(),
             prompt: None,
             right,
+            notice: None,
         }
     }
 

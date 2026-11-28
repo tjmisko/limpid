@@ -790,6 +790,21 @@ mod sending {
 
     const PAGE: &str = "# Plan\n\n## Questions\n\n1. Which store?\n   - SQLite\n   - Postgres\n";
 
+    /// Tick the buffers as the window does while a send runs on its worker,
+    /// then reap. Returns whether any buffer went.
+    fn reap_after_sends(buffers: &mut Buffers) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while buffers.pages_mut().any(|page| page.wants_ticks()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a send never answered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            buffers.tick(std::time::Instant::now());
+        }
+        buffers.reap()
+    }
+
     struct Flag(Rc<Cell<bool>>);
 
     impl Closer for Flag {
@@ -919,7 +934,7 @@ mod sending {
         let agent = agent("live", Some("Postgres"));
         let mut buffers = Buffers::new(agent.open(None));
         buffers.quit(false, false);
-        assert!(buffers.reap(), "the window closes");
+        assert!(reap_after_sends(&mut buffers), "the window closes");
         assert!(buffers.is_empty());
         let frames = agent.frames();
         assert_eq!(frames.len(), 1, "sent once: {frames:?}");
@@ -954,7 +969,7 @@ mod sending {
         let agent = agent("force", Some("Postgres"));
         let mut buffers = Buffers::new(agent.open(Some(1)));
         buffers.quit(true, false);
-        assert!(buffers.reap(), "the window closes");
+        assert!(reap_after_sends(&mut buffers), "the window closes");
         let frames = agent.frames();
         assert_eq!(frames.len(), 1, "{frames:?}");
         assert!(frames[0].contains("Postgres"), "saved: {}", frames[0]);
@@ -969,14 +984,14 @@ mod sending {
         assert!(!buffers.current().modified(), ":w clears modified");
         assert!(agent.frames().is_empty(), ":w never sends");
         buffers.quit(false, false);
-        assert!(buffers.reap());
+        assert!(reap_after_sends(&mut buffers));
         let frames = agent.frames();
         assert_eq!(frames.len(), 1);
         assert!(frames[0].contains("Postgres"), "{}", frames[0]);
     }
 
     #[test]
-    fn should_close_say_not_sent_and_keep_feedback_on_disk_when_the_session_is_gone() {
+    fn should_stay_open_then_close_unsent_with_feedback_on_disk_when_the_session_is_gone() {
         let agent = agent("gone", Some("Postgres"));
         // The session went away, and the fallback command fails too.
         std::fs::remove_file(agent.dir.join("agent.sock")).unwrap();
@@ -985,8 +1000,15 @@ mod sending {
         let (other, other_log) = fake("other", "/nowhere/other.md");
         buffers.push(other);
         buffers.delete(None, false).unwrap();
-        assert!(buffers.reap());
-        assert_eq!(buffers.ids(), vec![2], "the page closed anyway");
+        assert!(
+            !reap_after_sends(&mut buffers),
+            "the failed send keeps it open"
+        );
+        assert_eq!(buffers.ids(), vec![1, 2]);
+        // Closing again does not try again: the feedback stays on disk.
+        buffers.delete(None, false).unwrap();
+        assert!(reap_after_sends(&mut buffers));
+        assert_eq!(buffers.ids(), vec![2], "the page closed unsent");
         let messages = other_log.borrow().messages.clone();
         assert!(
             messages

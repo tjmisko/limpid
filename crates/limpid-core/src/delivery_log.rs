@@ -25,6 +25,9 @@ pub const KEEP_LINES: usize = 5000;
 /// above [`TRIM_ABOVE_BYTES`] and make every append trim again.
 const KEEP_BYTES: usize = 1024 * 1024;
 pub const LAST_DELIVERY: &str = "last_delivery";
+/// When delivery recording started on this machine: an RFC 3339 time written
+/// once. Feedback saved before it predates the log, and `unsent` hides it.
+pub const SINCE_FILE: &str = "deliveries.since";
 
 /// One line of the delivery log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +57,53 @@ pub fn log_path(paths: &Paths) -> Option<PathBuf> {
     Some(paths.data_dir()?.join(LOG_FILE))
 }
 
+pub fn since_path(paths: &Paths) -> Option<PathBuf> {
+    Some(paths.data_dir()?.join(SINCE_FILE))
+}
+
+/// The time delivery recording started, from [`SINCE_FILE`]. Writes the
+/// current time there the first time it is asked for. A file that cannot be
+/// read as a time counts as the epoch, so nothing is hidden.
+pub fn recording_since(paths: &Paths) -> Result<SystemTime, String> {
+    let path = since_path(paths).ok_or("a data directory is required for the delivery log")?;
+    let describe = |error: io::Error| format!("{}: {error}", path.display());
+    if let Some(since) = read_since(&path).map_err(describe)? {
+        return Ok(since);
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
+    fs::create_dir_all(directory).map_err(describe)?;
+    let now = SystemTime::now();
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path);
+    match created {
+        Ok(mut file) => {
+            file.write_all(format!("{}\n", utc_timestamp(now)).as_bytes())
+                .map_err(describe)?;
+            // The file keeps whole seconds; answer what a later read will.
+            Ok(parse_utc_timestamp(&utc_timestamp(now)).unwrap_or(now))
+        }
+        // Another process wrote it first: its time stands.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(read_since(&path)
+            .map_err(describe)?
+            .unwrap_or(SystemTime::UNIX_EPOCH)),
+        Err(error) => Err(describe(error)),
+    }
+}
+
+fn read_since(path: &Path) -> io::Result<Option<SystemTime>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(
+            parse_utc_timestamp(text.trim()).unwrap_or(SystemTime::UNIX_EPOCH),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn socket_label(outcome: Option<&FeedbackOutcome>) -> &'static str {
     match outcome {
         None => "absent",
@@ -70,6 +120,9 @@ pub fn record_attempt(
     request: &Handoff,
     report: &DeliveryReport,
 ) -> Result<(), String> {
+    if let Err(error) = recording_since(paths) {
+        eprintln!("limpid: could not note when delivery recording started: {error}");
+    }
     let at = utc_timestamp(SystemTime::now());
     let meta = replies::page_meta(request).unwrap_or(serde_json::Value::Null);
     let text = |key: &str| {
@@ -221,7 +274,11 @@ pub struct UnsentPage {
 
 /// Every agent page in `cache` with feedback that differs from its
 /// `delivered_hash`, newest feedback first. Unreadable pages are skipped.
-pub fn unsent_pages(cache: &Path) -> io::Result<Vec<UnsentPage>> {
+///
+/// With `since`, a page is listed only when a delivery of it was attempted
+/// (it has `last_delivery`) or its feedback was saved at or after `since`:
+/// older feedback predates delivery recording. `None` lists every page.
+pub fn unsent_pages(cache: &Path, since: Option<SystemTime>) -> io::Result<Vec<UnsentPage>> {
     let mut unsent = Vec::new();
     for entry in fs::read_dir(cache)?.flatten() {
         let meta_path = entry.path();
@@ -232,9 +289,14 @@ pub fn unsent_pages(cache: &Path) -> io::Result<Vec<UnsentPage>> {
             continue;
         };
         let markdown = meta_path.with_file_name(format!("{stem}.md"));
-        if let Some((modified, page)) = unsent_page(&meta_path, &markdown) {
-            unsent.push((modified, page));
+        let Some((saved_at, page)) = unsent_page(&meta_path, &markdown) else {
+            continue;
+        };
+        let predates_recording = since.is_some_and(|since| saved_at < since);
+        if predates_recording && page.last_delivery.is_none() {
+            continue;
         }
+        unsent.push((saved_at, page));
     }
     unsent.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     Ok(unsent.into_iter().map(|(_, page)| page).collect())
@@ -303,6 +365,54 @@ pub fn utc_timestamp(time: SystemTime) -> String {
         of_day / 60 % 60,
         of_day % 60
     )
+}
+
+/// The time [`utc_timestamp`] wrote: `YYYY-MM-DDTHH:MM:SSZ`, optionally with
+/// fractional seconds, which are dropped. `None` for anything else.
+pub fn parse_utc_timestamp(text: &str) -> Option<SystemTime> {
+    let text = text.strip_suffix('Z')?;
+    let (date, time) = text.split_once('T')?;
+    let time = time.split_once('.').map_or(time, |(whole, _)| whole);
+    let number = |part: &str, digits: usize| -> Option<u64> {
+        if part.len() != digits || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let mut date_parts = date.split('-');
+    let year = number(date_parts.next()?, 4)?;
+    let month = number(date_parts.next()?, 2)?;
+    let day = number(date_parts.next()?, 2)?;
+    let mut time_parts = time.split(':');
+    let hour = number(time_parts.next()?, 2)?;
+    let minute = number(time_parts.next()?, 2)?;
+    let second = number(time_parts.next()?, 2)?;
+    if date_parts.next().is_some() || time_parts.next().is_some() {
+        return None;
+    }
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let days = u64::try_from(days_from_civil(year as i64, month as u32, day as u32)).ok()?;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+}
+
+/// A proleptic Gregorian date to days since 1970-01-01 (Howard Hinnant's
+/// `days_from_civil`), the inverse of [`civil_from_days`].
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_index = i64::from(if month > 2 { month - 3 } else { month + 9 });
+    let day_of_year = (153 * month_index + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
@@ -411,6 +521,149 @@ mod tests {
         assert_eq!(utc_timestamp(at(0)), "1970-01-01T00:00:00Z");
         assert_eq!(utc_timestamp(at(951_782_400)), "2000-02-29T00:00:00Z");
         assert_eq!(utc_timestamp(at(1_795_900_000)), "2026-11-28T21:06:40Z");
+    }
+
+    /// Moves the page's saved feedback back to `at`, as if saved then.
+    fn age_feedback(request: &Handoff, at: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(replies::sidecar_path(&request.path))
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    fn days_ago(days: u64) -> SystemTime {
+        SystemTime::now() - std::time::Duration::from_secs(days * 86_400)
+    }
+
+    #[test]
+    fn should_parse_the_timestamps_it_writes_when_reading_them_back() {
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_795_900_000);
+        assert_eq!(parse_utc_timestamp(&utc_timestamp(at)), Some(at));
+        assert_eq!(
+            parse_utc_timestamp("2000-02-29T00:00:00.250Z"),
+            Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(951_782_400))
+        );
+        for bad in [
+            "",
+            "2026-11-28",
+            "2026-11-28T21:04:11",
+            "2026-13-01T00:00:00Z",
+            "2026-11-28T24:00:00Z",
+            "26-11-28T21:04:11Z",
+            "2026-11-28T21:04:11+00:00",
+            "2026-11-28T21:04:11:09Z",
+            "1969-12-31T23:59:59Z",
+        ] {
+            assert_eq!(parse_utc_timestamp(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn should_hide_pages_with_old_feedback_and_no_delivery_attempt_when_listing_unsent() {
+        let directory = TestDir::new("cutoff");
+        let cutoff = days_ago(3);
+        let old_untried = agent_page(&directory.0, "claude-old", Some("old"));
+        age_feedback(&old_untried, days_ago(30));
+        let old_tried = agent_page(&directory.0, "claude-tried", Some("tried"));
+        write_last_delivery(
+            &old_tried,
+            &LastDelivery {
+                at: "2026-11-01T00:00:00Z".into(),
+                via: DeliveryVia::None,
+                error: Some("reply command: gone".into()),
+            },
+        )
+        .unwrap();
+        age_feedback(&old_tried, days_ago(30));
+        agent_page(&directory.0, "claude-new", Some("new"));
+
+        let listed: Vec<PathBuf> = unsent_pages(&directory.0, Some(cutoff))
+            .unwrap()
+            .into_iter()
+            .map(|page| page.page)
+            .collect();
+
+        assert_eq!(
+            listed,
+            [
+                directory.0.join("claude-new.html"),
+                directory.0.join("claude-tried.html"),
+            ],
+            "new feedback and pages with a delivery attempt stay, newest first"
+        );
+    }
+
+    #[test]
+    fn should_list_old_pages_when_all_is_given() {
+        let directory = TestDir::new("all");
+        let old = agent_page(&directory.0, "claude-old", Some("old"));
+        age_feedback(&old, days_ago(400));
+
+        let unsent = unsent_pages(&directory.0, None).unwrap();
+
+        assert_eq!(unsent.len(), 1);
+        assert_eq!(unsent[0].page, directory.0.join("claude-old.html"));
+    }
+
+    #[test]
+    fn should_write_the_cutoff_once_when_it_is_absent() {
+        let directory = TestDir::new("since");
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+        let path = since_path(&paths).unwrap();
+        assert!(!path.exists());
+
+        let first = recording_since(&paths).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(parse_utc_timestamp(written.trim()), Some(first));
+        let earlier = "2026-11-25T00:00:00Z\n";
+        fs::write(&path, earlier).unwrap();
+        let second = recording_since(&paths).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            earlier,
+            "never rewritten"
+        );
+        assert_eq!(parse_utc_timestamp(earlier.trim()), Some(second));
+    }
+
+    #[test]
+    fn should_write_the_cutoff_on_the_first_log_append_when_it_is_absent() {
+        let directory = TestDir::new("since-append");
+        let request = agent_page(&directory.0, "claude-a", Some("yes"));
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+        let report = DeliveryReport {
+            via: DeliveryVia::Pane,
+            socket_outcome: None,
+            error: None,
+            feedback_hash: "hash".into(),
+        };
+
+        record_attempt(&paths, &request, &report).unwrap();
+
+        let written = fs::read_to_string(since_path(&paths).unwrap()).unwrap();
+        assert!(parse_utc_timestamp(written.trim()).is_some(), "{written}");
+    }
+
+    #[test]
+    fn should_hide_nothing_when_the_cutoff_file_is_unreadable_as_a_time() {
+        let directory = TestDir::new("since-garbage");
+        let paths = Paths {
+            data: Some(directory.0.join("data")),
+            ..Paths::default()
+        };
+        fs::create_dir_all(paths.data_dir().unwrap()).unwrap();
+        fs::write(since_path(&paths).unwrap(), "yesterday-ish\n").unwrap();
+
+        assert_eq!(recording_since(&paths).unwrap(), SystemTime::UNIX_EPOCH);
     }
 
     #[test]
@@ -566,7 +819,7 @@ mod tests {
         )
         .unwrap();
 
-        let unsent = unsent_pages(&directory.0).unwrap();
+        let unsent = unsent_pages(&directory.0, None).unwrap();
 
         assert_eq!(unsent.len(), 1, "a page without feedback is not unsent");
         assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
@@ -588,7 +841,7 @@ mod tests {
         let sent = send(&request, "cat > /dev/null");
 
         assert!(matches!(sent, CheckedDelivery::Attempted(report) if report.delivered()));
-        assert!(unsent_pages(&directory.0).unwrap().is_empty());
+        assert!(unsent_pages(&directory.0, None).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -601,7 +854,7 @@ mod tests {
         saved.replies.insert("q1".into(), "no, actually".into());
         saved.save(&replies::sidecar_path(&request.path)).unwrap();
 
-        let unsent = unsent_pages(&directory.0).unwrap();
+        let unsent = unsent_pages(&directory.0, None).unwrap();
 
         assert_eq!(unsent.len(), 1);
         assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));

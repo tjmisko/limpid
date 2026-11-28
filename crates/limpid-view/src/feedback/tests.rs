@@ -164,9 +164,15 @@ fn harness_with(name: &str, source: &str, file_backed: bool, settings: &str) -> 
         }) as Box<dyn EditorPort>)
     });
     let clipboard = Rc::new(RefCell::new(FakeClipboard::default()));
+    // The delivery log goes under the scratch directory, never the user's.
+    let paths = limpid_core::paths::Paths {
+        data: Some(dir.join("data")),
+        ..limpid_core::paths::Paths::default()
+    };
     let mut fb = Feedback::new(handoff, "Plan".into(), &settings)
         .with_spawner(spawner)
-        .with_clipboard(Box::new(ClipboardHandle(clipboard.clone())));
+        .with_clipboard(Box::new(ClipboardHandle(clipboard.clone())))
+        .with_paths(paths);
     let doc = parse(source, Mode::File, &settings);
     fb.index_document(&doc.blocks, &doc.source);
     fb.overlay(&doc.blocks);
@@ -308,6 +314,43 @@ impl Harness {
     fn say(&mut self, event: EditorEvent) {
         self.script.borrow_mut().events.push_back(event);
         self.fb.tick(Instant::now());
+    }
+
+    /// Tick as the window would until the send on the worker has answered.
+    fn wait_for_send(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.fb.push_in_flight() {
+            assert!(Instant::now() < deadline, "the send never answered");
+            std::thread::sleep(Duration::from_millis(5));
+            self.fb.tick(Instant::now());
+        }
+    }
+
+    /// Point the page's meta at the agent listener `socket`, as `/read` does.
+    fn point_at_socket(&self, socket: &std::path::Path) {
+        std::fs::write(
+            self.page.with_extension("meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "agent": "claude", "session_id": "session-1", "turn_spec": "0",
+                "title": "Plan", "feedback_sock": socket,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The lines of the delivery log, parsed.
+    fn delivery_log(&self) -> Vec<serde_json::Value> {
+        let log = self
+            .dir
+            .join("data")
+            .join("limpid")
+            .join(limpid_core::delivery_log::LOG_FILE);
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     fn reload(&mut self) {
@@ -1264,7 +1307,10 @@ fn should_save_and_deliver_when_writing_and_sending() {
     let mut h = harness_with("send", QUESTIONS, false, &settings);
     h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
     let result = h.fb.write_and_send();
-    assert_eq!(result, ActionResult::Done("Sent".into()));
+    assert_eq!(result, ActionResult::Pending(String::new()));
+    h.wait_for_send();
+    assert_eq!(h.fb.take_flashes(), ["Sent"]);
+    assert!(h.fb.take_close(), "a delivered page closes");
     let message = std::fs::read_to_string(&delivered).unwrap();
     assert!(message.starts_with("re: Plan"), "{message}");
     assert!(message.contains("q1: Postgres"), "{message}");
@@ -1295,8 +1341,12 @@ fn should_save_and_send_once_when_the_page_closes() {
     let settings = format!("[reply]\ncommand = \"cat >> '{}'\"\n", delivered.display());
     let mut h = harness_with("close-send-page", QUESTIONS, false, &settings);
     h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
-    assert_eq!(h.fb.close(), ActionResult::Done("Sent".into()));
+    assert_eq!(h.fb.close(), ActionResult::Pending(String::new()));
     assert!(matches!(h.fb.close(), ActionResult::Pending(_)));
+    h.wait_for_send();
+    assert!(h.fb.take_close());
+    assert!(matches!(h.fb.close(), ActionResult::Pending(_)));
+    assert!(!h.fb.push_in_flight(), "closing again sends nothing");
     let message = std::fs::read_to_string(&delivered).unwrap();
     assert_eq!(message.matches("re: Plan").count(), 1);
     assert!(message.contains("q1: Postgres"));
@@ -1343,6 +1393,7 @@ fn should_write_the_open_box_before_closing() {
     );
     assert!(!delivered.exists(), "nothing is sent before the save");
     h.say(EditorEvent::Save("Because the test says so.".into()));
+    h.wait_for_send();
     assert!(h.fb.take_close(), "the page closes once the box is saved");
     let message = std::fs::read_to_string(&delivered).unwrap();
     assert!(
@@ -1352,24 +1403,217 @@ fn should_write_the_open_box_before_closing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
-fn should_close_and_keep_the_feedback_saved_when_delivery_fails() {
-    let mut h = harness_with("fail", QUESTIONS, false, "[reply]\ncommand = \"exit 3\"\n");
+fn should_keep_the_page_open_with_disconnected_from_agent_session_when_socket_and_pane_both_fail() {
+    // Reading stdin first keeps the write from racing the exit (EPIPE).
+    let settings = "[reply]\ncommand = \"cat > /dev/null; exit 3\"\n";
+    let mut h = harness_with("fail", QUESTIONS, false, settings);
+    h.point_at_socket(&h.dir.join("gone.sock"));
     h.fb.act(FeedbackAction::PickOption(1), Some(&h.field_src("q1")));
-    let result = h.fb.close();
-    // No live session: the page closes anyway, and says it was not sent.
-    let ActionResult::Done(message) = result else {
-        panic!("expected the page to close, got {result:?}");
-    };
-    assert!(message.starts_with("Not sent, kept on disk"), "{message}");
+
+    assert_eq!(h.fb.write_and_send(), ActionResult::Pending(String::new()));
+    assert_eq!(h.fb.notice().unwrap().text, "sending…");
+    h.wait_for_send();
+
+    assert!(!h.fb.take_close(), "the page stays open");
+    let notice = h.fb.notice().unwrap();
+    assert_eq!(notice.text, "disconnected from agent session");
+    assert_eq!(notice.tone, NoticeTone::Error);
+    let flashes = h.fb.take_flashes();
+    assert!(
+        flashes
+            .iter()
+            .any(|flash| flash.starts_with("Not sent, kept on disk")),
+        "{flashes:?}"
+    );
+    h.fb.tick(Instant::now());
+    assert!(h.fb.notice().is_some(), "the notice outlives the next tick");
     let saved = limpid_core::replies::saved_replies(&h.fb.handoff().clone()).unwrap();
     assert!(saved.has_feedback(), "recover and a reopen still find it");
     assert!(
         limpid_core::replies::feedback_changed(h.fb.handoff()).unwrap(),
         "nothing was recorded as delivered"
     );
-    assert!(limpid_core::replies::sidecar_path(&h.page).exists());
     assert!(!h.fb.has_unsaved(), "the save went through");
+    let log = h.delivery_log();
+    assert_eq!(log.len(), 1, "the attempt is logged once");
+    assert_eq!(log[0]["via"], "none");
+    assert_eq!(log[0]["socket"], "not_delivered");
+}
+
+#[cfg(unix)]
+#[test]
+fn should_close_the_page_and_record_delivery_when_the_pane_fallback_succeeds() {
+    let dir = scratch("pane-fallback");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut h = harness_with("pane-fallback-page", QUESTIONS, false, &settings);
+    h.point_at_socket(&h.dir.join("gone.sock"));
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+
+    assert_eq!(h.fb.write_and_send(), ActionResult::Pending(String::new()));
+    h.wait_for_send();
+
+    assert!(h.fb.take_close(), "a delivered page closes");
+    assert_eq!(h.fb.notice(), None);
+    assert!(
+        std::fs::read_to_string(&delivered)
+            .unwrap()
+            .contains("q1: Postgres")
+    );
+    assert!(
+        !limpid_core::replies::feedback_changed(h.fb.handoff()).unwrap(),
+        "the delivery is recorded"
+    );
+    let log = h.delivery_log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["via"], "pane");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An agent listener that takes one frame and holds its answer until
+/// released (or a few seconds pass), then accepts it.
+#[cfg(unix)]
+fn held_listener(socket: &std::path::Path) -> (Sender<()>, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let (release, released) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut frame = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut frame)
+            .unwrap();
+        let _ = released.recv_timeout(Duration::from_secs(8));
+        stream.write_all(b"{\"ok\":true}\n").unwrap();
+        frame
+    });
+    (release, server)
+}
+
+#[cfg(unix)]
+#[test]
+fn should_not_block_the_event_loop_while_a_send_waits_for_the_agent() {
+    let dir = scratch("held-send");
+    let delivered = dir.join("delivered.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut h = harness_with("held-send-page", QUESTIONS, false, &settings);
+    let socket = h.dir.join("agent.sock");
+    h.point_at_socket(&socket);
+    let (release, server) = held_listener(&socket);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+
+    let started = Instant::now();
+    assert_eq!(h.fb.write_and_send(), ActionResult::Pending(String::new()));
+    for _ in 0..20 {
+        h.fb.tick(Instant::now());
+        h.fb.act(FeedbackAction::FirstUnanswered, None);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "keys and ticks answered at once, took {:?}",
+        started.elapsed()
+    );
+    assert!(h.fb.push_in_flight(), "the agent has not answered yet");
+    assert!(
+        h.fb.wants_ticks(),
+        "the window keeps polling for the answer"
+    );
+    assert_eq!(h.fb.notice().unwrap().text, "sending…");
+    assert!(!h.fb.take_close());
+
+    release.send(()).unwrap();
+    h.wait_for_send();
+    let frame = server.join().unwrap();
+
+    assert!(frame.contains("Postgres"), "{frame}");
+    assert!(h.fb.take_close(), "the agent accepted: the page closes");
+    assert!(!delivered.exists(), "the socket took it; no pane fallback");
+    assert_eq!(h.delivery_log()[0]["via"], "socket");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn should_answer_already_sending_to_a_second_wq_while_one_is_in_flight() {
+    let mut h = harness_with("second-wq", QUESTIONS, false, "");
+    let socket = h.dir.join("agent.sock");
+    h.point_at_socket(&socket);
+    let (release, server) = held_listener(&socket);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+
+    assert_eq!(h.fb.write_and_send(), ActionResult::Pending(String::new()));
+    assert_eq!(
+        h.fb.write_and_send(),
+        ActionResult::Pending("already sending".into())
+    );
+    assert_eq!(
+        h.fb.close(),
+        ActionResult::Pending("already sending".into())
+    );
+
+    release.send(()).unwrap();
+    h.wait_for_send();
+    server.join().unwrap();
+    assert!(h.fb.take_close());
+    assert_eq!(h.delivery_log().len(), 1, "one send, one attempt");
+}
+
+#[cfg(unix)]
+#[test]
+fn should_clear_the_disconnected_error_when_a_later_wq_is_delivered() {
+    let settings = "[reply]\ncommand = \"cat > /dev/null; exit 3\"\n";
+    let mut h = harness_with("retry", QUESTIONS, false, settings);
+    let socket = h.dir.join("agent.sock");
+    h.point_at_socket(&socket);
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+    h.fb.write_and_send();
+    h.wait_for_send();
+    assert!(h.fb.notice().is_some(), "the first send reached no agent");
+    assert!(!h.fb.take_close());
+
+    // The agent's listener comes back.
+    let (release, server) = held_listener(&socket);
+    release.send(()).unwrap();
+    assert_eq!(h.fb.write_and_send(), ActionResult::Pending(String::new()));
+    h.wait_for_send();
+    server.join().unwrap();
+
+    assert_eq!(h.fb.notice(), None, "the error is gone");
+    assert!(h.fb.take_close(), "delivered: the page closes");
+    assert!(!limpid_core::replies::feedback_changed(h.fb.handoff()).unwrap());
+    let log = h.delivery_log();
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        (&log[0]["via"], &log[1]["via"]),
+        (&"none".into(), &"socket".into())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn should_close_without_sending_when_q_follows_a_failed_send() {
+    let settings = "[reply]\ncommand = \"cat > /dev/null; exit 3\"\n";
+    let mut h = harness_with("quit-after-fail", QUESTIONS, false, settings);
+    h.point_at_socket(&h.dir.join("gone.sock"));
+    h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
+    h.fb.write_and_send();
+    h.wait_for_send();
+    assert!(h.fb.notice().is_some());
+
+    assert_eq!(
+        h.fb.close(),
+        ActionResult::Done("Not sent, kept on disk".into())
+    );
+
+    assert!(!h.fb.push_in_flight(), "no second attempt");
+    assert_eq!(h.delivery_log().len(), 1);
+    assert!(limpid_core::replies::sidecar_path(&h.page).exists());
+    assert!(
+        limpid_core::replies::feedback_changed(h.fb.handoff()).unwrap(),
+        "the feedback stays on disk, undelivered"
+    );
 }
 
 #[test]

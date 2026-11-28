@@ -27,7 +27,11 @@ pub fn act_as_window(page: &mut DocPage) {
             page.show_message(UNSAVED_REFUSAL.into());
             continue;
         }
-        page.close_requested();
+        if write {
+            page.write_and_close_requested();
+        } else {
+            page.close_requested();
+        }
     }
 }
 

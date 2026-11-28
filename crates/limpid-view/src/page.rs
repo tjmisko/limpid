@@ -1535,7 +1535,11 @@ impl Page for DocPage {
     }
 
     fn close_requested(&mut self) {
-        self.close_document();
+        self.close_document(false);
+    }
+
+    fn write_and_close_requested(&mut self) {
+        self.close_document(true);
     }
 
     fn closing(&self) -> bool {
@@ -1676,6 +1680,7 @@ impl DocPage {
         let mut view = self.nav.status_view(now);
         if let Some(feedback) = &self.feedback {
             let feedback = feedback.borrow();
+            view.notice = feedback.notice();
             if feedback.has_edits() {
                 view.right = if view.right.is_empty() {
                     "EDITED".into()
@@ -1772,14 +1777,20 @@ impl DocPage {
         }
     }
 
-    fn close_document(&mut self) {
+    /// Close the page, sending its saved feedback. `write` is `:wq`, which
+    /// sends even after a failed send; a plain close then keeps it on disk.
+    fn close_document(&mut self, write: bool) {
         // Only what closing says is carried to the buffer shown next.
         self.last_message = None;
         let Some(feedback) = self.feedback.clone() else {
             self.perform(Request::Close(CloseKind::Window));
             return;
         };
-        let result = feedback.borrow_mut().close();
+        let result = if write {
+            feedback.borrow_mut().write_and_send()
+        } else {
+            feedback.borrow_mut().close()
+        };
         let done = matches!(result, ActionResult::Done(_) | ActionResult::Nothing(_));
         let message = match result {
             ActionResult::Done(message)
@@ -3814,7 +3825,14 @@ mod tests {
         assert!(!page.closing(), "the page stays open, hidden");
         // The feedback was there to send: closing the page sends it.
         let closed = page.feedback.as_ref().unwrap().borrow_mut().close();
-        assert_eq!(closed, ActionResult::Done("Sent".into()));
+        assert_eq!(closed, ActionResult::Pending(String::new()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while page.feedback.as_ref().unwrap().borrow().push_in_flight() {
+            assert!(Instant::now() < deadline, "the send never answered");
+            std::thread::sleep(Duration::from_millis(5));
+            page.feedback.as_ref().unwrap().borrow_mut().tick(Instant::now());
+        }
+        assert!(page.feedback.as_ref().unwrap().borrow_mut().take_close());
         assert!(delivered.exists());
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(next.parent().unwrap()).unwrap();

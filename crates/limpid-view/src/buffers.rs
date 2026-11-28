@@ -855,7 +855,11 @@ impl Buffers {
     /// `keep` is spared the discard: it is saved as it closes.
     pub fn close_all(&mut self, discard: bool, keep: Option<BufferId>) {
         for buffer in &mut self.list {
-            if discard && Some(buffer.id) != keep {
+            if Some(buffer.id) == keep {
+                buffer.page.write_and_close_requested();
+                continue;
+            }
+            if discard {
                 buffer.page.discard_unsaved();
             }
             buffer.page.close_requested();
