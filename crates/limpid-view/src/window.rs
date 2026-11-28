@@ -309,6 +309,12 @@ pub struct App {
     exit_on_failed_open: bool,
     initial_page: Option<Box<dyn Page>>,
     empty: Option<EmptyFactory>,
+    #[cfg(unix)]
+    announcer: Option<crate::announce::Announcer>,
+    #[cfg(unix)]
+    focused: Option<WindowId>,
+    #[cfg(unix)]
+    announced: Option<Option<PathBuf>>,
 }
 
 impl App {
@@ -324,7 +330,36 @@ impl App {
             exit_on_failed_open,
             initial_page: None,
             empty: None,
+            #[cfg(unix)]
+            announcer: None,
+            #[cfg(unix)]
+            focused: None,
+            #[cfg(unix)]
+            announced: None,
         }
+    }
+
+    #[cfg(unix)]
+    pub fn with_announcer(mut self, announcer: Option<crate::announce::Announcer>) -> Self {
+        self.announcer = announcer;
+        self
+    }
+
+    // Announce the focused window's buffer when it is not the one last announced.
+    #[cfg(unix)]
+    fn sync_announce(&mut self) {
+        let Some(announcer) = &self.announcer else {
+            return;
+        };
+        let Some(open) = self.focused.and_then(|id| self.windows.get(&id)) else {
+            return;
+        };
+        let path = open.buffers.current().buffer_path();
+        if self.announced.as_ref() == Some(&path) {
+            return;
+        }
+        announcer.show(path.clone());
+        self.announced = Some(path);
     }
 
     /// What [`UserEvent::Pick`] opens.
@@ -546,6 +581,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Wake => {}
         }
         self.reap_closing(event_loop);
+        #[cfg(unix)]
+        self.sync_announce();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -562,6 +599,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.reap_closing(event_loop);
+        #[cfg(unix)]
+        self.sync_announce();
         let flow = match next_wake {
             Some(period) => ControlFlow::WaitUntil(std::time::Instant::now() + period),
             None => ControlFlow::Wait,
@@ -570,6 +609,36 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if !self.windows.contains_key(&id) {
+            return;
+        }
+        #[cfg(unix)]
+        match event {
+            WindowEvent::Focused(true) => {
+                self.focused = Some(id);
+                self.announced = None;
+            }
+            WindowEvent::Focused(false) if self.focused == Some(id) => self.focused = None,
+            _ => {}
+        }
+        self.dispatch_window_event(event_loop, id, event);
+        #[cfg(unix)]
+        {
+            if self.focused.is_some_and(|id| !self.windows.contains_key(&id)) {
+                self.focused = None;
+            }
+            self.sync_announce();
+        }
+    }
+}
+
+impl App {
+    fn dispatch_window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: WindowId,
+        event: WindowEvent,
+    ) {
         let Some(open) = self.windows.get_mut(&id) else {
             return;
         };

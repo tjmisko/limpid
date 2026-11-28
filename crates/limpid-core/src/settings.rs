@@ -14,6 +14,7 @@ pub struct Settings {
     pub editor: Editor,
     pub math: Math,
     pub mermaid: Mermaid,
+    pub switchboard: Switchboard,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -303,6 +304,18 @@ impl Default for Math {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct Switchboard {
+    pub announce: bool,
+}
+
+impl Default for Switchboard {
+    fn default() -> Self {
+        Self { announce: true }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Mermaid {
     /// `false`: diagrams always show their source.
     pub enabled: bool,
@@ -569,6 +582,17 @@ mod tests {
         assert_eq!(settings.mermaid.timeout_seconds, 20.0);
         assert_eq!(settings.mermaid.helper_window, HelperWindow::Auto);
         assert_eq!(settings.view.watch_interval_ms, 300);
+    }
+
+    #[test]
+    fn should_announce_to_switchboard_when_the_section_is_absent() {
+        assert!(Settings::parse("").unwrap().switchboard.announce);
+    }
+
+    #[test]
+    fn should_not_announce_when_announce_is_false() {
+        let settings = Settings::parse("[switchboard]\nannounce = false\n").unwrap();
+        assert!(!settings.switchboard.announce);
     }
 
     #[test]

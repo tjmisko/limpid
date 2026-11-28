@@ -319,6 +319,14 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         Box::new(page) as Box<dyn Page>
     });
     let mut app = App::new(factory, config, args.separate).with_empty_page(empty);
+    #[cfg(unix)]
+    {
+        let announcer = limpid_view::announce::Announcer::from_settings(
+            &settings_for_empty.switchboard,
+            |name| std::env::var_os(name),
+        );
+        app = app.with_announcer(announcer);
+    }
     let result = event_loop
         .run_app(&mut app)
         .map_err(|error| error.to_string());

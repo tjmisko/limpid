@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod announce;
 pub mod buffers;
 pub mod cli;
 pub mod clipboard;
