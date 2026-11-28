@@ -130,6 +130,7 @@ mod tests {
             Some(Request::Pick(Pick {
                 dir: Some("/notes".into()),
                 dir_only: true,
+                turns: None,
             }))
         );
         assert_eq!(
@@ -137,8 +138,58 @@ mod tests {
             Some(Request::Pick(Pick {
                 dir: Some("/notes".into()),
                 dir_only: false,
+                turns: None,
             }))
         );
+    }
+
+    #[test]
+    fn should_parse_a_pick_frame_that_names_a_turns_index() {
+        assert_eq!(
+            parse_request(
+                br#"{"pick":true,"turns":"/cache/claude-ab-index.json"}"#,
+                false
+            ),
+            Some(Request::Pick(Pick {
+                dir: None,
+                dir_only: false,
+                turns: Some("/cache/claude-ab-index.json".into()),
+            }))
+        );
+        assert_eq!(
+            parse_request(
+                br#"{"pick":true,"dir":"/work","turns":"/cache/claude-ab-index.json"}"#,
+                false
+            ),
+            Some(Request::Pick(Pick {
+                dir: Some("/work".into()),
+                dir_only: false,
+                turns: Some("/cache/claude-ab-index.json".into()),
+            })),
+            "a working directory may come with the index"
+        );
+        assert_eq!(
+            parse_request(br#"{"turns":"/cache/claude-ab-index.json"}"#, false),
+            None,
+            "turns without pick is not a pick frame"
+        );
+    }
+
+    #[test]
+    fn should_reject_a_turns_value_that_is_not_a_string() {
+        for payload in [
+            &br#"{"pick":true,"turns":1}"#[..],
+            br#"{"pick":true,"turns":true}"#,
+            br#"{"pick":true,"turns":["/a.json"]}"#,
+            br#"{"pick":true,"turns":{"path":"/a.json"}}"#,
+        ] {
+            assert_eq!(
+                parse_request(payload, false),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(payload)
+            );
+        }
     }
 
     #[test]

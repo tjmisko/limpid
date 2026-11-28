@@ -186,6 +186,11 @@ pub type PageFactory = Box<dyn FnMut(&Handoff) -> Result<Box<dyn Page>, String>>
 /// searching `dir`, over that directory only when `dir_only`.
 pub type EmptyFactory = Box<dyn FnMut(&Path, bool) -> Box<dyn Page>>;
 
+/// Makes the turn picker `limpid --turns INDEX` opens: called with the
+/// window's working directory and the path of a turn index that has already
+/// loaded once.
+pub type TurnPickerFactory = Box<dyn FnMut(&Path, PathBuf) -> Result<Box<dyn Page>, String>>;
+
 /// The viewer's own working directory, for a window whose launcher did not
 /// say where it ran.
 fn own_working_dir() -> PathBuf {
@@ -320,6 +325,7 @@ pub struct App {
     exit_on_failed_open: bool,
     initial_page: Option<Box<dyn Page>>,
     empty: Option<EmptyFactory>,
+    turn_picker: Option<TurnPickerFactory>,
     #[cfg(unix)]
     announcer: Option<crate::announce::Announcer>,
     #[cfg(unix)]
@@ -341,6 +347,7 @@ impl App {
             exit_on_failed_open,
             initial_page: None,
             empty: None,
+            turn_picker: None,
             #[cfg(unix)]
             announcer: None,
             #[cfg(unix)]
@@ -376,6 +383,12 @@ impl App {
     /// What [`UserEvent::Pick`] opens.
     pub fn with_empty_page(mut self, empty: EmptyFactory) -> Self {
         self.empty = Some(empty);
+        self
+    }
+
+    /// What [`UserEvent::Pick`] opens when it names a turn index.
+    pub fn with_turn_picker(mut self, turn_picker: TurnPickerFactory) -> Self {
+        self.turn_picker = Some(turn_picker);
         self
     }
 
@@ -568,6 +581,26 @@ impl ApplicationHandler<UserEvent> for App {
                     if self.exit_on_failed_open && self.windows.is_empty() {
                         event_loop.exit();
                     }
+                }
+            }
+            UserEvent::Pick(Pick {
+                dir,
+                turns: Some(index),
+                ..
+            }) => {
+                if let Err(error) = limpid_core::turn_index::TurnIndex::load(&index) {
+                    eprintln!("limpid-view: {error}");
+                    return;
+                }
+                let Some(turn_picker) = self.turn_picker.as_mut() else {
+                    eprintln!("limpid-view: this viewer cannot open the turn picker");
+                    return;
+                };
+                let dir = dir.unwrap_or_else(own_working_dir);
+                let opened = turn_picker(&dir, index)
+                    .and_then(|page| self.open_page(event_loop, page, dir).map(|_| ()));
+                if let Err(error) = opened {
+                    eprintln!("limpid-view: {error}");
                 }
             }
             UserEvent::Pick(pick) => {

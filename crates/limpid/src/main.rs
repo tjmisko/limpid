@@ -220,10 +220,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut separate = false;
     let mut source_backed_flag = false;
     let mut forced_by_flag = None;
+    let mut turns = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--out") => out = Some(args.next().ok_or("--out requires a file path")?),
             Some("--watch") => {}
+            Some("--turns") if turns.is_some() => {
+                return Err("--turns takes one turn index".into());
+            }
+            Some("--turns") => {
+                turns = Some(args.next().ok_or("--turns requires a turn index path")?)
+            }
             Some("--separate") => separate = true,
             Some("--source-backed") => source_backed_flag = true,
             Some("--dark") => scheme = Scheme::Dark,
@@ -234,7 +241,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->...]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N)"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--viewer view|host] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
                 );
                 return Ok(());
             }
@@ -253,6 +260,20 @@ fn run() -> Result<(), Box<dyn Error>> {
             _ => extra_targets.push(arg),
         }
     }
+    if let Some(index) = turns {
+        if target.is_some() {
+            return Err(
+                "--turns opens a turn index, not a file target; use --help for usage".into(),
+            );
+        }
+        if separate {
+            return Err("--turns cannot be combined with --separate; use --help for usage".into());
+        }
+        if out.is_some() {
+            return Err("--turns cannot be combined with --out; use --help for usage".into());
+        }
+        return open_turn_picker(scheme, Path::new(&index));
+    }
     let mut target = match target {
         Some(target) => target,
         None if out.is_some() => return Err("missing target; use --help for usage".into()),
@@ -262,7 +283,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 scheme,
                 &Pick {
                     dir: std::env::current_dir().ok(),
-                    dir_only: false,
+                    ..Pick::default()
                 },
             );
         }
@@ -287,6 +308,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 &Pick {
                     dir: Some(dir),
                     dir_only: true,
+                    ..Pick::default()
                 },
             );
         }
@@ -477,6 +499,25 @@ fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
     wait_socket(Viewer::View, &socket, &mut child)?;
     limpid_core::transport::send_pick(&socket, request)?;
     Ok(())
+}
+
+/// `limpid --turns INDEX`: a picker window over the responses in a turn
+/// index. The index is read here first, so a missing or malformed file fails
+/// before any viewer is started.
+fn open_turn_picker(scheme: Scheme, index: &Path) -> Result<(), Box<dyn Error>> {
+    limpid_core::turn_index::TurnIndex::load(index)?;
+    if bridged()? {
+        return Err("--turns cannot open over the bridge to another machine".into());
+    }
+    let index = std::path::absolute(index)?;
+    let index = index.canonicalize().unwrap_or(index);
+    open_picker(
+        scheme,
+        &Pick {
+            turns: Some(index),
+            ..Pick::default()
+        },
+    )
 }
 
 /// The picker in a process of its own, for a separate viewer or the bridge.
