@@ -716,3 +716,170 @@ fn should_prune_old_stdin_pages_when_more_than_fifty_exist() {
     assert!(request.path.exists());
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// A one-turn index as `limpid-core claude-index` writes it.
+fn write_turn_index(path: &Path) {
+    let index = limpid_core::turn_index::TurnIndex {
+        agent: "claude".into(),
+        session_id: Some("session-1".into()),
+        model: None,
+        feedback_sock: None,
+        cwd: None,
+        source: None,
+        created_at: "2026-11-28T21:04:11Z".into(),
+        turns: vec![limpid_core::turn_index::IndexedTurn {
+            rel: 0,
+            ordinal: 1,
+            at: None,
+            prompt: "What?".into(),
+            response: "This.".into(),
+            title: "This.".into(),
+            chars: 5,
+        }],
+    };
+    fs::write(path, serde_json::to_vec(&index).unwrap()).unwrap();
+}
+
+/// `limpid` with `args` in `cwd`, with every directory it could touch
+/// pointed at `scratch`.
+fn run_limpid_isolated(scratch: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .args(args)
+        .current_dir(cwd)
+        .env(limpid_platform::dirs::RUNTIME_DIR, scratch)
+        .env(limpid_platform::dirs::CACHE_HOME, scratch)
+        .env(limpid_platform::dirs::CONFIG_HOME, scratch)
+        .env(limpid_platform::dirs::DATA_HOME, scratch)
+        .env(limpid_platform::dirs::HOME, scratch)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// Run `limpid` isolated in `scratch` against a fake viewer socket for
+/// `scheme`, and return the one frame the launcher sent it.
+fn isolated_frame(scratch: &Path, scheme: Scheme, args: &[&str]) -> serde_json::Value {
+    let listener = UnixListener::bind(view_socket_path(scratch, scheme)).unwrap();
+    let receiver = std::thread::spawn(move || {
+        // The launcher first connects only to see that the viewer is up.
+        loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut bytes = String::new();
+            stream.read_to_string(&mut bytes).unwrap();
+            if !bytes.is_empty() {
+                return bytes;
+            }
+        }
+    });
+    let output = run_limpid_isolated(scratch, scratch, args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_str(receiver.join().unwrap().trim()).unwrap()
+}
+
+#[test]
+fn should_send_a_pick_frame_with_turns_when_limpid_turns_is_given() {
+    let directory = scratch_dir("pick-turns");
+    write_turn_index(&directory.join("claude-ab-index.json"));
+    let frame = isolated_frame(
+        &directory,
+        Scheme::Dark,
+        &["--turns", "claude-ab-index.json"],
+    );
+    assert_eq!(
+        frame,
+        serde_json::json!({"pick": true, "turns": directory.join("claude-ab-index.json")}),
+        "one pick frame, with a relative index sent as an absolute path"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_fail_with_a_plain_message_when_the_turns_index_file_is_missing() {
+    let directory = scratch_dir("turns-missing");
+    let output = run_limpid_isolated(&directory, &directory, &["--turns", "absent-index.json"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("limpid: cannot read turn index absent-index.json"),
+        "{stderr}"
+    );
+    assert!(
+        !view_socket_path(&directory, Scheme::Dark).exists(),
+        "no viewer is started for a missing index"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_fail_with_a_plain_message_when_the_turns_index_is_malformed() {
+    let directory = scratch_dir("turns-malformed");
+    fs::write(directory.join("index.json"), "{not json").unwrap();
+    let output = run_limpid_isolated(&directory, &directory, &["--turns", "index.json"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("malformed turn index"), "{stderr}");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_reject_turns_combined_with_a_file_target() {
+    let directory = scratch_dir("turns-target");
+    write_turn_index(&directory.join("index.json"));
+    fs::write(directory.join("a.md"), "# A\n").unwrap();
+    for args in [
+        &["--turns", "index.json", "a.md"][..],
+        &["a.md", "--turns", "index.json"],
+    ] {
+        let output = run_limpid_isolated(&directory, &directory, args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--turns"), "{args:?}: {stderr}");
+        assert!(stderr.contains("usage"), "{args:?}: {stderr}");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_reject_turns_combined_with_separate_or_out_or_given_twice() {
+    let directory = scratch_dir("turns-conflicts");
+    write_turn_index(&directory.join("index.json"));
+    for (args, expected) in [
+        (&["--turns", "index.json", "--separate"][..], "--separate"),
+        (&["--out", "page.html", "--turns", "index.json"], "--out"),
+        (
+            &["--turns", "index.json", "--turns", "index.json"],
+            "one turn index",
+        ),
+        (&["--turns"], "requires a turn index"),
+    ] {
+        let output = run_limpid_isolated(&directory, &directory, args);
+        assert!(!output.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert!(!directory.join("page.html").exists());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn should_send_turns_on_the_light_socket_when_light_is_given() {
+    let directory = scratch_dir("turns-light");
+    write_turn_index(&directory.join("index.json"));
+    let frame = isolated_frame(
+        &directory,
+        Scheme::Light,
+        &["--light", "--turns", "index.json"],
+    );
+    assert_eq!(
+        frame["turns"],
+        serde_json::json!(directory.join("index.json"))
+    );
+    fs::remove_dir_all(directory).unwrap();
+}

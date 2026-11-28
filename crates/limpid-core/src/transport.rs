@@ -90,6 +90,10 @@ pub struct Pick {
     /// (`limpid DIR`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dir_only: bool,
+    /// A turn index (`limpid-core claude-index`) to pick a response from,
+    /// instead of a file (`limpid --turns INDEX`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
