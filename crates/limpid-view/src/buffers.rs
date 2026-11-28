@@ -121,6 +121,13 @@ fn buffer_key(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Move a buffer's file to the top of the recent files.
+fn touch_recent(buffer: Option<&Buffer>) {
+    if let Some(path) = buffer.and_then(|buffer| buffer.path.as_deref()) {
+        limpid_core::recent::touch_or_log(&crate::paths::paths(), path);
+    }
+}
+
 impl Buffers {
     /// A window's list, with `page` as buffer 1.
     pub fn new(page: Box<dyn Page>) -> Self {
@@ -370,6 +377,7 @@ impl Buffers {
         }
         self.alternate = Some(self.current);
         self.current = id;
+        touch_recent(self.get(id));
         let page = self.current_mut();
         page.modifiers_changed(modifiers);
         page.became_visible();
@@ -634,6 +642,7 @@ impl Buffers {
                 if let Some(message) = buffer.page.take_message() {
                     carried = Some(message);
                 }
+                touch_recent(Some(&*buffer));
                 buffer.id
             })
             .collect();
@@ -657,6 +666,7 @@ impl Buffers {
                 })
                 .unwrap_or(self.list[0].id);
             self.current = next;
+            touch_recent(self.get(next));
             if self.alternate == Some(next) {
                 self.alternate = None;
             }
