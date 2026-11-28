@@ -86,13 +86,20 @@ impl EmptyPage {
             OverlayDone::Open(path) => self.open(&path),
             OverlayDone::Row(kind, row) => self.outbox.push(WindowRequest::Chose(kind, row)),
             OverlayDone::Command(BufferCommand::Edit(path)) => {
-                let path = PathBuf::from(path.trim());
-                let path = if path.is_absolute() {
-                    path
+                let path = super::expand_path(&path, &self.root, None);
+                // `:e DIR`: the picker over that directory instead.
+                if path.is_dir() {
+                    let root = path.canonicalize().unwrap_or(path);
+                    self.overlay.start_scope(
+                        PickerScope::All,
+                        root,
+                        self.theme.clone(),
+                        self.fonts.clone(),
+                        self.modifiers,
+                    );
                 } else {
-                    self.root.join(path)
-                };
-                self.open(&path);
+                    self.open(&path);
+                }
             }
             OverlayDone::Command(command) => self.outbox.push(WindowRequest::Command(command)),
         }
@@ -312,6 +319,24 @@ mod tests {
         assert!(
             matches!(&requests[..], [WindowRequest::Open(handoff)] if handoff.path == dir.join("plan.md").canonicalize().unwrap()),
             "{requests:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_pick_under_a_directory_when_edit_names_one() {
+        let dir =
+            std::env::temp_dir().join(format!("limpid-empty-edit-dir-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("plans")).unwrap();
+        let mut page = empty();
+        page.set_working_dir(&dir);
+        page.overlay
+            .finish_with(Picked::Command(BufferCommand::Edit("plans".into())));
+        page.poll_overlay();
+        assert!(page.take_requests().is_empty(), "a directory is not a page");
+        assert_eq!(
+            page.overlay.picker_root(),
+            Some(dir.join("plans").canonicalize().unwrap().as_path())
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

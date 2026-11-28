@@ -87,7 +87,8 @@ status bar shows `[2/5]`.
 
 Each window has a working directory, as Vim does: the directory `limpid` ran
 in, or the one `limpid DIR` named. `:e PATH` and `:!cmd` start there and
-`:open` searches under it. `:cd DIR` moves the window (`:cd` alone goes home,
+`:open` searches under it. `:e DIR` (`:e .`, `:e ~/Projects`) opens the
+picker over that directory alone. `:cd DIR` moves the window (`:cd` alone goes home,
 `:cd -` back), and `:pwd` shows where it is. `--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`

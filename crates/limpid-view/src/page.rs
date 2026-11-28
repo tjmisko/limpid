@@ -1117,6 +1117,11 @@ impl DocPage {
         let command = match command {
             BufferCommand::Edit(path) => {
                 let path = expand_path(&path, &self.working_dir, self.path.as_deref());
+                // `:e .`, `:e ~/Projects`: pick a file under the directory.
+                if path.is_dir() {
+                    let root = path.canonicalize().unwrap_or(path);
+                    return self.start_picker_in(PickScope::All, root);
+                }
                 return self.open_here(&path);
             }
             BufferCommand::ArgAdd(path) => BufferCommand::ArgAdd(expand(&path)),
@@ -1182,10 +1187,14 @@ impl DocPage {
     }
 
     fn start_picker(&mut self, scope: PickScope) {
+        self.start_picker_in(scope, self.working_dir.clone());
+    }
+
+    /// The picker searching `root`, which need not be the working directory.
+    fn start_picker_in(&mut self, scope: PickScope, root: PathBuf) {
         if self.overlay.is_open() {
             return;
         }
-        let root = self.working_dir.clone();
         self.overlay.start_picker(
             scope,
             root,
@@ -4006,6 +4015,38 @@ mod tests {
         assert_eq!(handoff.path, elsewhere.canonicalize().unwrap());
         std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_pick_under_a_directory_when_edit_names_one() {
+        let mut page = page("# Hello\n");
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let inner = dir.join(format!("limpid-edit-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&inner).unwrap();
+        page.set_working_dir(&inner);
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "e ..");
+        press(&mut page, "enter");
+        assert_eq!(
+            page.overlay.picker_root(),
+            Some(dir.as_path()),
+            "canonical, not `inner/..`"
+        );
+        assert!(take_open(&mut page).is_none(), "a directory is not a page");
+        std::fs::remove_dir_all(inner).unwrap();
+    }
+
+    #[test]
+    fn should_pick_under_the_working_directory_when_edit_names_a_dot() {
+        let mut page = page("# Hello\n");
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        page.set_working_dir(&dir);
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "e .");
+        press(&mut page, "enter");
+        assert_eq!(page.overlay.picker_root(), Some(dir.as_path()));
     }
 
     #[test]
