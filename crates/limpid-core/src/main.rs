@@ -86,7 +86,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | unsent [--json] [--all] | clipboard image".into(),
             );
         }
     }
@@ -869,16 +869,32 @@ fn resolve_session_page(
         .ok_or_else(|| format!("no page found for session {session}").into())
 }
 
-/// `limpid-core unsent [--json]`: every agent page whose saved feedback is not
-/// what was last delivered, newest feedback first.
+/// `limpid-core unsent [--json] [--all]`: every agent page whose saved
+/// feedback is not what was last delivered, newest feedback first. Without
+/// `--all`, feedback saved before delivery recording started is left out
+/// unless a delivery of it was attempted.
 fn unsent(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => return Err("usage: limpid-core unsent [--json]".into()),
+    let (mut json, mut all) = (false, false);
+    for arg in args {
+        match arg.to_str() {
+            Some("--json") => json = true,
+            Some("--all") => all = true,
+            _ => return Err("usage: limpid-core unsent [--json] [--all]".into()),
+        }
+    }
+    let since = if all {
+        None
+    } else {
+        match limpid_core::delivery_log::recording_since(paths) {
+            Ok(since) => Some(since),
+            Err(error) => {
+                eprintln!("limpid-core: listing every page: {error}");
+                None
+            }
+        }
     };
     let cache = cache_dir(paths)?;
-    let pages = match limpid_core::delivery_log::unsent_pages(&cache) {
+    let pages = match limpid_core::delivery_log::unsent_pages(&cache, since) {
         Ok(pages) => pages,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(format!("{}: {error}", cache.display()).into()),
