@@ -252,8 +252,10 @@ fn should_deliver_the_composed_feedback_to_the_listener_when_the_page_is_saved_a
     let frames = listener.frames();
     assert_eq!(frames.len(), 1);
     let message = &frames[0].message;
+    // The first line links the sender's page; the composed feedback follows.
+    assert!(message.starts_with("[turn 0]("), "{message}");
     assert!(
-        message.starts_with("re: Pick (claude, turn 0)\nq1: Postgres, naïve 日本語"),
+        message.contains("\nre: Pick (claude, turn 0)\nq1: Postgres, naïve 日本語"),
         "{message}"
     );
     // The pull command names the sender's own path, never a local one.
