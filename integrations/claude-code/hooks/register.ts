@@ -1,4 +1,7 @@
-/** /read [spec]: pass transcript messages to the Rust reader, then open its page. */
+/**
+ * /read [spec]: pass transcript messages to the Rust reader, then open its page.
+ * /fread: index the whole conversation, then open Limpid's turn picker over it.
+ */
 import type { EngineInterface, Register } from 'claude-code'
 
 const ARGUMENT_HINT = '[0 | 0..2 | 1..=3 | 2.. | ..4]'
@@ -262,6 +265,35 @@ function enqueueSubmit($: EngineInterface, text: string): Promise<boolean> {
   return submitted
 }
 
+type RunResult = Awaited<ReturnType<EngineInterface['process']['run']>>
+type RunInit = Parameters<EngineInterface['process']['run']>[1]
+
+// Runs one of limpid's binaries from PATH, else from ~/.local/bin, where the
+// installer puts them. Resolves undefined when neither could start.
+async function runLimpid($: EngineInterface, binary: string, args: string[], init?: RunInit): Promise<RunResult | undefined> {
+  try { return await $.process.run([binary, ...args], init) } catch { /* not on PATH */ }
+  const home = (await $.env.get('HOME')) ?? '~'
+  try { return await $.process.run([`${home}/.local/bin/${binary}`, ...args], init) } catch { return undefined }
+}
+
+// The user-facing failure of a run that started: its first stderr line, else
+// its exit code. Undefined when it succeeded.
+function runFailure(binary: string, result: RunResult): string | undefined {
+  if (result.exitCode === 0) return undefined
+  return result.stderr.trim().split(/\r?\n/)[0] || `${binary} exited with ${result.exitCode}`
+}
+
+// The stdin limpid-core's Claude commands read: the transcript and the
+// socket feedback comes back on.
+async function sessionInput($: EngineInterface): Promise<Record<string, unknown>> {
+  const messages = await $.session.messages()
+  let model: string | undefined
+  try { model = (await $.session.model()) || undefined } catch { model = undefined }
+  let sessionId: string | undefined
+  try { sessionId = await $.session.id() } catch { sessionId = undefined }
+  return { model, session_id: sessionId, messages, feedback_sock: feedbackSock }
+}
+
 // What `$.prompt.submit` does while the agent is mid-turn, per the plugin
 // types (`.claude-plugin/types/claude-code/index.d.ts`: the docs on
 // `EngineInterface.prompt.submit`, `PromptSubmitInput.turnId`,
@@ -301,6 +333,10 @@ export const register: Register = on => {
       description: 'Read assistant responses (0 = latest, 1 = previous), or a Rust-style range, in Limpid',
       argumentHint: ARGUMENT_HINT,
     })
+    await $.command.register({
+      name: 'fread',
+      description: 'Pick a response from this conversation to read in Limpid, with a preview',
+    })
     await ensureListener($)
     return next(e)
   })
@@ -320,36 +356,42 @@ export const register: Register = on => {
 
   on('command.run', { command: 'read' }, async ($, e) => {
     await ensureListener($)
-    const messages = await $.session.messages()
-    let model: string | undefined
-    try { model = (await $.session.model()) || undefined } catch { model = undefined }
-    let sessionId: string | undefined
-    try { sessionId = await $.session.id() } catch { sessionId = undefined }
-    const home = (await $.env.get('HOME')) ?? '~'
     const spec = (e.args ?? '').trim() || '0'
-    const init = { stdin: JSON.stringify({ model, session_id: sessionId, messages, feedback_sock: feedbackSock }), timeoutMs: TIMEOUT_MS }
-
-    let rendered
-    try {
-      rendered = await $.process.run(['limpid-core', 'claude', spec], init)
-    } catch {
-      try { rendered = await $.process.run([`${home}/.local/bin/limpid-core`, 'claude', spec], init) }
-      catch { return { text: 'limpid-core was not found' } }
-    }
-    if (rendered.exitCode !== 0) {
-      return { text: rendered.stderr.trim().split(/\r?\n/)[0] || `limpid-core exited with ${rendered.exitCode}` }
-    }
+    const input = await sessionInput($)
+    const rendered = await runLimpid($, 'limpid-core', ['claude', spec], { stdin: JSON.stringify(input), timeoutMs: TIMEOUT_MS })
+    if (!rendered) return { text: 'limpid-core was not found' }
+    const renderFailure = runFailure('limpid-core', rendered)
+    if (renderFailure) return { text: renderFailure }
     const path = rendered.stdout.trim()
     if (!path) return { text: 'limpid-core did not return a page path' }
 
-    let opened
-    try { opened = await $.process.run(['limpid', '--source-backed', path], { timeoutMs: TIMEOUT_MS }) }
-    catch {
-      try { opened = await $.process.run([`${home}/.local/bin/limpid`, '--source-backed', path], { timeoutMs: TIMEOUT_MS }) }
-      catch { return { text: 'limpid was not found' } }
-    }
-    if (opened.exitCode !== 0) return { text: opened.stderr.trim().split(/\r?\n/)[0] || `limpid exited with ${opened.exitCode}` }
+    const opened = await runLimpid($, 'limpid', ['--source-backed', path], { timeoutMs: TIMEOUT_MS })
+    if (!opened) return { text: 'limpid was not found' }
+    const openFailure = runFailure('limpid', opened)
+    if (openFailure) return { text: openFailure }
     const note = `The user opened limpid page ${path}. Answers and comments arrive complete; only run \`limpid-core feedback ${path}\` if something is unclear.`
+    return { context: [note] }
+  })
+
+  // The whole conversation, indexed by limpid-core and shown in Limpid's turn
+  // picker; the page for a turn is written only once the user picks it.
+  on('command.run', { command: 'fread' }, async ($) => {
+    await ensureListener($)
+    const input = await sessionInput($)
+    let cwd: string | undefined
+    try { cwd = await $.session.cwd() } catch { cwd = undefined }
+    const indexed = await runLimpid($, 'limpid-core', ['claude-index'], { stdin: JSON.stringify({ ...input, cwd }), timeoutMs: TIMEOUT_MS })
+    if (!indexed) return { text: 'limpid-core was not found' }
+    const indexFailure = runFailure('limpid-core', indexed)
+    if (indexFailure) return { text: indexFailure }
+    const index = indexed.stdout.trim()
+    if (!index) return { text: 'limpid-core did not return an index path' }
+
+    const opened = await runLimpid($, 'limpid', ['--turns', index], { timeoutMs: TIMEOUT_MS })
+    if (!opened) return { text: 'limpid was not found' }
+    const openFailure = runFailure('limpid', opened)
+    if (openFailure) return { text: openFailure }
+    const note = 'The user opened the Limpid response picker over this conversation. Feedback on a response they pick arrives as its own prompt, linked to that response\'s page.'
     return { context: [note] }
   })
 }
