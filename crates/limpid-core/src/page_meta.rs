@@ -1,13 +1,16 @@
 //! What the picker shows about an agent page: its title, the project it was
 //! written from, the branch, and the session. All of it comes from the page's
 //! `<stem>.meta.json`; pages written before `cwd` was recorded are backfilled
-//! from the agent's own transcript.
+//! from the agent's own transcript. The delivery state of its feedback comes
+//! from the meta and the replies sidecar beside it.
 
+use crate::{delivery_log, paths::Paths, replies};
 use serde_json::Value;
 use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 /// How many transcript lines to scan for the session's working directory. It
@@ -20,11 +23,40 @@ pub struct PageInfo {
     pub project: Option<String>,
     pub branch: Option<String>,
     pub session: Option<String>,
+    /// Where the page's saved feedback stands; `None` without feedback.
+    pub delivery: Option<DeliveryState>,
+}
+
+/// Whether a page's saved feedback reached an agent. It agrees with
+/// `limpid-core unsent`: a page is `Unsent` or `Failed` exactly when that
+/// command, given the same cutoff, lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryState {
+    /// Saved feedback that no attempt has failed to deliver, and that is not
+    /// what was last delivered.
+    Unsent,
+    /// The last attempt reached no agent, and the feedback is still
+    /// undelivered.
+    Failed { error: Option<String> },
+    /// The saved feedback is what was delivered. `at` is the last attempt's
+    /// time, when the meta records it.
+    Sent { at: Option<SystemTime> },
 }
 
 /// Read the display info for an agent page (`X.html` or `X.md` beside
-/// `X.meta.json`). `None` for a plain file or a page with no title.
+/// `X.meta.json`). `None` for a plain file or a page with no title. Its
+/// delivery state applies no cutoff: see [`page_info_since`].
 pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
+    page_info_since(page, home, None)
+}
+
+/// [`page_info`], with feedback saved before `since` and never attempted left
+/// without a delivery state, as `limpid-core unsent` leaves it out.
+pub fn page_info_since(
+    page: &Path,
+    home: Option<&Path>,
+    since: Option<SystemTime>,
+) -> Option<PageInfo> {
     let bytes = std::fs::read(page.with_extension("meta.json")).ok()?;
     let meta: Value = serde_json::from_slice(&bytes).ok()?;
     let title = clean_title(meta["title"].as_str()?);
@@ -44,7 +76,64 @@ pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
         project: cwd.and_then(|cwd| project_name(Path::new(&cwd), home)),
         branch,
         session,
+        delivery: delivery_state(page, &meta, since),
     })
+}
+
+/// The cutoff `limpid-core unsent` applies, read without writing: the time in
+/// the data directory's `deliveries.since`. A missing file means no delivery
+/// was ever recorded, so the cutoff is now, as `unsent` would write it. A file
+/// that is not a time is the epoch. `None` without a data directory, where
+/// `unsent` lists every page.
+pub fn delivery_cutoff(paths: &Paths) -> Option<SystemTime> {
+    let path = delivery_log::since_path(paths)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            Some(delivery_log::parse_utc_timestamp(text.trim()).unwrap_or(SystemTime::UNIX_EPOCH))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(SystemTime::now()),
+        Err(_) => Some(SystemTime::UNIX_EPOCH),
+    }
+}
+
+/// Where the feedback saved beside `page` stands, read from its parsed `meta`
+/// and its replies sidecar, the way `delivery_log::unsent_pages` reads them:
+/// through the page's `.md`, with no source file.
+fn delivery_state(page: &Path, meta: &Value, since: Option<SystemTime>) -> Option<DeliveryState> {
+    let markdown = page.with_extension("md");
+    let saved = replies::read_annotations_file(&markdown).ok()?;
+    if !saved.has_feedback() {
+        return None;
+    }
+    let last_delivery: Option<delivery_log::LastDelivery> = meta
+        .get(delivery_log::LAST_DELIVERY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok());
+    let delivered =
+        meta[replies::DELIVERED_HASH].as_str() == Some(replies::feedback_hash(&saved).as_str());
+    if delivered {
+        let at = last_delivery
+            .as_ref()
+            .and_then(|last| delivery_log::parse_utc_timestamp(&last.at));
+        return Some(DeliveryState::Sent { at });
+    }
+    if let Some(last) = last_delivery {
+        if last.via == replies::DeliveryVia::None {
+            return Some(DeliveryState::Failed { error: last.error });
+        }
+        return Some(DeliveryState::Unsent);
+    }
+    let Some(since) = since else {
+        return Some(DeliveryState::Unsent);
+    };
+    // Only stat the sidecar for undelivered, never-attempted feedback.
+    let saved_at = std::fs::metadata(replies::sidecar_path(&markdown))
+        .or_else(|_| std::fs::metadata(page.with_extension("meta.json")))
+        .and_then(|metadata| metadata.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    if saved_at < since {
+        return None;
+    }
+    Some(DeliveryState::Unsent)
 }
 
 /// The working directory of the agent session that wrote `page`: the meta
@@ -493,6 +582,7 @@ mod tests {
                 project: Some("limpid".into()),
                 branch: Some("main".into()),
                 session: Some("abc-123".into()),
+                delivery: None,
             }
         );
         let _ = fs::remove_dir_all(home);
@@ -715,6 +805,181 @@ mod tests {
             link,
             "[turn 0..=2 · responses #10–#12 · \"Use \\[SQLite\\]\"](file:///c/p.html)"
         );
+    }
+
+    /// An agent page `stem` in `dir`, with `feedback` saved beside it.
+    fn agent_page(dir: &Path, stem: &str, feedback: Option<&str>) -> crate::transport::Handoff {
+        let markdown = dir.join(format!("{stem}.md"));
+        fs::write(&markdown, "# Answer\n").unwrap();
+        fs::write(dir.join(format!("{stem}.html")), "<html></html>").unwrap();
+        fs::write(
+            dir.join(format!("{stem}.meta.json")),
+            r#"{"agent":"claude","session_id":"s","title":"Answer"}"#,
+        )
+        .unwrap();
+        if let Some(text) = feedback {
+            let mut saved = replies::AgentReplies::default();
+            saved.replies.insert("q1".into(), text.into());
+            saved.save(&replies::sidecar_path(&markdown)).unwrap();
+        }
+        crate::transport::Handoff {
+            path: markdown,
+            theme: crate::transport::Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+            args: Vec::new(),
+            cwd: None,
+        }
+    }
+
+    fn last_delivery(via: replies::DeliveryVia, error: Option<&str>) -> delivery_log::LastDelivery {
+        delivery_log::LastDelivery {
+            at: "2026-11-28T21:04:11Z".into(),
+            via,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn state(page: &Path, since: Option<SystemTime>) -> Option<DeliveryState> {
+        page_info_since(page, None, since).unwrap().delivery
+    }
+
+    #[test]
+    fn should_give_no_delivery_state_when_the_page_has_no_feedback() {
+        let dir = scratch("delivery-none");
+        agent_page(&dir, "claude-1", None);
+        agent_page(&dir, "claude-2", Some("   "));
+        assert_eq!(state(&dir.join("claude-1.html"), None), None);
+        assert_eq!(state(&dir.join("claude-2.html"), None), None, "blank text");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_agree_whether_named_by_html_or_md_when_feedback_is_undelivered() {
+        let dir = scratch("delivery-unsent");
+        agent_page(&dir, "claude-1", Some("yes"));
+        assert_eq!(
+            state(&dir.join("claude-1.html"), None),
+            Some(DeliveryState::Unsent)
+        );
+        assert_eq!(
+            state(&dir.join("claude-1.md"), None),
+            Some(DeliveryState::Unsent)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_be_failed_when_the_last_attempt_reached_no_agent() {
+        let dir = scratch("delivery-failed");
+        let request = agent_page(&dir, "claude-1", Some("yes"));
+        let last = last_delivery(replies::DeliveryVia::None, Some("socket gone"));
+        delivery_log::write_last_delivery(&request, &last).unwrap();
+        // A failed attempt shows however old the feedback is.
+        assert_eq!(
+            state(
+                &dir.join("claude-1.html"),
+                Some(SystemTime::now() + std::time::Duration::from_secs(60))
+            ),
+            Some(DeliveryState::Failed {
+                error: Some("socket gone".into())
+            })
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_be_sent_at_the_last_attempt_when_the_feedback_was_delivered() {
+        let dir = scratch("delivery-sent");
+        let request = agent_page(&dir, "claude-1", Some("yes"));
+        replies::record_delivered(&request).unwrap();
+        assert_eq!(
+            state(&dir.join("claude-1.html"), None),
+            Some(DeliveryState::Sent { at: None })
+        );
+        let last = last_delivery(replies::DeliveryVia::Socket, None);
+        delivery_log::write_last_delivery(&request, &last).unwrap();
+        assert_eq!(
+            state(&dir.join("claude-1.html"), None),
+            Some(DeliveryState::Sent {
+                at: delivery_log::parse_utc_timestamp(&last.at)
+            })
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_be_unsent_when_feedback_changed_after_a_successful_delivery() {
+        let dir = scratch("delivery-changed");
+        let request = agent_page(&dir, "claude-1", Some("yes"));
+        replies::record_delivered(&request).unwrap();
+        delivery_log::write_last_delivery(
+            &request,
+            &last_delivery(replies::DeliveryVia::Pane, None),
+        )
+        .unwrap();
+        let mut saved = replies::AgentReplies::default();
+        saved.replies.insert("q1".into(), "no, actually".into());
+        saved.save(&replies::sidecar_path(&request.path)).unwrap();
+        let cutoff = SystemTime::now() + std::time::Duration::from_secs(60);
+        assert_eq!(
+            state(&dir.join("claude-1.html"), Some(cutoff)),
+            Some(DeliveryState::Unsent),
+            "an attempted page shows past the cutoff, as unsent lists it"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_give_no_delivery_state_when_untried_feedback_predates_the_cutoff() {
+        let dir = scratch("delivery-cutoff");
+        let request = agent_page(&dir, "claude-1", Some("old"));
+        let old = SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(replies::sidecar_path(&request.path))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let cutoff = SystemTime::now() - std::time::Duration::from_secs(86_400);
+        assert_eq!(state(&dir.join("claude-1.html"), Some(cutoff)), None);
+        assert_eq!(
+            state(&dir.join("claude-1.html"), None),
+            Some(DeliveryState::Unsent)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_read_the_cutoff_without_writing_it_when_the_since_file_is_missing() {
+        let dir = scratch("delivery-since");
+        let paths = Paths {
+            data: Some(dir.join("data")),
+            ..Paths::default()
+        };
+        let before = SystemTime::now();
+        let cutoff = delivery_cutoff(&paths).unwrap();
+        assert!(cutoff >= before, "a missing file is now");
+        assert!(
+            !delivery_log::since_path(&paths).unwrap().exists(),
+            "nothing written"
+        );
+        fs::create_dir_all(paths.data_dir().unwrap()).unwrap();
+        fs::write(
+            delivery_log::since_path(&paths).unwrap(),
+            "2026-11-25T00:00:00Z\n",
+        )
+        .unwrap();
+        assert_eq!(
+            delivery_cutoff(&paths),
+            delivery_log::parse_utc_timestamp("2026-11-25T00:00:00Z")
+        );
+        fs::write(delivery_log::since_path(&paths).unwrap(), "garbage").unwrap();
+        assert_eq!(delivery_cutoff(&paths), Some(SystemTime::UNIX_EPOCH));
+        assert_eq!(delivery_cutoff(&Paths::default()), None);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
