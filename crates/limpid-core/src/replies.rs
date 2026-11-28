@@ -817,7 +817,9 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
 
 // Pending-state helpers shared by every viewer. They take a `Handoff` (the page
 // being viewed) and a JSON value of the shape the page's pending buffer has.
-use crate::transport::{FeedbackSignal, Handoff, send_feedback};
+use crate::transport::{
+    FeedbackOutcome, FeedbackSignal, Handoff, send_feedback, send_feedback_checked,
+};
 use std::error::Error;
 
 pub fn save_reply(
@@ -984,22 +986,178 @@ pub enum Delivery {
     Sent,
 }
 
+/// Sends the page's feedback when it changed since the last delivery. A thin
+/// wrapper over [`deliver_changed_checked`] for callers that only need to
+/// know whether it worked.
 pub fn deliver_changed_with(
     request: &Handoff,
     title: &str,
     command: &str,
 ) -> Result<Delivery, Box<dyn Error>> {
-    let saved = saved_replies(request)?;
+    match deliver_changed_checked(request, title, command, crate::transport::FEEDBACK_TIMEOUT)? {
+        CheckedDelivery::NoFeedback => Ok(Delivery::NoFeedback),
+        CheckedDelivery::Unchanged => Ok(Delivery::Unchanged),
+        CheckedDelivery::Attempted(report) if report.delivered() => Ok(Delivery::Sent),
+        CheckedDelivery::Attempted(report) => Err(report
+            .error
+            .unwrap_or_else(|| "feedback was not delivered".into())
+            .into()),
+    }
+}
+
+/// Which route carried a delivery attempt to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryVia {
+    /// The agent's feedback listener accepted the prompt.
+    Socket,
+    /// The reply command (typing into the pane, or the clipboard) succeeded.
+    Pane,
+    /// Neither route worked: the agent did not get the feedback.
+    None,
+}
+
+/// One delivery attempt: the route that carried it, what the listener said,
+/// and the error when it failed. Plain data, so a worker thread can send it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryReport {
+    pub via: DeliveryVia,
+    /// `None` when the page names no feedback socket.
+    pub socket_outcome: Option<FeedbackOutcome>,
+    /// Why delivery failed, or a problem recording a delivery that worked.
+    pub error: Option<String>,
+    /// [`feedback_hash`] of the feedback this attempt sent.
+    pub feedback_hash: String,
+}
+
+impl DeliveryReport {
+    pub fn delivered(&self) -> bool {
+        self.via != DeliveryVia::None
+    }
+}
+
+/// The result of [`deliver_changed_checked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedDelivery {
+    NoFeedback,
+    Unchanged,
+    Attempted(DeliveryReport),
+}
+
+/// Sends the page's changed feedback through its feedback socket, waiting up
+/// to `wait` for the listener, then through the reply command when the socket
+/// did not accept it. Records the delivery in the meta when it worked.
+///
+/// `Err` means nothing was attempted (the feedback could not be read, or the
+/// page is a remote preview). Safe to call from a worker thread.
+pub fn deliver_changed_checked(
+    request: &Handoff,
+    title: &str,
+    command: &str,
+    wait: std::time::Duration,
+) -> Result<CheckedDelivery, String> {
+    let saved = saved_replies(request).map_err(|error| error.to_string())?;
     if !saved.has_feedback() {
-        return Ok(Delivery::NoFeedback);
+        return Ok(CheckedDelivery::NoFeedback);
     }
-    if delivered_hash(request)?.as_deref() == Some(feedback_hash(&saved).as_str()) {
-        return Ok(Delivery::Unchanged);
+    let hash = feedback_hash(&saved);
+    let delivered = delivered_hash(request).map_err(|error| error.to_string())?;
+    if delivered.as_deref() == Some(hash.as_str()) {
+        return Ok(CheckedDelivery::Unchanged);
     }
-    let message = compose_for_page(request, title, &saved)?;
-    deliver_or_wake_with(request, &message, command)?;
-    record_delivered(request)?;
-    Ok(Delivery::Sent)
+    let message = compose_for_page(request, title, &saved).map_err(|error| error.to_string())?;
+    let mut report = deliver_or_wake_checked(request, &message, command, wait)?;
+    report.feedback_hash = hash;
+    if !report.delivered() {
+        return Ok(CheckedDelivery::Attempted(report));
+    }
+    if let Err(error) = record_delivered(request) {
+        report.error = Some(format!(
+            "delivered, but could not record the delivery: {error}"
+        ));
+    }
+    Ok(CheckedDelivery::Attempted(report))
+}
+
+/// [`deliver_changed_checked`], then one line in the delivery log and
+/// `last_delivery` in the meta for the attempt. Logging problems are printed,
+/// never returned: they must not hide whether the agent got the feedback.
+pub fn deliver_changed_logged(
+    paths: &Paths,
+    request: &Handoff,
+    title: &str,
+    command: &str,
+    wait: std::time::Duration,
+) -> Result<CheckedDelivery, String> {
+    let checked = deliver_changed_checked(request, title, command, wait)?;
+    if let CheckedDelivery::Attempted(report) = &checked
+        && let Err(error) = crate::delivery_log::record_attempt(paths, request, report)
+    {
+        eprintln!("limpid: could not log the delivery attempt: {error}");
+    }
+    Ok(checked)
+}
+
+/// The socket → reply command chain of [`deliver_or_wake_with`], reporting
+/// each step instead of folding them into one error.
+fn deliver_or_wake_checked(
+    request: &Handoff,
+    message: &str,
+    command: &str,
+    wait: std::time::Duration,
+) -> Result<DeliveryReport, String> {
+    let meta = delivery_meta(request).map_err(|error| error.to_string())?;
+    let socket_outcome = meta
+        .get("feedback_sock")
+        .and_then(serde_json::Value::as_str)
+        .filter(|socket| !socket.is_empty())
+        .map(|socket| {
+            let signal = FeedbackSignal {
+                page: request.path.clone(),
+                message: wake_message(&request.path, message),
+            };
+            send_feedback_checked(Path::new(socket), &signal, wait)
+        });
+    if socket_outcome == Some(FeedbackOutcome::Accepted) {
+        return Ok(DeliveryReport {
+            via: DeliveryVia::Socket,
+            socket_outcome,
+            error: None,
+            feedback_hash: String::new(),
+        });
+    }
+    let pane_message = if meta.get("agent").and_then(serde_json::Value::as_str) == Some("codex") {
+        wake_message(&request.path, message)
+    } else {
+        message.to_owned()
+    };
+    let Err(pane_error) = deliver_with_command(request, &pane_message, command) else {
+        return Ok(DeliveryReport {
+            via: DeliveryVia::Pane,
+            socket_outcome,
+            error: None,
+            feedback_hash: String::new(),
+        });
+    };
+    let error = match socket_failure(socket_outcome.as_ref()) {
+        Some(socket_error) => format!("agent socket: {socket_error}; reply command: {pane_error}"),
+        None => format!("reply command: {pane_error}"),
+    };
+    Ok(DeliveryReport {
+        via: DeliveryVia::None,
+        socket_outcome,
+        error: Some(error),
+        feedback_hash: String::new(),
+    })
+}
+
+fn socket_failure(outcome: Option<&FeedbackOutcome>) -> Option<&str> {
+    match outcome? {
+        FeedbackOutcome::Accepted => None,
+        FeedbackOutcome::NotDelivered(reason)
+        | FeedbackOutcome::Refused(reason)
+        | FeedbackOutcome::Uncertain(reason) => Some(reason),
+    }
 }
 
 /// Where a page's feedback is pushed after it is saved locally: the page was
@@ -2121,6 +2279,288 @@ mod tests {
         deliver_or_wake_with(&request, "q1: yes", &command).unwrap();
         assert_eq!(fs::read_to_string(&delivered).unwrap(), "q1: yes");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// An agent page as the native viewer opens it: `agent.md` beside its
+    /// meta and a replies sidecar holding one answer.
+    #[cfg(unix)]
+    struct DeliveryFixture {
+        directory: PathBuf,
+        request: Handoff,
+        delivered: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl DeliveryFixture {
+        fn new(name: &str) -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "limpid-delivery-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir_all(&directory).unwrap();
+            let page = directory.join("agent.md");
+            fs::write(&page, "# Answer\n").unwrap();
+            fs::write(
+                directory.join("agent.meta.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "agent": "claude", "session_id": "session-1", "turn_spec": "0",
+                    "title": "Answer", "turn_ordinal": 12, "feedback_sock": null,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut saved = AgentReplies::default();
+            saved.replies.insert("q1".into(), "Use SQLite".into());
+            saved.save(&sidecar_path(&page)).unwrap();
+            Self {
+                delivered: directory.join("delivered.txt"),
+                request: Handoff {
+                    path: page,
+                    theme: Scheme::Dark,
+                    pane: None,
+                    source: None,
+                    source_hash: None,
+                    source_backed: false,
+                    args: Vec::new(),
+                    cwd: None,
+                },
+                directory,
+            }
+        }
+
+        fn working_command(&self) -> String {
+            format!("cat > '{}'", self.delivered.display())
+        }
+
+        fn socket(&self) -> PathBuf {
+            self.directory.join("agent.sock")
+        }
+
+        /// Points the page's meta at [`Self::socket`].
+        fn with_socket(self) -> Self {
+            let meta_path = self.directory.join("agent.meta.json");
+            let mut meta: serde_json::Value =
+                serde_json::from_slice(&fs::read(&meta_path).unwrap()).unwrap();
+            meta["feedback_sock"] = serde_json::json!(self.socket());
+            fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+            self
+        }
+
+        fn attempt(&self, command: &str) -> DeliveryReport {
+            match deliver_changed_checked(
+                &self.request,
+                "Answer",
+                command,
+                std::time::Duration::from_secs(2),
+            )
+            .unwrap()
+            {
+                CheckedDelivery::Attempted(report) => report,
+                other => panic!("expected an attempt, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for DeliveryFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    /// A feedback listener that reads one frame and answers `reply`, or
+    /// closes without answering when `reply` is `None`.
+    #[cfg(unix)]
+    fn fake_feedback_listener(
+        socket: &Path,
+        reply: Option<&'static [u8]>,
+    ) -> std::thread::JoinHandle<String> {
+        use std::io::{BufRead, BufReader};
+        let listener = UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            if let Some(reply) = reply {
+                stream.write_all(reply).unwrap();
+            }
+            line
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_deliver_via_socket_and_record_it_when_the_listener_accepts() {
+        let fixture = DeliveryFixture::new("accepted").with_socket();
+        let server = fake_feedback_listener(&fixture.socket(), Some(b"{\"ok\":true}\n"));
+
+        let report = fixture.attempt(&fixture.working_command());
+        let frame = server.join().unwrap();
+
+        assert_eq!(report.via, DeliveryVia::Socket);
+        assert_eq!(report.socket_outcome, Some(FeedbackOutcome::Accepted));
+        assert_eq!(report.error, None);
+        assert!(frame.contains("Use SQLite"));
+        assert!(!fixture.delivered.exists());
+        assert_eq!(
+            delivered_hash(&fixture.request).unwrap(),
+            Some(report.feedback_hash)
+        );
+        assert!(!feedback_changed(&fixture.request).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_fall_back_to_the_reply_command_when_the_socket_outcome_is_not_accepted() {
+        let cases: [(&str, Option<&'static [u8]>, &str); 3] = [
+            (
+                "refused",
+                Some(b"{\"ok\":false,\"error\":\"busy\"}\n"),
+                "refused",
+            ),
+            ("uncertain", None, "uncertain"),
+            ("not-delivered", None, "not_delivered"),
+        ];
+        for (name, reply, label) in cases {
+            let fixture = DeliveryFixture::new(name).with_socket();
+            let server =
+                (name != "not-delivered").then(|| fake_feedback_listener(&fixture.socket(), reply));
+
+            let report = fixture.attempt(&fixture.working_command());
+            if let Some(server) = server {
+                server.join().unwrap();
+            }
+
+            assert_eq!(report.via, DeliveryVia::Pane, "{name}");
+            assert_eq!(
+                crate::delivery_log::socket_label(report.socket_outcome.as_ref()),
+                label
+            );
+            assert_eq!(report.error, None, "{name}");
+            assert!(
+                fs::read_to_string(&fixture.delivered)
+                    .unwrap()
+                    .contains("Use SQLite"),
+                "{name}"
+            );
+            assert!(!feedback_changed(&fixture.request).unwrap(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_report_via_none_with_both_errors_when_socket_and_reply_command_fail() {
+        let fixture = DeliveryFixture::new("both-fail").with_socket();
+
+        // Reading stdin first keeps the write from racing the exit (EPIPE).
+        let report = fixture.attempt("cat > /dev/null; echo pane is gone >&2; exit 3");
+
+        assert_eq!(report.via, DeliveryVia::None);
+        assert!(matches!(
+            report.socket_outcome,
+            Some(FeedbackOutcome::NotDelivered(_))
+        ));
+        let error = report.error.unwrap();
+        assert!(error.contains("no agent is listening"), "{error}");
+        assert!(error.contains("pane is gone"), "{error}");
+        assert!(feedback_changed(&fixture.request).unwrap());
+        assert!(deliver_changed_with(&fixture.request, "Answer", "exit 3").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_report_absent_socket_and_use_the_reply_command_when_the_page_has_no_socket() {
+        let fixture = DeliveryFixture::new("no-socket");
+
+        let report = fixture.attempt(&fixture.working_command());
+
+        assert_eq!(report.via, DeliveryVia::Pane);
+        assert_eq!(report.socket_outcome, None);
+        assert!(fixture.delivered.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_skip_the_attempt_when_the_feedback_was_already_delivered() {
+        let fixture = DeliveryFixture::new("unchanged");
+        fixture.attempt(&fixture.working_command());
+
+        let again = deliver_changed_checked(
+            &fixture.request,
+            "Answer",
+            "exit 3",
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+
+        assert_eq!(again, CheckedDelivery::Unchanged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn should_append_one_log_line_per_attempt_with_via_and_socket_outcome() {
+        let fixture = DeliveryFixture::new("logged").with_socket();
+        let paths = Paths {
+            data: Some(fixture.directory.join("data")),
+            ..Paths::default()
+        };
+        let wait = std::time::Duration::from_secs(1);
+        let log = crate::delivery_log::log_path(&paths).unwrap();
+        let log_lines = || -> Vec<serde_json::Value> {
+            fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        };
+
+        deliver_changed_logged(&paths, &fixture.request, "Answer", "exit 3", wait).unwrap();
+        let after_failure = log_lines();
+        let meta_after_failure = page_meta(&fixture.request).unwrap();
+        deliver_changed_logged(
+            &paths,
+            &fixture.request,
+            "Answer",
+            &fixture.working_command(),
+            wait,
+        )
+        .unwrap();
+        deliver_changed_logged(&paths, &fixture.request, "Answer", "exit 3", wait).unwrap();
+        let lines = log_lines();
+
+        assert_eq!(after_failure.len(), 1);
+        assert_eq!(meta_after_failure["last_delivery"]["via"], "none");
+        assert!(meta_after_failure["last_delivery"]["error"].is_string());
+        assert_eq!(lines.len(), 2, "an unchanged send is not an attempt");
+        let page = fixture.directory.join("agent.html");
+        for line in &lines {
+            assert_eq!(line["page"], page.to_str().unwrap());
+            assert_eq!(line["agent"], "claude");
+            assert_eq!(line["session_id"], "session-1");
+            assert_eq!(line["turn_ordinal"], 12);
+            assert_eq!(line["socket"], "not_delivered");
+            assert!(line["at"].as_str().unwrap().ends_with('Z'));
+        }
+        assert_eq!(lines[0]["via"], "none");
+        assert!(
+            lines[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("reply command")
+        );
+        assert_eq!(lines[1]["via"], "pane");
+        assert!(lines[1]["error"].is_null());
+        assert_eq!(
+            lines[1]["feedback_hash"],
+            delivered_hash(&fixture.request).unwrap().unwrap()
+        );
+        let meta = page_meta(&fixture.request).unwrap();
+        assert_eq!(meta["last_delivery"]["via"], "pane");
+        assert!(meta["last_delivery"]["error"].is_null());
     }
 
     #[test]
