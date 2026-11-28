@@ -1,6 +1,7 @@
 pub mod agent_page;
 pub mod claude;
 pub mod codex;
+pub mod delivery_log;
 pub mod doc;
 pub mod file_refs;
 pub mod grammars;
