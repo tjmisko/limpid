@@ -256,6 +256,10 @@ impl Page for WatchedPage {
         self.page.close_requested();
     }
 
+    fn write_and_close_requested(&mut self) {
+        self.page.write_and_close_requested();
+    }
+
     fn closing(&self) -> bool {
         self.page.closing()
     }

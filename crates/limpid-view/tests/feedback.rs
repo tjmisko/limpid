@@ -103,6 +103,14 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// Sends are logged under the test's own directory, never the user's.
+fn log_paths(dir: &std::path::Path) -> limpid_core::paths::Paths {
+    limpid_core::paths::Paths {
+        data: Some(dir.join("data")),
+        ..limpid_core::paths::Paths::default()
+    }
+}
+
 fn fake_spawner(script: &Rc<RefCell<Script>>) -> EditorSpawner {
     let script = script.clone();
     Box::new(move |_config: &EditorConfig| {
@@ -149,7 +157,9 @@ fn world_from(
     let page = DocPage::open(&file, &settings, Scheme::Dark, common::fonts()).unwrap();
     let title = page.title();
     let spawner = spawner.unwrap_or_else(|| fake_spawner(&script));
-    let feedback = Feedback::new(handoff, title, &settings).with_spawner(spawner);
+    let feedback = Feedback::new(handoff, title, &settings)
+        .with_spawner(spawner)
+        .with_paths(log_paths(&dir));
     let mut page = page
         .with_feedback(feedback)
         .with_closer(Box::new(Closes(closed.clone())));
@@ -246,7 +256,8 @@ fn edit_only_pages_review_export_and_submit_the_diff_as_an_edit() {
         let reopened =
             DocPage::open(&world.file, &settings, Scheme::Dark, common::fonts()).unwrap();
         let feedback = Feedback::new(handoff, reopened.title(), &settings)
-            .with_spawner(fake_spawner(&world.script));
+            .with_spawner(fake_spawner(&world.script))
+            .with_paths(log_paths(&world.dir));
         assert!(feedback.has_edits());
         world.page = reopened
             .with_feedback(feedback)
@@ -584,8 +595,26 @@ fn a_real_nvim_can_rewrite_a_focused_block_with_wq() {
 impl World {
     fn press(&mut self, key: &str) -> bool {
         let changed = self.page.handle_input(&KeyInput::named(key));
+        self.settle();
         paint(&mut self.page);
         changed
+    }
+
+    /// Tick as the window does until no send waits on its worker.
+    fn settle(&mut self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self
+            .page
+            .feedback()
+            .is_some_and(|feedback| feedback.push_in_flight())
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a send never answered"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            self.page.tick();
+        }
     }
 
     fn type_line(&mut self, text: &str) {
@@ -608,6 +637,7 @@ impl World {
 
     fn act_as_window(&mut self) {
         common::act_as_window(&mut self.page);
+        self.settle();
         paint(&mut self.page);
     }
 
@@ -621,6 +651,7 @@ impl World {
     fn say(&mut self, event: EditorEvent) {
         self.script.borrow_mut().events.push_back(event);
         self.page.tick();
+        self.settle();
         paint(&mut self.page);
     }
 
@@ -716,6 +747,7 @@ fn should_save_and_send_when_the_window_close_button_is_used() {
     world.field(1);
     world.press("2");
     world.page.close_requested();
+    world.settle();
     assert_eq!(world.closed.get(), Some(CloseKind::Window));
     let message = std::fs::read_to_string(&delivered).unwrap();
     assert!(message.contains("q1: Postgres, shared"), "{message}");
@@ -818,18 +850,23 @@ fn should_deliver_and_close_when_writing_and_quitting() {
 }
 
 #[test]
-fn should_close_say_not_sent_and_keep_the_save_when_delivery_fails() {
+fn should_stay_open_say_not_sent_and_close_unsent_on_q_when_delivery_fails() {
     let mut world = world("sendfail", false, "[reply]\ncommand = \"exit 7\"\n", None);
     world.field(1);
     world.press("1");
     world.command("wq");
-    assert_eq!(world.closed.get(), Some(CloseKind::Window), "closes anyway");
+    assert_eq!(world.closed.get(), None, "the page stays open");
     assert!(
         world.flash().starts_with("Not sent, kept on disk"),
         "{}",
         world.flash()
     );
+    let notice = world.page.feedback().unwrap().notice().unwrap();
+    assert_eq!(notice.text, "disconnected from agent session");
     assert!(sidecar_path(&world.file).exists());
+    world.command("q");
+    assert_eq!(world.closed.get(), Some(CloseKind::Window));
+    assert!(sidecar_path(&world.file).exists(), "the feedback stays");
 }
 
 #[test]
