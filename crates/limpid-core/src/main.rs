@@ -210,6 +210,19 @@ struct PageMeta {
     cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+    /// Position of the response from the start of the session, from 1, for a
+    /// single-turn spec. Stable as later turns arrive, unlike `turn_spec`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_ordinal: Option<usize>,
+    /// Positions from the start of the session, ascending, for a range spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_ordinals: Option<Vec<usize>>,
+    /// First non-empty line of the (newest) response, Markdown removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_excerpt: Option<String>,
+    /// Timestamp of the response, when the transcript records one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_at: Option<String>,
 }
 
 fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
@@ -541,6 +554,7 @@ fn write_agent_page(
     std::fs::write(&markdown_path, &page.markdown)?;
     let mut meta_path = destination.clone();
     meta_path.set_extension("meta.json");
+    let identity = limpid_core::page_meta::response_identity(turns, spec);
     std::fs::write(
         meta_path,
         serde_json::to_vec_pretty(&PageMeta {
@@ -554,6 +568,10 @@ fn write_agent_page(
                 .as_deref()
                 .and_then(|cwd| limpid_core::page_meta::git_branch(Path::new(cwd))),
             cwd,
+            turn_ordinal: identity.ordinal,
+            turn_ordinals: Some(identity.ordinals).filter(|ordinals| !ordinals.is_empty()),
+            turn_excerpt: identity.excerpt,
+            turn_at: None,
         })?,
     )?;
     println!("{}", destination.display());
@@ -1118,5 +1136,78 @@ mod tests {
         .unwrap();
         assert_eq!(new.title, "T");
         assert_eq!(new.feedback_sock.as_deref(), Some("/run/s.sock"));
+        assert!(new.turn_ordinal.is_none());
+        assert!(new.turn_ordinals.is_none());
+        assert!(new.turn_excerpt.is_none());
+        assert!(new.turn_at.is_none());
+    }
+
+    fn written_meta(cache: &Path, spec: &str) -> PageMeta {
+        let turns = ["## First answer", "Second *answer*", "", "Third answer"]
+            .iter()
+            .map(|response| limpid_core::codex::Turn {
+                prompt: "question".into(),
+                response: (*response).into(),
+            })
+            .collect::<Vec<_>>();
+        let paths = Paths {
+            cache: Some(cache.to_path_buf()),
+            ..Paths::default()
+        };
+        write_agent_page(
+            "claude",
+            &turns,
+            None,
+            spec,
+            Some(format!("session-{spec}")),
+            None,
+            None,
+            None,
+            &paths,
+        )
+        .unwrap();
+        let meta_path = std::fs::read_dir(cache.join("limpid"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.to_string_lossy().ends_with(".meta.json")
+                    && std::fs::read_to_string(path)
+                        .unwrap()
+                        .contains(&format!("session-{spec}"))
+            })
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(meta_path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn should_round_trip_ordinal_and_excerpt_when_writing_a_single_turn_page() {
+        let cache =
+            std::env::temp_dir().join(format!("limpid-meta-ordinal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let meta = written_meta(&cache, "1");
+        assert_eq!(meta.turn_spec, "1");
+        assert_eq!(meta.turn_ordinal, Some(2));
+        assert_eq!(meta.turn_ordinals, None);
+        assert_eq!(meta.turn_excerpt.as_deref(), Some("Second answer"));
+        assert_eq!(meta.turn_at, None);
+        let again: PageMeta = serde_json::from_slice(&serde_json::to_vec(&meta).unwrap()).unwrap();
+        assert_eq!(again.turn_ordinal, Some(2));
+        assert_eq!(again.turn_excerpt, meta.turn_excerpt);
+        let text = serde_json::to_string(&meta).unwrap();
+        assert!(!text.contains("turn_at"), "unknown time is omitted: {text}");
+        assert!(!text.contains("turn_ordinals"), "{text}");
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    fn should_write_turn_ordinals_when_writing_a_range_page() {
+        let cache = std::env::temp_dir().join(format!("limpid-meta-range-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let meta = written_meta(&cache, "0..=1");
+        assert_eq!(meta.turn_ordinal, None);
+        assert_eq!(meta.turn_ordinals, Some(vec![2, 3]));
+        assert_eq!(meta.turn_excerpt.as_deref(), Some("Third answer"));
+        std::fs::remove_dir_all(&cache).unwrap();
     }
 }

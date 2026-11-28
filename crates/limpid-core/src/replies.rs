@@ -1038,7 +1038,9 @@ pub fn page_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>>
 }
 
 /// The message for `replies` with the page's agent and turn named in its
-/// first line.
+/// first line. An agent page's message leads with a link to the page that
+/// names the response by its position in the session, so it still points at
+/// the right response after later turns or a `/clear`.
 pub fn compose_for_page(
     request: &Handoff,
     title: &str,
@@ -1049,16 +1051,19 @@ pub fn compose_for_page(
         .get("agent")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("file");
+    if agent == "file" {
+        return Ok(compose_message(title, agent, "file", replies));
+    }
     let spec = meta
         .get("turn_spec")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("0");
-    let context = if agent == "file" {
-        "file".to_owned()
-    } else {
-        format!("turn {}", if spec.is_empty() { "0" } else { spec })
-    };
-    Ok(compose_message(title, agent, &context, replies))
+    let context = format!("turn {}", if spec.is_empty() { "0" } else { spec });
+    Ok(format!(
+        "{}\n{}",
+        crate::page_meta::response_link(&meta, &request.path),
+        compose_message(title, agent, &context, replies)
+    ))
 }
 
 /// The feedback saved for the page: in-file annotations of a Markdown file,
@@ -1763,6 +1768,78 @@ mod tests {
                 "\"newer late\" (turn 0, L1-1): user commented: \"newer late\"",
             ]
         );
+    }
+
+    fn compose_handoff(page: &Path) -> Handoff {
+        Handoff {
+            path: page.to_path_buf(),
+            theme: Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+            args: Vec::new(),
+            cwd: None,
+        }
+    }
+
+    fn one_reply() -> AgentReplies {
+        let mut replies = AgentReplies::default();
+        replies.replies.insert("q1".into(), "SQLite".into());
+        replies
+    }
+
+    #[test]
+    fn should_lead_the_composed_message_with_a_file_link_naming_the_ordinal_and_excerpt() {
+        let directory = scratch_dir("compose-link");
+        let page = directory.join("claude-ab12 copy.html");
+        fs::write(&page, "<html></html>").unwrap();
+        fs::write(
+            page.with_extension("meta.json"),
+            r#"{"agent":"claude","turn_spec":"3","turn_ordinal":12,
+                "turn_excerpt":"First line of it…","session_id":"s"}"#,
+        )
+        .unwrap();
+        let message = compose_for_page(&compose_handoff(&page), "Plan", &one_reply()).unwrap();
+        let url = crate::page_meta::file_url(&page);
+        assert!(url.contains("claude-ab12%20copy.html"), "{url}");
+        assert_eq!(
+            message,
+            format!(
+                "[turn 3 · response #12 · \"First line of it…\"]({url})\nre: Plan (claude, turn 3)\nq1: SQLite"
+            )
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn should_label_the_link_turn_n_when_the_meta_lacks_turn_ordinal() {
+        let directory = scratch_dir("compose-old-meta");
+        let page = directory.join("claude-old.html");
+        fs::write(&page, "<html></html>").unwrap();
+        fs::write(
+            page.with_extension("meta.json"),
+            r#"{"agent":"claude","session_id":"s","turn_spec":"2","source":null}"#,
+        )
+        .unwrap();
+        let message = compose_for_page(&compose_handoff(&page), "Plan", &one_reply()).unwrap();
+        let first = message.lines().next().unwrap();
+        assert_eq!(
+            first,
+            format!("[turn 2]({})", crate::page_meta::file_url(&page))
+        );
+        assert_eq!(message.lines().nth(1), Some("re: Plan (claude, turn 2)"));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn should_not_add_a_link_when_the_page_is_a_plain_file() {
+        let directory = scratch_dir("compose-file");
+        let page = directory.join("notes.md");
+        fs::write(&page, "# Notes\n").unwrap();
+        let message = compose_for_page(&compose_handoff(&page), "Notes", &one_reply()).unwrap();
+        assert_eq!(message, "re: Notes (file, file)\nq1: SQLite");
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
