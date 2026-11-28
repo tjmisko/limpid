@@ -1,0 +1,185 @@
+import type { On } from 'claude-code'
+import { expect, test } from 'claude-code/testing'
+
+// The test runtime has timers; the plugin types leave them out.
+declare function setTimeout(callback: () => void, ms: number): unknown
+
+// A promise the test settles by hand.
+function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>(settle => { resolve = settle })
+  return { promise, resolve }
+}
+
+type Ack = { socket: string, id: string, ok: string, queued: boolean }
+type Submit = { text: string, done: (result: { text: string } | { drop: string }) => void }
+
+type State = {
+  id: string
+  sent: string[]
+  // Each listener's stdout, by socket: the test pushes lines the plugin reads.
+  emit: Map<string, (line: string) => void>
+  submits: Submit[]
+  // Submits started but not yet settled, to catch two running at once.
+  running: number
+  mostRunning: number
+  acks: Ack[]
+  // Sockets whose listener the plugin stopped.
+  stopped: string[]
+  // The QUEUED_ACK_MS sleeps the plugin started, settled by the test.
+  sleeps: Array<() => void>
+}
+
+// Stands in for the engine: listeners whose stdout the test writes, a
+// prompt.submit the test settles, and acknowledger runs that are recorded.
+function engine(on: On, state: State) {
+  on('command.register', () => ({ value: { command: 'read' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('session.id', () => ({ value: state.id }))
+  on('session.messages', () => ({ value: [] }))
+  on('session.model', () => ({ value: 'test-model' }))
+  on('env.get', (_, e) => ({ value: e.name === 'XDG_RUNTIME_DIR' ? '/run/test' : e.name === 'OS' ? undefined : '/home/test' }))
+  on('process.spawn', async function* (_, e) {
+    const socket = e.argv.at(-1) ?? ''
+    const lines: string[] = []
+    let wake = () => {}
+    state.emit.set(socket, line => { lines.push(line); wake() })
+    try {
+      while (true) {
+        while (lines.length === 0) await new Promise<void>(resolve => { wake = resolve })
+        yield { stream: 'stdout' as const, text: `${lines.shift()}\n` }
+      }
+    } finally {
+      state.stopped.push(socket)
+    }
+  })
+  on('process.run', (_, e) => {
+    if (e.argv.at(-2) === 'claude') {
+      state.sent.push(e.init?.stdin ?? '')
+      return { value: { exitCode: 0, stdout: '/tmp/page.html\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[0] === 'python3' && e.argv[1] === '-c' && e.argv.length >= 6) {
+      state.acks.push({ socket: e.argv[3] ?? '', id: e.argv[4] ?? '', ok: e.argv[5] ?? '', queued: e.argv[6] === 'queued' })
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('prompt.submit', async (_, e) => {
+    state.running += 1
+    state.mostRunning = Math.max(state.mostRunning, state.running)
+    const settled = deferred<{ text: string } | { drop: string }>()
+    state.submits.push({ text: e.text, done: settled.resolve })
+    const result = await settled.promise
+    state.running -= 1
+    return result
+  })
+  on('clock.sleep', async () => {
+    await new Promise<void>(resolve => { state.sleeps.push(resolve) })
+    return { value: undefined }
+  })
+}
+
+function fresh(): State {
+  return { id: 'first', sent: [], emit: new Map(), submits: [], running: 0, mostRunning: 0, acks: [], stopped: [], sleeps: [] }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise<void>(resolve => { setTimeout(resolve, ms) })
+}
+
+// Lets the plugin's detached work catch up, polling until `ready` holds.
+async function until(ready: () => boolean): Promise<void> {
+  for (let tries = 0; tries < 200 && !ready(); tries++) await pause(5)
+}
+
+function frame(id: string, message: string): string {
+  return JSON.stringify({ id, message })
+}
+
+const FIRST = '/run/test/limpid/claude-first.sock'
+const SECOND = '/run/test/limpid/claude-second.sock'
+
+test('should submit frames from two windows one after another, never concurrently', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const emit = state.emit.get(FIRST)!
+  emit(frame('1', 'from window one'))
+  emit(frame('2', 'from window two'))
+  await until(() => state.submits.length >= 1)
+  // Give a second submit every chance to start early.
+  await pause(50)
+  expect(state.submits.map(s => s.text)).toEqual(['from window one'])
+  state.submits[0]!.done({ text: 'from window one' })
+  await until(() => state.submits.length >= 2)
+  expect(state.submits.map(s => s.text)).toEqual(['from window one', 'from window two'])
+  state.submits[1]!.done({ text: 'from window two' })
+  await until(() => state.acks.length >= 2)
+  expect(state.mostRunning).toBe(1)
+  expect(state.acks.map(a => a.id)).toEqual(['1', '2'])
+})
+
+test('should ack each frame only after its own submit settles', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const emit = state.emit.get(FIRST)!
+  emit(frame('1', 'accepted one'))
+  emit(frame('2', 'dropped one'))
+  await until(() => state.submits.length >= 1)
+  await pause(50)
+  expect(state.acks).toEqual([])
+  state.submits[0]!.done({ text: 'accepted one' })
+  await until(() => state.acks.length >= 1 && state.submits.length >= 2)
+  expect(state.acks).toEqual([{ socket: FIRST, id: '1', ok: '1', queued: false }])
+  state.submits[1]!.done({ drop: 'a hook refused it' })
+  await until(() => state.acks.length >= 2)
+  expect(state.acks[1]).toEqual({ socket: FIRST, id: '2', ok: '0', queued: false })
+})
+
+test('should ack a frame as queued when its submit has not settled by the ack deadline', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  state.emit.get(FIRST)!(frame('1', 'mid-turn'))
+  await until(() => state.submits.length >= 1 && state.sleeps.length >= 1)
+  expect(state.acks).toEqual([])
+  state.sleeps[0]!()
+  await until(() => state.acks.length >= 1)
+  expect(state.acks).toEqual([{ socket: FIRST, id: '1', ok: '1', queued: true }])
+  state.submits[0]!.done({ text: 'mid-turn' })
+  await pause(50)
+  expect(state.acks.length).toBe(1)
+})
+
+test('should keep delivering to a page opened before /clear', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'read', args: '' } as never)
+  await $.session.end({ reason: 'clear', sessionId: 'first', resume: { sessionId: 'first' } } as never)
+  state.id = 'second'
+  await $.command.run({ command: 'read', args: '' } as never)
+  expect(JSON.parse(state.sent[1] ?? '{}').feedback_sock).toBe(SECOND)
+
+  state.emit.get(FIRST)!(frame('1', 'feedback on a page from before /clear'))
+  await until(() => state.submits.length >= 1)
+  expect(state.submits.map(s => s.text)).toEqual(['feedback on a page from before /clear'])
+  state.submits[0]!.done({ text: 'feedback on a page from before /clear' })
+  await until(() => state.acks.length >= 1)
+  expect(state.acks).toEqual([{ socket: FIRST, id: '1', ok: '1', queued: false }])
+
+  state.emit.get(FIRST)!(frame('2', 'more feedback on that page'))
+  await until(() => state.submits.length >= 2)
+  expect(state.submits.map(s => s.text).at(-1)).toBe('more feedback on that page')
+  state.submits[1]!.done({ text: 'more feedback on that page' })
+  await until(() => state.acks.length >= 2)
+  expect(state.acks[1]).toEqual({ socket: FIRST, id: '2', ok: '1', queued: false })
+
+  state.emit.get(SECOND)!(frame('1', 'feedback on a page from after /clear'))
+  await until(() => state.submits.length >= 3)
+  state.submits[2]!.done({ text: 'feedback on a page from after /clear' })
+  await until(() => state.acks.length >= 3)
+  expect(state.acks[2]).toEqual({ socket: SECOND, id: '1', ok: '1', queued: false })
+  expect(state.stopped).toEqual([])
+})
