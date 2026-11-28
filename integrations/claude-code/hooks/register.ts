@@ -3,13 +3,19 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const ARGUMENT_HINT = '[0 | 0..2 | 1..=3 | 2.. | ..4]'
 const TIMEOUT_MS = 30_000
+// How long a frame waits for its own submit before the plugin acknowledges it
+// as queued. It stays well under the listener's 9 s ack wait, which in turn
+// stays under the viewer's 10 s send wait.
+const QUEUED_ACK_MS = 6_000
 
 // Binds the wake socket. Each frame is printed with an id and answered only
 // after the plugin acknowledges it on a second connection, `{"ack": id, "ok":
-// bool}`, once `$.prompt.submit` has accepted or refused the prompt. A frame
-// nobody acknowledges is dropped without an answer, so the host reports the
-// result as uncertain instead of claiming a prompt that may not exist. A
-// listener whose session is gone fails to connect and the host falls back.
+// bool, "queued": bool}`, once `$.prompt.submit` has accepted or refused the
+// prompt, or once the plugin holds it queued behind a running turn. A frame
+// nobody acknowledges within 9 s is dropped without an answer, so the host
+// reports the result as uncertain instead of claiming a prompt that may not
+// exist. A listener whose session is gone fails to connect and the host falls
+// back.
 const LISTENER = `
 import json, os, socket, sys, threading
 path = sys.argv[1]
@@ -51,22 +57,24 @@ def serve(connection):
                 with lock: entry = pending.get(frame["ack"])
                 if entry:
                     entry["ok"] = frame.get("ok") is True
+                    entry["queued"] = frame.get("queued") is True
                     entry["done"].set()
                 return
             with lock:
                 counter += 1
                 ident = str(counter)
-                entry = {"done": threading.Event(), "ok": False}
+                entry = {"done": threading.Event(), "ok": False, "queued": False}
                 pending[ident] = entry
             try:
                 frame["id"] = ident
                 sys.stdout.write(json.dumps(frame) + "\\n")
                 sys.stdout.flush()
-                confirmed = entry["done"].wait(1.5)
+                confirmed = entry["done"].wait(9)
             finally:
                 with lock: pending.pop(ident, None)
             if not confirmed: return
-            if entry["ok"]: answer(connection, {"ok": True})
+            if entry["ok"] and entry["queued"]: answer(connection, {"ok": True, "queued": True})
+            elif entry["ok"]: answer(connection, {"ok": True})
             else: answer(connection, {"ok": False, "error": "the agent did not accept the prompt"})
         except OSError: return
 
@@ -126,22 +134,24 @@ def serve(handle):
             with lock: entry = pending.get(frame["ack"])
             if entry:
                 entry["ok"] = frame.get("ok") is True
+                entry["queued"] = frame.get("queued") is True
                 entry["done"].set()
             return
         with lock:
             counter += 1
             ident = str(counter)
-            entry = {"done": threading.Event(), "ok": False}
+            entry = {"done": threading.Event(), "ok": False, "queued": False}
             pending[ident] = entry
         try:
             frame["id"] = ident
             sys.stdout.write(json.dumps(frame) + "\\n")
             sys.stdout.flush()
-            confirmed = entry["done"].wait(1.5)
+            confirmed = entry["done"].wait(9)
         finally:
             with lock: pending.pop(ident, None)
         if not confirmed: return
-        if entry["ok"]: answer(handle, {"ok": True})
+        if entry["ok"] and entry["queued"]: answer(handle, {"ok": True, "queued": True})
+        elif entry["ok"]: answer(handle, {"ok": True})
         else: answer(handle, {"ok": False, "error": "the agent did not accept the prompt"})
     except OSError: return
     finally:
@@ -164,34 +174,42 @@ import json, socket, sys
 connection = socket.socket(socket.AF_UNIX)
 connection.settimeout(2)
 connection.connect(sys.argv[1])
-connection.sendall(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1"}).encode() + b"\\n")
+connection.sendall(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
 `
 
 const WINDOWS_ACKNOWLEDGER = `
 import json, sys
 with open(sys.argv[1], 'r+b', buffering=0) as connection:
-    connection.write(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1"}).encode() + b"\\n")
+    connection.write(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
 `
 
-let feedbackSock: string | undefined
-let listenerSession: string | undefined
-let listener: AsyncGenerator<unknown, unknown> | undefined
+type Listener = { stream: AsyncGenerator<unknown, unknown>, socket: string }
 
-function stopListener(): void {
-  void listener?.return(undefined)
-  listener = undefined
-  listenerSession = undefined
+// One listener per session id this process has had. A /clear moves the
+// process to a new session id but leaves the pages opened before it pointing
+// at the old socket, so older listeners keep running, and every listener
+// submits through `$.prompt.submit`, which enters the current conversation.
+// They all die with the Claude Code process.
+const listeners = new Map<string, Listener>()
+// The current session's socket, the one /read hands to new pages.
+let feedbackSock: string | undefined
+// Every frame, from any listener, submits after the one before it settles.
+let submissions: Promise<unknown> = Promise.resolve()
+
+function stopListeners(): void {
+  for (const { stream } of listeners.values()) void stream.return(undefined)
+  listeners.clear()
   feedbackSock = undefined
 }
 
-// A /clear ends the session and starts no new one, so /read binds the socket
-// for the current session id when the one it has belongs to another.
+// A /clear ends the session and starts no new one, so /read binds a socket for
+// the current session id when none is bound for it yet.
 async function ensureListener($: EngineInterface): Promise<void> {
   let sessionId: string | undefined
   try { sessionId = await $.session.id() } catch { sessionId = undefined }
-  if (!sessionId) { stopListener(); return }
-  if (listener && listenerSession === sessionId) return
-  stopListener()
+  if (!sessionId) { feedbackSock = undefined; return }
+  const existing = listeners.get(sessionId)
+  if (existing) { feedbackSock = existing.socket; return }
   const runtime = await $.env.get('XDG_RUNTIME_DIR')
   const home = (await $.env.get('HOME')) ?? '~'
   const windows = (await $.env.get('OS')) === 'Windows_NT'
@@ -200,8 +218,8 @@ async function ensureListener($: EngineInterface): Promise<void> {
     ? `\\\\.\\pipe\\limpid-claude-${sessionId.replace(/[^A-Za-z0-9_.-]/g, '-')}`
     : `${directory}/claude-${sessionId}.sock`
   const stream = $.process.spawn({ argv: ['python3', '-c', windows ? WINDOWS_LISTENER : LISTENER, socket] })
-  listener = stream
-  listenerSession = sessionId
+  const entry: Listener = { stream, socket }
+  listeners.set(sessionId, entry)
   feedbackSock = socket
   // Inside herdr-app, Alt-R finds this terminal's session here.
   const terminal = await $.env.get('HC_TERMINAL_ID')
@@ -209,6 +227,7 @@ async function ensureListener($: EngineInterface): Promise<void> {
     const record = JSON.stringify({ agent: 'claude', session_id: sessionId })
     void $.process.run(['sh', '-c', 'mkdir -p "$1" && printf %s "$2" > "$1/$3.session"', 'sh', `${home}/.cache/limpid/herdr`, record, terminal]).catch(() => {})
   }
+  const owner = sessionId
   void (async () => {
     let buffer = ''
     try {
@@ -226,25 +245,53 @@ async function ensureListener($: EngineInterface): Promise<void> {
         }
       }
     } catch { /* listener could not start */ }
-    if (listener === stream) {
-      listener = undefined
-      listenerSession = undefined
-      feedbackSock = undefined
-    }
+    if (listeners.get(owner) !== entry) return
+    listeners.delete(owner)
+    if (feedbackSock === socket) feedbackSock = undefined
   })()
 }
 
-// Submit the prompt, then tell the listener how it went. The acknowledgment is
-// what lets a remote host report success: without it the listener stays silent.
+// Puts the prompt on the submit chain and resolves with whether it entered
+// the session. A `{ drop }` result means it did not, the same as a rejection.
+function enqueueSubmit($: EngineInterface, text: string): Promise<boolean> {
+  const submitted = submissions.then(async () => {
+    const result = await $.prompt.submit({ text })
+    return result.drop === undefined
+  }).catch(() => false)
+  submissions = submitted
+  return submitted
+}
+
+// What `$.prompt.submit` does while the agent is mid-turn, per the plugin
+// types (`.claude-plugin/types/claude-code/index.d.ts`: the docs on
+// `EngineInterface.prompt.submit`, `PromptSubmitInput.turnId`,
+// `PromptSubmitArgs` and `PromptSubmitResult`): a plugin's prompt is "a turn
+// of its own, once the session is idle"; its `prompt.submit` chain carries no
+// `turnId` because it "runs once it is idle"; and the result "resolves once
+// the prompt entered the session and its turn started, or it was queued behind
+// the running one; not when the turn ends". A refusal resolves as
+// `{ drop: reason }` rather than rejecting. The types do not say outright
+// whether the promise stays pending for the rest of a running turn, and that
+// is unverified at runtime, so this code assumes it may block until the
+// running turn ends.
+//
+// So each frame submits in order through one chain and is acknowledged after
+// its own submit settles, with the real verdict, when that happens within
+// QUEUED_ACK_MS. Past that, the plugin has taken the frame and holds it on the
+// chain, so it acknowledges `{"ok":true,"queued":true}` instead of letting the
+// listener's wait run out and the host fall back to typing a duplicate.
 async function submitAndAcknowledge($: EngineInterface, socket: string, signal: { id?: unknown, message: string }): Promise<void> {
-  let accepted = false
-  try {
-    await $.prompt.submit({ text: signal.message })
-    accepted = true
-  } catch { accepted = false }
+  const submitted = enqueueSubmit($, signal.message)
   if (typeof signal.id !== 'string') return
+  const deadline = new AbortController()
+  // A clock that fails leaves the frame to its submit.
+  const waited = $.clock.sleep(QUEUED_ACK_MS, { signal: deadline.signal }).then(() => 'queued' as const, () => submitted)
+  const verdict = await Promise.race([submitted, waited])
+  deadline.abort()
   const acknowledger = socket.startsWith('\\\\.\\pipe\\') ? WINDOWS_ACKNOWLEDGER : ACKNOWLEDGER
-  try { await $.process.run(['python3', '-c', acknowledger, socket, signal.id, accepted ? '1' : '0'], { timeoutMs: 5_000 }) } catch { /* the listener reports the lost acknowledgment */ }
+  const argv = ['python3', '-c', acknowledger, socket, signal.id, verdict === false ? '0' : '1']
+  if (verdict === 'queued') argv.push('queued')
+  try { await $.process.run(argv, { timeoutMs: 5_000 }) } catch { /* the listener reports the lost acknowledgment */ }
 }
 
 export const register: Register = on => {
@@ -258,8 +305,16 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // A /clear or an in-process resume fires this too, and the process goes on
+  // under another session id with no session.start. Pages opened before it
+  // still name the old socket, so its listener stays up and submits into the
+  // conversation that follows. Any other end is the process leaving.
   on('session.end', async ($, e, next) => {
-    stopListener()
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      feedbackSock = undefined
+      return next(e)
+    }
+    stopListeners()
     return next(e)
   })
 
