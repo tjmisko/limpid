@@ -10,6 +10,9 @@ use std::{
 pub struct Turn {
     pub prompt: String,
     pub response: String,
+    /// When the response was written, as the transcript records it (RFC 3339).
+    /// `None` when the source has no times.
+    pub at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -39,7 +42,11 @@ fn close_turn(open: &mut Option<OpenTurn>, turns: &mut Vec<Turn>) {
         .trim()
         .to_owned();
     if !prompt.is_empty() && !response.is_empty() {
-        turns.push(Turn { prompt, response });
+        turns.push(Turn {
+            prompt,
+            response,
+            at: None,
+        });
     }
 }
 
@@ -257,11 +264,13 @@ mod tests {
             vec![
                 Turn {
                     prompt: "first prompt".into(),
-                    response: "first answer".into()
+                    response: "first answer".into(),
+                    at: None,
                 },
                 Turn {
                     prompt: "second prompt".into(),
-                    response: "second answer".into()
+                    response: "second answer".into(),
+                    at: None,
                 }
             ]
         );

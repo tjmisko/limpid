@@ -1,7 +1,11 @@
 mod page_cmd;
 
-use limpid_core::{AGENT_INSTRUCTIONS, paths::Paths, render};
-use serde::{Deserialize, Serialize};
+use limpid_core::{
+    AGENT_INSTRUCTIONS,
+    agent_page::{self, PageMeta},
+    paths::Paths,
+    render,
+};
 use serde_json::Value;
 use std::{
     error::Error,
@@ -9,8 +13,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-
-const KEEP_AGENT_PAGES: usize = 500;
 
 fn main() {
     if let Err(error) = run() {
@@ -73,6 +75,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
             &paths,
         )?,
+        Some("claude-index") if args.len() == 1 => agent_index("claude", &paths)?,
         Some("pi") if args.len() <= 2 => stdin_agent(
             "pi",
             args.get(1).and_then(|arg| arg.to_str()).unwrap_or(""),
@@ -86,7 +89,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
             );
         }
     }
@@ -194,36 +197,6 @@ fn grammars(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Er
         }
     }
     Ok(())
-}
-
-#[derive(Serialize, Deserialize)]
-struct PageMeta {
-    agent: String,
-    session_id: Option<String>,
-    turn_spec: String,
-    source: Option<PathBuf>,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    feedback_sock: Option<String>,
-    /// Working directory and branch the session was in when the page was written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    branch: Option<String>,
-    /// Position of the response from the start of the session, from 1, for a
-    /// single-turn spec. Stable as later turns arrive, unlike `turn_spec`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_ordinal: Option<usize>,
-    /// Positions from the start of the session, ascending, for a range spec.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_ordinals: Option<Vec<usize>>,
-    /// First non-empty line of the (newest) response, Markdown removed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_excerpt: Option<String>,
-    /// Timestamp of the response, when the transcript records one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    turn_at: Option<String>,
 }
 
 fn codex(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
@@ -409,27 +382,10 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
                 vec![limpid_core::codex::Turn {
                     prompt: String::new(),
                     response: response.to_owned(),
+                    at: None,
                 }]
             } else {
-                let messages = value
-                    .get("messages")
-                    .and_then(Value::as_array)
-                    .ok_or("claude input requires a messages array or last_assistant_message")?;
-                let messages = messages
-                    .iter()
-                    .filter_map(|message| {
-                        let role = match message.get("role")?.as_str()? {
-                            "user" => limpid_core::claude::Role::User,
-                            "assistant" => limpid_core::claude::Role::Assistant,
-                            _ => return None,
-                        };
-                        Some(limpid_core::claude::Message {
-                            role,
-                            text: message.get("text")?.as_str()?,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                limpid_core::claude::collect_turns(&messages)
+                claude_message_turns(&value)?
             }
         }
         _ => return Err("unsupported agent".into()),
@@ -455,6 +411,92 @@ fn stdin_agent(agent: &'static str, spec: &str, paths: &Paths) -> Result<(), Box
         cwd,
         paths,
     )
+}
+
+/// Turns from the `messages` rows the Claude Code plugin sends on stdin. They
+/// carry no times.
+fn claude_message_turns(value: &Value) -> Result<Vec<limpid_core::codex::Turn>, Box<dyn Error>> {
+    let messages = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or("claude input requires a messages array or last_assistant_message")?;
+    let messages = messages
+        .iter()
+        .filter_map(|message| {
+            let role = match message.get("role")?.as_str()? {
+                "user" => limpid_core::claude::Role::User,
+                "assistant" => limpid_core::claude::Role::Assistant,
+                _ => return None,
+            };
+            Some(limpid_core::claude::Message {
+                role,
+                text: message.get("text")?.as_str()?,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(limpid_core::claude::collect_turns(&messages))
+}
+
+/// `/fread`: index every response of the session for the turn picker and
+/// print the index's path. Reads the same stdin as `limpid-core claude`.
+fn agent_index(agent: &'static str, paths: &Paths) -> Result<(), Box<dyn Error>> {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input)?;
+    let value: Value = serde_json::from_str(&input)?;
+    let path = write_agent_index(agent, &value, paths)?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// The session's transcript when one is found, because only it has times;
+/// else the stdin `messages`.
+fn write_agent_index(
+    agent: &'static str,
+    value: &Value,
+    paths: &Paths,
+) -> Result<PathBuf, Box<dyn Error>> {
+    if agent != "claude" {
+        return Err(format!("{agent}-index is not supported yet").into());
+    }
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let session = text("session_id");
+    let transcript = paths
+        .home
+        .as_deref()
+        .zip(session.as_deref())
+        .and_then(|(home, session)| limpid_core::page_meta::find_claude_transcript(home, session));
+    let parsed = transcript
+        .as_deref()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|input| limpid_core::claude::parse_transcript(&input))
+        .filter(|(turns, _, _)| !turns.is_empty());
+    let (turns, transcript_model, source) = match parsed {
+        Some((turns, _, model)) => (turns, model, transcript),
+        None => (claude_message_turns(value)?, None, None),
+    };
+    // The hook runs in the agent's working directory unless it says otherwise.
+    let cwd = text("cwd").or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().into_owned())
+    });
+    let index = limpid_core::turn_index::TurnIndex {
+        agent: agent.to_owned(),
+        session_id: session,
+        model: text("model").or(transcript_model),
+        feedback_sock: text("feedback_sock"),
+        cwd,
+        source,
+        created_at: limpid_core::turn_index::utc_timestamp(std::time::SystemTime::now()),
+        turns: limpid_core::turn_index::index_turns(&turns),
+    };
+    index.write(paths)
 }
 
 /// Render from a transcript on disk, for readers outside the agent (herdr).
@@ -533,125 +575,23 @@ fn write_agent_page(
     paths: &Paths,
 ) -> Result<(), Box<dyn Error>> {
     let settings = load_settings(paths)?;
-    let page = limpid_core::agent_page::build_with_paths(
+    let destination = agent_page::write_page(
         turns,
         spec,
-        model,
+        agent_page::PageSession {
+            agent,
+            model,
+            session_id,
+            source,
+            feedback_sock,
+            cwd,
+        },
         &settings.questions.headings,
         paths,
     )?;
-    let cache = cache_dir(paths)?;
-    std::fs::create_dir_all(&cache)?;
-    let filename = page_filename(agent, session_id.as_deref(), spec, &page.content_hash);
-    let destination = cache.join(filename);
-    std::fs::write(
-        &destination,
-        render::externalize_assets(&page.html, &cache, paths)?,
-    )?;
-    // The native viewer opens this; its replies sidecar is keyed by the same
-    // page stem as the HTML page's.
-    let mut markdown_path = destination.clone();
-    markdown_path.set_extension("md");
-    std::fs::write(&markdown_path, &page.markdown)?;
-    let mut meta_path = destination.clone();
-    meta_path.set_extension("meta.json");
-    let identity = limpid_core::page_meta::response_identity(turns, spec);
-    std::fs::write(
-        meta_path,
-        serde_json::to_vec_pretty(&PageMeta {
-            agent: agent.to_owned(),
-            session_id,
-            turn_spec: spec.to_owned(),
-            source,
-            title: page.title.clone(),
-            feedback_sock,
-            branch: cwd
-                .as_deref()
-                .and_then(|cwd| limpid_core::page_meta::git_branch(Path::new(cwd))),
-            cwd,
-            turn_ordinal: identity.ordinal,
-            turn_ordinals: Some(identity.ordinals).filter(|ordinals| !ordinals.is_empty()),
-            turn_excerpt: identity.excerpt,
-            turn_at: None,
-        })?,
-    )?;
     println!("{}", destination.display());
-    prune_agent_pages(&cache, &destination)?;
+    agent_page::prune_pages(&cache_dir(paths)?, &destination)?;
     Ok(())
-}
-
-fn page_filename(agent: &str, session: Option<&str>, spec: &str, content_hash: &str) -> String {
-    let joined = format!("{agent}\0{}\0{spec}\0{content_hash}", session.unwrap_or(""));
-    let digest = blake3::hash(joined.as_bytes()).to_hex().to_string();
-    format!("{agent}-{}.html", &digest[..16])
-}
-
-fn prune_agent_pages(cache: &Path, preserve: &Path) -> Result<(), Box<dyn Error>> {
-    let mut pages = std::fs::read_dir(cache)?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension().and_then(|extension| extension.to_str()) == Some("html")
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        ["codex-", "claude-", "pi-", "opencode-"]
-                            .iter()
-                            .any(|prefix| name.starts_with(prefix))
-                    })
-        })
-        .collect::<Vec<_>>();
-    pages.sort_by_key(|path| {
-        std::cmp::Reverse(
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok(),
-        )
-    });
-    let (protected, unprotected): (Vec<_>, Vec<_>) =
-        pages.into_iter().partition(|page| page_has_feedback(page));
-    let keep = KEEP_AGENT_PAGES.saturating_sub(protected.len());
-    for page in unprotected.into_iter().skip(keep) {
-        if page == preserve {
-            continue;
-        }
-        std::fs::remove_file(&page)?;
-        for extension in ["meta.json", "md", "replies.json", "revision"] {
-            let mut associated = page.clone();
-            associated.set_extension(extension);
-            if associated.exists() {
-                std::fs::remove_file(associated)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Annotations of an agent page: those embedded in the HTML plus those the
-/// native viewer saved to the `<page>.replies.json` sidecar. The sidecar is
-/// newer, so its entries win.
-fn agent_page_annotations(
-    page: &Path,
-) -> Result<limpid_core::replies::AgentReplies, Box<dyn Error>> {
-    let mut merged = limpid_core::replies::read_annotations_file(page)?;
-    let sidecar =
-        limpid_core::replies::AgentReplies::load(&limpid_core::replies::sidecar_path(page))?;
-    merged.replies.extend(sidecar.replies);
-    merged.comments.extend(sidecar.comments);
-    if limpid_core::replies::sidecar_path(page).exists() {
-        merged.edits = sidecar.edits;
-    }
-    Ok(merged)
-}
-
-fn page_has_feedback(page: &Path) -> bool {
-    match agent_page_annotations(page) {
-        Ok(replies) => {
-            !replies.replies.is_empty() || !replies.comments.is_empty() || !replies.edits.is_empty()
-        }
-        Err(_) => false,
-    }
 }
 
 fn send() -> Result<(), Box<dyn Error>> {
@@ -803,7 +743,7 @@ fn feedback(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Er
                 title,
                 meta.agent.clone(),
                 context,
-                agent_page_annotations(&page)?,
+                agent_page::page_annotations(&page)?,
             )
         };
     if parsed.json {
@@ -916,103 +856,6 @@ fn cache_dir(paths: &Paths) -> Result<PathBuf, Box<dyn Error>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn page_filename_is_deterministic_and_separates_sessions() {
-        let name = page_filename("pi", Some("s1"), "0", "abc");
-        assert_eq!(name, page_filename("pi", Some("s1"), "0", "abc"));
-        assert!(name.starts_with("pi-"));
-        assert!(name.ends_with(".html"));
-        assert_eq!(name.len(), "pi-".len() + 16 + ".html".len());
-        assert_ne!(name, page_filename("pi", Some("s2"), "0", "abc"));
-        assert_ne!(name, page_filename("pi", Some("s1"), "1", "abc"));
-        assert_ne!(name, page_filename("pi", Some("s1"), "0", "def"));
-        assert_ne!(name, page_filename("claude", Some("s1"), "0", "abc"));
-    }
-
-    #[test]
-    fn should_remove_the_markdown_sidecar_when_pruning_an_old_page() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-prune-md-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for index in 0..(KEEP_AGENT_PAGES as u64 + 1) {
-            let page = cache.join(format!("pi-{index:03}.html"));
-            File::create(&page).unwrap();
-            File::create(page.with_extension("md")).unwrap();
-            File::open(&page)
-                .unwrap()
-                .set_times(
-                    FileTimes::new().set_modified(base + std::time::Duration::from_secs(index)),
-                )
-                .unwrap();
-        }
-        let newest = cache.join(format!("pi-{:03}.html", KEEP_AGENT_PAGES));
-        prune_agent_pages(&cache, &newest).unwrap();
-        assert!(!cache.join("pi-000.html").exists());
-        assert!(
-            !cache.join("pi-000.md").exists(),
-            "the sidecar goes with its page"
-        );
-        assert!(
-            cache
-                .join(format!("pi-{:03}.md", KEEP_AGENT_PAGES))
-                .exists()
-        );
-        std::fs::remove_dir_all(cache).unwrap();
-    }
-
-    #[test]
-    fn pruning_keeps_pages_with_feedback() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for index in 0..(KEEP_AGENT_PAGES as u64 + 5) {
-            let page = cache.join(format!("pi-{index:02}.html"));
-            File::create(&page).unwrap();
-            File::open(&page)
-                .unwrap()
-                .set_times(
-                    FileTimes::new().set_modified(base + std::time::Duration::from_secs(index)),
-                )
-                .unwrap();
-        }
-        let protected = cache.join("pi-00.html");
-        std::fs::write(
-            &protected,
-            r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"keep"},"comments":{}}</script></body></html>"#,
-        )
-        .unwrap();
-        let corrupt = cache.join("pi-02.html");
-        std::fs::write(&corrupt, b"<html>not json</html>").unwrap();
-        File::open(&protected)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base))
-            .unwrap();
-        File::open(&corrupt)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base + std::time::Duration::from_secs(2)))
-            .unwrap();
-
-        let newest = cache.join(format!("pi-{:02}.html", KEEP_AGENT_PAGES + 4));
-        prune_agent_pages(&cache, &newest).unwrap();
-
-        let pages = std::fs::read_dir(&cache)
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("html"))
-            .count();
-        assert_eq!(pages, KEEP_AGENT_PAGES);
-        assert!(cache.join("pi-00.html").exists());
-        assert!(protected.exists());
-        assert!(!cache.join("pi-01.html").exists());
-        assert!(!cache.join("pi-02.html").exists());
-        assert!(cache.join("pi-06.html").exists());
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
     fn write_agent_page_set(cache: &Path, name: &str, sidecar: Option<&str>) -> PathBuf {
         let page = cache.join(format!("{name}.html"));
         std::fs::write(&page, "<html><body></body></html>").unwrap();
@@ -1035,94 +878,16 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         let page =
             write_agent_page_set(&cache, "claude-abc", Some(r#"{"replies":{"q1":"SQLite"}}"#));
-        let from_html = agent_page_annotations(&page).unwrap();
+        let from_html = agent_page::page_annotations(&page).unwrap();
         assert_eq!(
             from_html.replies.get("q1").map(String::as_str),
             Some("SQLite")
         );
-        assert!(page_has_feedback(&page));
+        assert!(agent_page::page_has_feedback(&page));
         let args = vec![page.with_extension("md").into_os_string(), "--json".into()];
         feedback(&args, &Paths::default()).unwrap();
         let args = vec![page.clone().into_os_string(), "--json".into()];
         feedback(&args, &Paths::default()).unwrap();
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    #[test]
-    fn should_prefer_the_sidecar_when_html_and_sidecar_answer_the_same_question() {
-        let cache = std::env::temp_dir().join(format!("limpid-side2-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let page = write_agent_page_set(&cache, "claude-def", Some(r#"{"replies":{"q1":"new"}}"#));
-        std::fs::write(
-            &page,
-            r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"old","q2":"kept"},"comments":{}}</script></body></html>"#,
-        )
-        .unwrap();
-        let merged = agent_page_annotations(&page).unwrap();
-        assert_eq!(merged.replies["q1"], "new");
-        assert_eq!(merged.replies["q2"], "kept");
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    #[test]
-    fn should_keep_and_clean_sidecars_when_pruning_agent_pages() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-side3-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let answered =
-            write_agent_page_set(&cache, "claude-000", Some(r#"{"replies":{"q1":"keep"}}"#));
-        let blank = write_agent_page_set(&cache, "claude-001", Some(r#"{}"#));
-        File::open(&answered)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base))
-            .unwrap();
-        File::open(&blank)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base + std::time::Duration::from_secs(1)))
-            .unwrap();
-        let mut newest = blank.clone();
-        for index in 0..KEEP_AGENT_PAGES {
-            newest = write_agent_page_set(&cache, &format!("claude-1{index:02}"), None);
-            File::open(&newest)
-                .unwrap()
-                .set_times(
-                    FileTimes::new()
-                        .set_modified(base + std::time::Duration::from_secs(10 + index as u64)),
-                )
-                .unwrap();
-        }
-        prune_agent_pages(&cache, &newest).unwrap();
-        assert!(answered.exists());
-        assert!(answered.with_extension("replies.json").exists());
-        assert!(!blank.exists());
-        assert!(
-            !blank.with_extension("replies.json").exists(),
-            "no orphan sidecar"
-        );
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    #[test]
-    fn pruning_keeps_the_new_page_when_feedback_fills_the_cache() {
-        use std::fs::File;
-        let cache = std::env::temp_dir().join(format!("limpid-prune-full-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        for index in 0..KEEP_AGENT_PAGES as u64 {
-            let page = cache.join(format!("pi-{index:02}.html"));
-            std::fs::write(
-                &page,
-                r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"keep"},"comments":{}}</script></body></html>"#,
-            )
-            .unwrap();
-        }
-        let fresh = cache.join("pi-fresh.html");
-        File::create(&fresh).unwrap();
-        prune_agent_pages(&cache, &fresh).unwrap();
-        assert!(fresh.exists());
         std::fs::remove_dir_all(&cache).unwrap();
     }
 
@@ -1159,93 +924,187 @@ mod tests {
         }
     }
 
-    #[test]
-    fn page_meta_reads_old_files_without_new_fields() {
-        let old: PageMeta = serde_json::from_str(
-            r#"{"agent":"pi","session_id":"s","turn_spec":"0","source":"/tmp/a.jsonl"}"#,
-        )
-        .unwrap();
-        assert_eq!(old.agent, "pi");
-        assert!(old.title.is_empty());
-        assert!(old.feedback_sock.is_none());
-        let new: PageMeta = serde_json::from_str(
-            r#"{"agent":"pi","session_id":null,"turn_spec":"0","source":null,"title":"T","feedback_sock":"/run/s.sock"}"#,
-        )
-        .unwrap();
-        assert_eq!(new.title, "T");
-        assert_eq!(new.feedback_sock.as_deref(), Some("/run/s.sock"));
-        assert!(new.turn_ordinal.is_none());
-        assert!(new.turn_ordinals.is_none());
-        assert!(new.turn_excerpt.is_none());
-        assert!(new.turn_at.is_none());
-    }
-
-    fn written_meta(cache: &Path, spec: &str) -> PageMeta {
-        let turns = ["## First answer", "Second *answer*", "", "Third answer"]
-            .iter()
-            .map(|response| limpid_core::codex::Turn {
-                prompt: "question".into(),
-                response: (*response).into(),
-            })
-            .collect::<Vec<_>>();
+    fn index_scratch(name: &str) -> (PathBuf, Paths) {
+        let root =
+            std::env::temp_dir().join(format!("limpid-cindex-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
         let paths = Paths {
-            cache: Some(cache.to_path_buf()),
+            home: Some(root.join("home")),
+            cache: Some(root.join("cache")),
             ..Paths::default()
         };
-        write_agent_page(
-            "claude",
-            &turns,
-            None,
-            spec,
-            Some(format!("session-{spec}")),
-            None,
-            None,
-            None,
-            &paths,
-        )
-        .unwrap();
-        let meta_path = std::fs::read_dir(cache.join("limpid"))
+        (root, paths)
+    }
+
+    fn transcript_line(kind: &str, at: &str, text: &str) -> String {
+        serde_json::json!({
+            "type": kind,
+            "timestamp": at,
+            "sessionId": "0b5e7d2c-1111-2222-3333-444455556666",
+            "message": {"role": kind, "model": "claude-test", "content": [{"type": "text", "text": text}]},
+        })
+        .to_string()
+    }
+
+    fn put_transcript(paths: &Paths, lines: &[String]) -> PathBuf {
+        let project = paths
+            .home
+            .as_ref()
             .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.to_string_lossy().ends_with(".meta.json")
-                    && std::fs::read_to_string(path)
-                        .unwrap()
-                        .contains(&format!("session-{spec}"))
-            })
-            .unwrap();
-        serde_json::from_slice(&std::fs::read(meta_path).unwrap()).unwrap()
+            .join(".claude/projects/-work-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.join("0b5e7d2c-1111-2222-3333-444455556666.jsonl");
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        path
+    }
+
+    fn stdin_value() -> Value {
+        serde_json::json!({
+            "session_id": "0b5e7d2c-1111-2222-3333-444455556666",
+            "model": "opus",
+            "feedback_sock": "/run/limpid/claude-x.sock",
+            "cwd": "/work/project",
+            "messages": [
+                {"role": "user", "text": "first"},
+                {"role": "assistant", "text": "stdin one"},
+                {"role": "user", "text": "second"},
+                {"role": "assistant", "text": "stdin two"},
+                {"role": "user", "text": "<command-name>/fread</command-name>"},
+            ],
+        })
     }
 
     #[test]
-    fn should_round_trip_ordinal_and_excerpt_when_writing_a_single_turn_page() {
-        let cache =
-            std::env::temp_dir().join(format!("limpid-meta-ordinal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        let meta = written_meta(&cache, "1");
-        assert_eq!(meta.turn_spec, "1");
-        assert_eq!(meta.turn_ordinal, Some(2));
-        assert_eq!(meta.turn_ordinals, None);
-        assert_eq!(meta.turn_excerpt.as_deref(), Some("Second answer"));
-        assert_eq!(meta.turn_at, None);
-        let again: PageMeta = serde_json::from_slice(&serde_json::to_vec(&meta).unwrap()).unwrap();
-        assert_eq!(again.turn_ordinal, Some(2));
-        assert_eq!(again.turn_excerpt, meta.turn_excerpt);
-        let text = serde_json::to_string(&meta).unwrap();
-        assert!(!text.contains("turn_at"), "unknown time is omitted: {text}");
-        assert!(!text.contains("turn_ordinals"), "{text}");
-        std::fs::remove_dir_all(&cache).unwrap();
+    fn should_index_every_turn_newest_first_when_claude_index_runs() {
+        let (root, paths) = index_scratch("order");
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert!(path.starts_with(paths.cache_dir().unwrap()));
+        assert_eq!(index.agent, "claude");
+        assert_eq!(index.model.as_deref(), Some("opus"));
+        assert_eq!(
+            index.feedback_sock.as_deref(),
+            Some("/run/limpid/claude-x.sock")
+        );
+        assert_eq!(index.cwd.as_deref(), Some("/work/project"));
+        assert!(index.created_at.ends_with('Z'), "{}", index.created_at);
+        let rows: Vec<_> = index
+            .turns
+            .iter()
+            .map(|row| (row.rel, row.ordinal, row.response.as_str()))
+            .collect();
+        assert_eq!(rows, vec![(0, 2, "stdin two"), (1, 1, "stdin one")]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn should_write_turn_ordinals_when_writing_a_range_page() {
-        let cache = std::env::temp_dir().join(format!("limpid-meta-range-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        let meta = written_meta(&cache, "0..=1");
-        assert_eq!(meta.turn_ordinal, None);
-        assert_eq!(meta.turn_ordinals, Some(vec![2, 3]));
-        assert_eq!(meta.turn_excerpt.as_deref(), Some("Third answer"));
-        std::fs::remove_dir_all(&cache).unwrap();
+    fn should_take_timestamps_from_the_transcript_when_the_sessions_jsonl_is_found() {
+        let (root, paths) = index_scratch("transcript");
+        let transcript = put_transcript(
+            &paths,
+            &[
+                transcript_line("user", "2026-11-28T10:00:00.000Z", "first"),
+                transcript_line("assistant", "2026-11-28T10:00:07.000Z", "disk one"),
+                transcript_line("user", "2026-11-28T10:05:00.000Z", "second"),
+                transcript_line("assistant", "2026-11-28T10:05:09.000Z", "disk two"),
+                transcript_line("assistant", "2026-11-28T10:06:00.000Z", "disk three"),
+            ],
+        );
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.source.as_deref(), Some(transcript.as_path()));
+        assert_eq!(index.model.as_deref(), Some("opus"), "stdin model wins");
+        let rows: Vec<_> = index
+            .turns
+            .iter()
+            .map(|row| (row.ordinal, row.response.as_str(), row.at.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (3, "disk three", Some("2026-11-28T10:06:00.000Z")),
+                (2, "disk two", Some("2026-11-28T10:05:09.000Z")),
+                (1, "disk one", Some("2026-11-28T10:00:07.000Z")),
+            ]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn should_fall_back_to_stdin_messages_without_times_when_no_transcript_is_found() {
+        let (root, paths) = index_scratch("fallback");
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.source, None);
+        assert!(index.turns.iter().all(|row| row.at.is_none()));
+        assert_eq!(index.turns[0].response, "stdin two");
+        // A transcript with no readable turns is no better than none.
+        put_transcript(&paths, &["not json".to_owned()]);
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let index = limpid_core::turn_index::TurnIndex::load(&path).unwrap();
+        assert_eq!(index.turns[0].response, "stdin two");
+        let error = write_agent_index("claude", &serde_json::json!({}), &paths).unwrap_err();
+        assert!(error.to_string().contains("messages array"), "{error}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "bench: run with --ignored --nocapture"]
+    fn should_index_a_2000_turn_transcript_in_under_a_second() {
+        let (root, paths) = index_scratch("bench");
+        let body = "Some response text with `code` and **bold**.\n".repeat(60);
+        let mut lines = Vec::new();
+        for turn in 0..2000 {
+            lines.push(transcript_line(
+                "user",
+                "2026-11-28T10:00:00.000Z",
+                &format!("prompt {turn}"),
+            ));
+            lines.push(transcript_line(
+                "assistant",
+                "2026-11-28T10:00:01.000Z",
+                &body,
+            ));
+        }
+        put_transcript(&paths, &lines);
+        let started = std::time::Instant::now();
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("2000-turn index: {elapsed:?}");
+        assert_eq!(
+            limpid_core::turn_index::TurnIndex::load(&path)
+                .unwrap()
+                .turns
+                .len(),
+            2000
+        );
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Times the index over a real transcript: `LIMPID_INDEX_BENCH=PATH`.
+    #[test]
+    #[ignore = "bench: needs LIMPID_INDEX_BENCH=PATH"]
+    fn should_report_the_index_time_when_given_a_real_transcript() {
+        let Some(source) = std::env::var_os("LIMPID_INDEX_BENCH") else {
+            return;
+        };
+        let (root, paths) = index_scratch("real");
+        let lines: Vec<String> = std::fs::read_to_string(&source)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        put_transcript(&paths, &lines);
+        let started = std::time::Instant::now();
+        let path = write_agent_index("claude", &stdin_value(), &paths).unwrap();
+        let elapsed = started.elapsed();
+        let turns = limpid_core::turn_index::TurnIndex::load(&path)
+            .unwrap()
+            .turns
+            .len();
+        eprintln!("real transcript index: {elapsed:?} for {turns} turns");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

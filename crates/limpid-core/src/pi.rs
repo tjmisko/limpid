@@ -39,6 +39,7 @@ pub fn parse_branch(entries: &[Value]) -> Vec<Turn> {
                 current = Some(Turn {
                     prompt: message_text(message),
                     response: String::new(),
+                    at: None,
                 });
             }
             Some("assistant") => {
@@ -129,7 +130,8 @@ mod tests {
             parse_branch(&entries),
             vec![Turn {
                 prompt: "do it".into(),
-                response: "done".into()
+                response: "done".into(),
+                at: None,
             }]
         );
     }

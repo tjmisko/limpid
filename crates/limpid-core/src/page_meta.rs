@@ -597,6 +597,7 @@ mod tests {
             .map(|response| crate::codex::Turn {
                 prompt: "p".into(),
                 response: (*response).into(),
+                at: None,
             })
             .collect()
     }

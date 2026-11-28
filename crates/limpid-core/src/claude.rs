@@ -64,9 +64,15 @@ pub fn is_read_invocation(prompt: &str) -> bool {
 }
 
 pub fn collect_turns(messages: &[Message<'_>]) -> Vec<Turn> {
+    collect_timed_turns(messages, &[])
+}
+
+/// [`collect_turns`], with `times[i]` the timestamp of `messages[i]`. A
+/// missing entry means the time is unknown.
+fn collect_timed_turns(messages: &[Message<'_>], times: &[Option<&str>]) -> Vec<Turn> {
     let mut opened = Vec::new();
     let mut prompt = String::new();
-    for message in messages {
+    for (position, message) in messages.iter().enumerate() {
         if starts_turn(message) && !is_read_invocation(&prompt_text(message.text)) {
             prompt = prompt_text(message.text);
         } else if message.role == Role::Assistant && !message.text.trim().is_empty() {
@@ -77,6 +83,7 @@ pub fn collect_turns(messages: &[Message<'_>]) -> Vec<Turn> {
             opened.push(Turn {
                 prompt: prompt.clone(),
                 response: message.text.trim().into(),
+                at: times.get(position).copied().flatten().map(str::to_owned),
             });
         }
     }
@@ -93,6 +100,12 @@ pub fn parse_transcript(jsonl: &str) -> (Vec<Turn>, Option<String>, Option<Strin
                 && entry["isSidechain"] != true
                 && entry["isMeta"] != true
         })
+        .collect();
+    // An assistant reply is one record per content block; the text block's
+    // own record carries the time the reply was written.
+    let times: Vec<Option<&str>> = entries
+        .iter()
+        .map(|entry| entry["timestamp"].as_str())
         .collect();
     let texts: Vec<(Role, String)> = entries
         .iter()
@@ -130,7 +143,7 @@ pub fn parse_transcript(jsonl: &str) -> (Vec<Turn>, Option<String>, Option<Strin
         .rev()
         .find_map(|e| e.pointer("/message/model")?.as_str())
         .map(str::to_owned);
-    (collect_turns(&messages), session, model)
+    (collect_timed_turns(&messages, &times), session, model)
 }
 
 #[cfg(test)]
@@ -163,11 +176,13 @@ mod tests {
             vec![
                 Turn {
                     prompt: "first".into(),
-                    response: "Working".into()
+                    response: "Working".into(),
+                    at: None,
                 },
                 Turn {
                     prompt: "first".into(),
-                    response: "Done".into()
+                    response: "Done".into(),
+                    at: None,
                 },
             ]
         );
@@ -191,11 +206,44 @@ mod tests {
             vec![
                 Turn {
                     prompt: "real question".into(),
-                    response: "answer".into()
+                    response: "answer".into(),
+                    at: None,
                 },
                 Turn {
                     prompt: "real question".into(),
-                    response: "later".into()
+                    response: "later".into(),
+                    at: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn should_take_each_turn_time_from_its_assistant_record_when_parsing_a_transcript() {
+        let transcript = [
+            r#"{"type":"user","timestamp":"2026-11-28T10:00:00.000Z","sessionId":"s","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-11-28T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-11-28T10:00:09.000Z","message":{"role":"assistant","model":"opus","content":[{"type":"text","text":"answer one"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-11-28T10:00:12.000Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+            r#"{"type":"user","timestamp":"2026-11-28T10:01:00.000Z","message":{"role":"user","content":"second"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"untimed"}]}}"#,
+        ]
+        .join("\n");
+        let (turns, session, model) = parse_transcript(&transcript);
+        assert_eq!(session.as_deref(), Some("s"));
+        assert_eq!(model.as_deref(), Some("opus"));
+        assert_eq!(
+            turns,
+            vec![
+                Turn {
+                    prompt: "first".into(),
+                    response: "answer one".into(),
+                    at: Some("2026-11-28T10:00:09.000Z".into()),
+                },
+                Turn {
+                    prompt: "second".into(),
+                    response: "untimed".into(),
+                    at: None,
                 },
             ]
         );
