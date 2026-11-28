@@ -105,7 +105,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         sender.send(request)?;
         None
     } else {
-        let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+        let runtime = limpid_platform::dirs::runtime_dir()?;
         let socket = socket_path(&runtime, scheme);
         let listener = bind_socket(&socket)?;
         std::thread::spawn(move || serve(listener, sender));

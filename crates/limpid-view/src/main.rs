@@ -377,8 +377,7 @@ fn socket_path(args: &Args) -> Result<PathBuf, String> {
     if let Some(socket) = &args.socket {
         return Ok(socket.clone());
     }
-    let runtime = limpid_platform::dirs::runtime()
-        .ok_or("a runtime directory is required (or pass --socket)")?;
+    let runtime = limpid_platform::dirs::runtime_dir()?;
     Ok(default_socket(&runtime, args.scheme))
 }
 

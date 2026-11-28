@@ -1642,6 +1642,7 @@ dependencies = [
  "limpid-bridge",
  "limpid-core",
  "limpid-platform",
+ "limpid-view",
  "png 0.17.16",
  "resvg",
  "rmpv",

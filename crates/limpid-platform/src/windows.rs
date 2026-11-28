@@ -67,6 +67,11 @@ pub fn runtime() -> Option<PathBuf> {
     nonempty(env::var_os(RUNTIME_DIR)).map(PathBuf::from)
 }
 
+/// Where sockets live: the runtime directory, which Windows always sets.
+pub fn runtime_dir() -> Result<PathBuf, String> {
+    runtime().ok_or_else(|| format!("{RUNTIME_DIR} is required"))
+}
+
 pub fn home() -> Option<PathBuf> {
     nonempty(env::var_os(HOME)).map(PathBuf::from)
 }

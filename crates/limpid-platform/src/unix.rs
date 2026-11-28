@@ -50,6 +50,47 @@ pub fn runtime() -> Option<PathBuf> {
     nonempty(env::var_os(RUNTIME_DIR)).map(PathBuf::from)
 }
 
+/// Where sockets live: the runtime directory when the system sets one (Linux
+/// desktops), else a private directory under /tmp (macOS sets none).
+pub fn runtime_dir() -> Result<PathBuf, String> {
+    match runtime() {
+        Some(directory) => Ok(directory),
+        None => private_dir_in(Path::new("/tmp")),
+    }
+}
+
+/// `<base>/limpid-<uid>`, created mode 0700. Anything else already there is
+/// refused, not used: anyone can create a name under /tmp, and a directory
+/// or link someone else planted would receive this user's sockets.
+pub fn private_dir_in(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    // SAFETY: getuid cannot fail and touches no memory.
+    let uid = unsafe { libc::getuid() };
+    let directory = base.join(format!("limpid-{uid}"));
+    let shown = directory.display();
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{shown}: {error}")),
+    }
+    let metadata = fs::symlink_metadata(&directory).map_err(|error| format!("{shown}: {error}"))?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "{shown} is not a directory; refusing to place sockets there"
+        ));
+    }
+    if metadata.uid() != uid {
+        return Err(format!(
+            "{shown} is owned by another user; refusing to place sockets there"
+        ));
+    }
+    if metadata.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("{shown}: {error}"))?;
+    }
+    Ok(directory)
+}
+
 pub fn home() -> Option<PathBuf> {
     nonempty(env::var_os(HOME)).map(PathBuf::from)
 }
@@ -407,15 +448,77 @@ mod tests {
         assert_eq!(home(), None);
     }
 
+    /// Through `ps`, which Linux and macOS both have; there is no /proc on macOS.
     fn process_group_of(pid: u32) -> u32 {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let after_name = stat.rsplit_once(')').unwrap().1;
-        after_name
-            .split_whitespace()
-            .nth(2)
+        let output = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
             .unwrap()
+            .trim()
             .parse()
             .unwrap()
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("limpid-rt-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn should_use_the_runtime_directory_when_it_is_set() {
+        let _guard = serial();
+        let env = Env::new();
+        env.set(RUNTIME_DIR, "/run/user/7");
+        assert_eq!(runtime_dir().unwrap(), PathBuf::from("/run/user/7"));
+    }
+
+    #[test]
+    fn should_create_a_private_directory_when_no_runtime_directory_is_set() {
+        let base = scratch("create");
+        let directory = private_dir_in(&base).unwrap();
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(directory, base.join(format!("limpid-{uid}")));
+        let mode = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(
+            private_dir_in(&base).unwrap(),
+            directory,
+            "reused when it is ours"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn should_tighten_the_private_directory_when_others_can_enter_it() {
+        let base = scratch("loose");
+        let uid = unsafe { libc::getuid() };
+        let directory = base.join(format!("limpid-{uid}"));
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir_in(&base).unwrap();
+        let mode = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn should_refuse_the_private_directory_when_it_is_a_link_or_a_file() {
+        let uid = unsafe { libc::getuid() };
+        let base = scratch("link");
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, base.join(format!("limpid-{uid}"))).unwrap();
+        let error = private_dir_in(&base).unwrap_err();
+        assert!(error.contains("not a directory"), "{error}");
+        fs::remove_dir_all(&base).unwrap();
+        let base = scratch("file");
+        fs::write(base.join(format!("limpid-{uid}")), "").unwrap();
+        assert!(private_dir_in(&base).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

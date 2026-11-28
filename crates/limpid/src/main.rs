@@ -474,7 +474,7 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
         stdin.write_all(b"\n")?;
         return Ok(());
     }
-    let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+    let runtime = limpid_platform::dirs::runtime_dir()?;
     let socket = opening.viewer.socket(&runtime, opening.scheme);
     let mut child = launch_viewer(opening.viewer, &socket, opening.scheme)?;
     wait_socket(opening.viewer, &socket, &mut child)?;
@@ -493,7 +493,7 @@ fn bridged() -> Result<bool, Box<dyn Error>> {
 /// `limpid` with no target: ask the native viewer, started if need be, for a
 /// window with the picker over an empty page.
 fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
-    let runtime = limpid_platform::dirs::runtime().ok_or("a runtime directory is required")?;
+    let runtime = limpid_platform::dirs::runtime_dir()?;
     let socket = Viewer::View.socket(&runtime, scheme);
     let mut child = launch_viewer(Viewer::View, &socket, scheme)?;
     wait_socket(Viewer::View, &socket, &mut child)?;
@@ -784,13 +784,15 @@ fn wait_socket(
 mod tests {
     use super::*;
 
+    /// Through `ps`, which Linux and macOS both have; there is no /proc on macOS.
     fn process_group_of(pid: u32) -> u32 {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let after_name = stat.rsplit_once(')').unwrap().1;
-        after_name
-            .split_whitespace()
-            .nth(2)
+        let output = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
             .unwrap()
+            .trim()
             .parse()
             .unwrap()
     }

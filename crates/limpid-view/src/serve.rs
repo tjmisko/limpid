@@ -45,7 +45,9 @@ pub fn parse_request(line: &[u8], allow_close: bool) -> Option<Request> {
 /// Read and parse one request from a connection. Rejects other users, slow
 /// writers, unterminated lines and overlong lines.
 pub fn receive_request(stream: ipc::Stream, allow_close: bool) -> Option<Request> {
-    ipc::set_read_timeout(&stream, Some(READ_TIMEOUT)).ok()?;
+    // macOS refuses a timeout once the peer has closed; its bytes are
+    // already buffered then, so the read cannot block.
+    let _ = ipc::set_read_timeout(&stream, Some(READ_TIMEOUT));
     let mut bytes = Vec::new();
     BufReader::new(stream)
         .take(MAX_LINE)

@@ -231,9 +231,9 @@ pub fn serve(listener: ipc::Listener, sender: mpsc::Sender<Handoff>) {
         let Ok(stream) = connection else {
             continue;
         };
-        if ipc::set_read_timeout(&stream, Some(READ_TIMEOUT)).is_err() {
-            continue;
-        }
+        // macOS refuses a timeout once the peer has closed; its bytes are
+        // already buffered then, so the read cannot block.
+        let _ = ipc::set_read_timeout(&stream, Some(READ_TIMEOUT));
         let Some(request) = receive(stream) else {
             continue;
         };
@@ -246,6 +246,38 @@ pub fn serve(listener: ipc::Listener, sender: mpsc::Sender<Handoff>) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn should_receive_the_handoff_when_the_sender_closed_before_it_was_read() {
+        let dir = Path::new("/tmp")
+            .canonicalize()
+            .unwrap()
+            .join(format!("limpid-closed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("view.sock");
+        let listener = ipc::bind(&socket).unwrap();
+        let request = Handoff {
+            path: "/tmp/closed.md".into(),
+            theme: Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+            args: Vec::new(),
+            cwd: None,
+        };
+        let mut sender = ipc::connect(&socket).unwrap();
+        write_frame(&mut sender, &request).unwrap();
+        drop(sender);
+        let (handoffs, received) = mpsc::channel();
+        std::thread::spawn(move || serve(listener, handoffs));
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(5)).ok(),
+            Some(request)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn handoff_round_trip_and_socket_names() {
         let request = Handoff {

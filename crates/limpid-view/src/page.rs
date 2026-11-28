@@ -2167,12 +2167,6 @@ mod tests {
         pixels
     }
 
-    // Half-page moves land on a block, so they are exact only to half a block.
-    fn block_pitch(page: &DocPage) -> f32 {
-        let blocks = &page.layout.as_ref().unwrap().blocks;
-        blocks[1].rect.y - blocks[0].rect.y
-    }
-
     fn numbered(count: usize) -> String {
         (0..count).map(|n| format!("line {n}\n\n")).collect()
     }
@@ -2234,13 +2228,8 @@ mod tests {
     fn should_scroll_half_a_viewport_when_pressing_ctrl_d_and_ctrl_u() {
         let mut page = page(&numbered(200));
         paint(&mut page, 400, 300, 1.0);
-        let pitch = block_pitch(&page);
         assert!(page.handle_key(&Key::Character("d".into()), true));
-        assert!(
-            (page.scroll() - 150.0).abs() <= pitch / 2.0,
-            "{}",
-            page.scroll()
-        );
+        assert_scrolled_a_fraction_then_centred(&page, 0.5);
         assert!(page.handle_key(&Key::Character("u".into()), true));
         assert!(page.scroll() < 30.0, "{}", page.scroll());
     }
@@ -2256,11 +2245,32 @@ mod tests {
             Rc::new(RefCell::new(Fonts::new())),
         );
         paint(&mut page, 400, 400, 1.0);
-        let pitch = block_pitch(&page);
         page.handle_key(&Key::Character("d".into()), true);
+        assert_scrolled_a_fraction_then_centred(&page, 0.25);
+    }
+
+    /// A half-page scroll moves `fraction` of the viewport and then centres
+    /// the stop at the new viewport centre, so it lands within half a block
+    /// pitch of the plain scroll, wherever the font size puts the blocks.
+    fn assert_scrolled_a_fraction_then_centred(page: &DocPage, fraction: f32) {
+        let layout = page.layout().unwrap();
+        let viewport = page.viewport_height;
+        let focused = page.nav().cursor().stop(layout).unwrap();
+        let stops = cursor::collect_stops(layout);
+        let at = stops
+            .iter()
+            .position(|stop| stop.src == focused.src)
+            .unwrap();
+        let pitch = stops[at + 1].rect.y - stops[at].rect.y;
+        let centre = focused.rect.y + focused.rect.h / 2.0 - page.scroll();
         assert!(
-            (page.scroll() - 100.0).abs() <= pitch / 2.0,
-            "{}",
+            (centre - viewport / 2.0).abs() < 1.0,
+            "focused stop centre {centre} in a {viewport} viewport"
+        );
+        let plain = viewport * fraction;
+        assert!(
+            (page.scroll() - plain).abs() <= pitch / 2.0,
+            "scroll {} is more than half a pitch ({pitch}) from {plain}",
             page.scroll()
         );
     }
