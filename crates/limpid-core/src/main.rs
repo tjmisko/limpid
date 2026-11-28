@@ -86,10 +86,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("math") => math(&args[1..], &paths)?,
         Some("page") => page_cmd::run(&args[1..], &paths)?,
         Some("unsent") => unsent(&args[1..], &paths)?,
+        Some("undeliver") => undeliver(&args[1..], &paths)?,
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | clipboard image".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | undeliver PAGE --reason TEXT | clipboard image".into(),
             );
         }
     }
@@ -850,6 +851,30 @@ fn cache_dir(paths: &Paths) -> Result<PathBuf, Box<dyn Error>> {
     paths
         .cache_dir()
         .ok_or_else(|| "a cache directory is required".into())
+}
+
+/// `limpid-core undeliver PAGE --reason TEXT`: the agent dropped a prompt its
+/// listener had acknowledged as queued, so the page's feedback is unsent again.
+fn undeliver(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: limpid-core undeliver PAGE --reason TEXT";
+    let mut page = None;
+    let mut reason = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--reason" {
+            reason = Some(rest.next().ok_or(USAGE)?.to_string_lossy().into_owned());
+            continue;
+        }
+        if page.is_some() {
+            return Err(USAGE.into());
+        }
+        page = Some(PathBuf::from(arg));
+    }
+    let (Some(page), Some(reason)) = (page, reason) else {
+        return Err(USAGE.into());
+    };
+    limpid_core::delivery_log::record_undelivered(paths, &page, &reason)?;
+    Ok(())
 }
 
 #[cfg(test)]
