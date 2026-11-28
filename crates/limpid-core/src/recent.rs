@@ -35,7 +35,7 @@ const EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkdn", "html", "htm"];
 const AGENT_PREFIXES: &[&str] = &["claude-", "codex-", "pi-", "opencode-"];
 const AGENT_SUFFIXES: &[&str] = &[".meta.json", ".md", ".html"];
 
-/// Set once this process records an open; see [`touch`].
+/// Set by [`enable_touch`]; see [`touch`].
 static TOUCH_ENABLED: AtomicBool = AtomicBool::new(false);
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -82,17 +82,20 @@ pub fn load(paths: &Paths) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Record that `path` was opened just now. Also lets [`touch`] write in this
-/// process.
-pub fn record(paths: &Paths, path: &Path) -> io::Result<()> {
+/// Let [`touch`] write in this process. Only a viewer binary calls this, at
+/// startup, so library code run by tests never touches the user's list.
+pub fn enable_touch() {
     TOUCH_ENABLED.store(true, Ordering::Relaxed);
+}
+
+/// Record that `path` was opened just now.
+pub fn record(paths: &Paths, path: &Path) -> io::Result<()> {
     use_now(paths, path, LOCK_WAIT).map(|_| ())
 }
 
 /// Record that `path` was used just now: its feedback was saved, its buffer
-/// became current, or it closed. Does nothing in a process that has never
-/// recorded an open, so library code run by tests leaves the user's list
-/// alone.
+/// became current, or it closed. Does nothing until [`enable_touch`] runs, so
+/// library code run by tests leaves the user's list alone.
 pub fn touch(paths: &Paths, path: &Path) -> io::Result<()> {
     if !TOUCH_ENABLED.load(Ordering::Relaxed) {
         return Ok(());
@@ -178,7 +181,10 @@ fn parse_line(line: &str) -> Option<Entry> {
 /// are kept.
 fn read_entries(paths: &Paths, cache: Option<&Path>) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
-    for file in [recent_file(paths), pages_file(paths)].into_iter().flatten() {
+    for file in [recent_file(paths), pages_file(paths)]
+        .into_iter()
+        .flatten()
+    {
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
@@ -288,9 +294,8 @@ fn lock_within(lock: &File, wait: Duration) -> io::Result<bool> {
 
 /// Keep the newest `limit` entries, less those missing for 30 days.
 fn prune(mut entries: Vec<Entry>, limit: usize, now: u64) -> Vec<Entry> {
-    entries.retain(|entry| {
-        now.saturating_sub(entry.at_ms) < MISSING_KEEP_MS || entry.path.is_file()
-    });
+    entries
+        .retain(|entry| now.saturating_sub(entry.at_ms) < MISSING_KEEP_MS || entry.path.is_file());
     entries.truncate(limit);
     entries
 }
@@ -513,6 +518,29 @@ mod tests {
     }
 
     #[test]
+    fn should_not_write_when_touch_runs_before_enable_touch_and_after_a_record() {
+        // The flag is process-wide; this runs in its own process via a child.
+        if std::env::var_os("LIMPID_TOUCH_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "recent::tests::should_not_write_when_touch_runs_before_enable_touch_and_after_a_record", "--test-threads=1"])
+                .env("LIMPID_TOUCH_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = scratch("untouched");
+        let paths = paths(&dir);
+        let first = page(&dir, "first.md");
+        let second = page(&dir, "second.md");
+        record(&paths, &first).unwrap();
+        record(&paths, &second).unwrap();
+        touch(&paths, &first).unwrap();
+        assert_eq!(load(&paths), vec![second, first]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn should_move_a_file_to_the_top_when_it_is_touched() {
         // Feedback saved, a buffer current again, a window closed: all `touch`.
         let dir = scratch("touch");
@@ -520,6 +548,7 @@ mod tests {
         let old = page(&dir, "old.md");
         let html = agent_page(&paths, "claude-touch");
         let newer = page(&dir, "newer.md");
+        enable_touch();
         record(&paths, &old).unwrap();
         record(&paths, &html).unwrap();
         record(&paths, &newer).unwrap();
@@ -571,8 +600,16 @@ mod tests {
             &recent_file(&paths).unwrap(),
             &[
                 format!("{}\t{}", now - 1000, fresh_missing.display()),
-                format!("{}\t{}", now - MISSING_KEEP_MS - 1000, stale_missing.display()),
-                format!("{}\t{}", now - MISSING_KEEP_MS - 2000, stale_present.display()),
+                format!(
+                    "{}\t{}",
+                    now - MISSING_KEEP_MS - 1000,
+                    stale_missing.display()
+                ),
+                format!(
+                    "{}\t{}",
+                    now - MISSING_KEEP_MS - 2000,
+                    stale_present.display()
+                ),
             ],
         );
         record(&paths, &present).unwrap();

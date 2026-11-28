@@ -44,6 +44,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    limpid_core::recent::enable_touch();
     let args =
         cli::parse(std::env::args().skip(1)).map_err(|error| format!("{error}\n{}", cli::USAGE))?;
     let paths = limpid_view::paths::paths();

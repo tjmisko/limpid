@@ -216,7 +216,9 @@ pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<()
 /// The handoff the native viewer opens an agent page with: its `.md` when the
 /// page was named by its `.html`, so the feedback read is the one it saved.
 fn agent_page_request(page: &Path) -> Handoff {
-    let is_html = page.extension().is_some_and(|extension| extension == "html");
+    let is_html = page
+        .extension()
+        .is_some_and(|extension| extension == "html");
     let markdown = page.with_extension("md");
     let path = if is_html && markdown.is_file() {
         markdown
@@ -237,8 +239,7 @@ fn agent_page_request(page: &Path) -> Handoff {
 
 /// Removes `delivered_hash` from the meta at `meta_path`.
 fn clear_delivered_hash(meta_path: &Path) -> Result<(), String> {
-    let bytes =
-        fs::read(meta_path).map_err(|error| format!("{}: {error}", meta_path.display()))?;
+    let bytes = fs::read(meta_path).map_err(|error| format!("{}: {error}", meta_path.display()))?;
     let mut meta: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("{}: {error}", meta_path.display()))?;
     let Some(object) = meta.as_object_mut() else {
@@ -945,8 +946,12 @@ mod tests {
 
         // The listener's frame names the page by the `.md` the viewer opened;
         // the `.html` the tools name it by works the same.
-        record_undelivered(&paths, &directory.0.join("claude-a.html"), "a hook refused it")
-            .unwrap();
+        record_undelivered(
+            &paths,
+            &directory.0.join("claude-a.html"),
+            "a hook refused it",
+        )
+        .unwrap();
 
         let meta = replies::page_meta(&request).unwrap();
         assert!(meta.get(replies::DELIVERED_HASH).is_none());
