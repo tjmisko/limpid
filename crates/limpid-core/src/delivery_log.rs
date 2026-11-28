@@ -974,11 +974,11 @@ mod tests {
     fn should_list_the_page_in_unsent_after_undeliver() {
         let directory = TestDir::new("undeliver-unsent");
         let (request, paths) = delivered_page(&directory);
-        assert!(unsent_pages(&directory.0).unwrap().is_empty());
+        assert!(unsent_pages(&directory.0, None).unwrap().is_empty());
 
         record_undelivered(&paths, &request.path, "interrupted").unwrap();
 
-        let unsent = unsent_pages(&directory.0).unwrap();
+        let unsent = unsent_pages(&directory.0, None).unwrap();
         assert_eq!(unsent.len(), 1);
         assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
         assert_eq!(
