@@ -10,7 +10,8 @@ use crate::{
     window::{Page, PointerEvent},
 };
 use limpid_core::{
-    page_meta::{self, PageInfo},
+    delivery_log,
+    page_meta::{self, DeliveryState, PageInfo},
     paths::Paths,
     recent,
     transport::{Handoff, Scheme},
@@ -584,6 +585,79 @@ fn extent(block: &TextBlock) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The directories of the user running the viewer.
+fn platform_paths() -> Paths {
+    Paths {
+        home: limpid_platform::dirs::home(),
+        config: limpid_platform::dirs::config(),
+        cache: limpid_platform::dirs::cache(),
+        data: limpid_platform::dirs::data(),
+    }
+}
+
+/// Title, project, session and delivery state of the agent pages among
+/// `pages`, with the cutoff `limpid-core unsent` applies.
+fn page_infos(pages: &[PathBuf], paths: &Paths) -> HashMap<PathBuf, PageInfo> {
+    let since = page_meta::delivery_cutoff(paths);
+    pages
+        .iter()
+        .filter_map(|path| {
+            let info = page_meta::page_info_since(path, paths.home.as_deref(), since)?;
+            Some((path.clone(), info))
+        })
+        .collect()
+}
+
+/// What `limpid-core unsent` (without `--all`) lists, read from the cache.
+fn unsent_pages(paths: &Paths) -> Result<Vec<delivery_log::UnsentPage>, String> {
+    let cache = paths
+        .cache_dir()
+        .ok_or("a cache directory is required to find unsent feedback")?;
+    let since = page_meta::delivery_cutoff(paths);
+    match delivery_log::unsent_pages(&cache, since) {
+        Ok(pages) => Ok(pages),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(format!("{}: {error}", cache.display())),
+    }
+}
+
+/// How a delivery mark is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkTone {
+    Accent,
+    Error,
+    Muted,
+}
+
+/// The mark beside an agent page's title: `unsent`, `failed`, or `sent 4m ago`
+/// counted back from `now` (Unix seconds). Nothing for a page without
+/// feedback.
+fn delivery_mark(delivery: Option<&DeliveryState>, now: i64) -> Option<(String, MarkTone)> {
+    match delivery? {
+        DeliveryState::Unsent => Some(("unsent".into(), MarkTone::Accent)),
+        DeliveryState::Failed { .. } => Some(("failed".into(), MarkTone::Error)),
+        DeliveryState::Sent { at: None } => Some(("sent".into(), MarkTone::Muted)),
+        DeliveryState::Sent { at: Some(at) } => {
+            let at = at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs() as i64);
+            Some((
+                format!("sent {}", turns::relative_time(at, now)),
+                MarkTone::Muted,
+            ))
+        }
+    }
+}
+
+/// A muted red for errors, readable on either scheme's surface: the values
+/// the status bar's error notices use (`nav/status.rs`).
+fn error_color(theme: &Theme) -> Color {
+    match theme.scheme {
+        Scheme::Dark => Color::rgb(0xd9, 0x8a, 0x8a),
+        Scheme::Light => Color::rgb(0xa8, 0x44, 0x42),
+    }
+}
+
 fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
     if files.len() >= SEARCH_LIMIT || depth > 16 {
         return;
@@ -685,6 +759,27 @@ fn path_only(mut done: Box<dyn FnMut(Option<PathBuf>)>) -> Box<dyn FnMut(Picked)
     })
 }
 
+/// The row for an unsent page whose meta has no title: the name `unsent`
+/// gives it, and its delivery state from the attempt it records.
+fn untitled_unsent_info(page: &delivery_log::UnsentPage) -> PageInfo {
+    let failed = page
+        .last_delivery
+        .as_ref()
+        .filter(|last| last.via == limpid_core::replies::DeliveryVia::None);
+    let delivery = match failed {
+        Some(last) => DeliveryState::Failed {
+            error: last.error.clone(),
+        },
+        None => DeliveryState::Unsent,
+    };
+    PageInfo {
+        title: page.title.clone(),
+        session: page.session_id.clone(),
+        delivery: Some(delivery),
+        ..PageInfo::default()
+    }
+}
+
 pub struct PickerPage {
     root: PathBuf,
     home: Option<PathBuf>,
@@ -720,6 +815,11 @@ pub struct PickerPage {
     /// The row `ctrl+enter` chose to open aside, for the page that owns the
     /// picker to take; the picker stays open.
     aside: Option<usize>,
+    /// Where recents, the cache and the delivery cutoff are read from.
+    paths: Paths,
+    /// Set by `:unsent`: the agent pages with undelivered feedback, listed
+    /// instead of recents.
+    unsent: Option<Vec<PathBuf>>,
 }
 
 /// Where keys go. Escape leaves `Search` for `Normal`, as in the page view,
@@ -750,22 +850,11 @@ impl PickerPage {
         fonts: Rc<RefCell<Fonts>>,
         done: Box<dyn FnMut(Picked)>,
     ) -> Self {
-        let paths = Paths {
-            home: limpid_platform::dirs::home(),
-            config: limpid_platform::dirs::config(),
-            cache: limpid_platform::dirs::cache(),
-            data: limpid_platform::dirs::data(),
-        };
+        let paths = platform_paths();
         let recent = recent::load(&paths);
-        let infos = recent
-            .iter()
-            .filter_map(|path| {
-                let info = page_meta::page_info(path, paths.home.as_deref())?;
-                Some((path.clone(), info))
-            })
-            .collect();
+        let infos = page_infos(&recent, &paths);
         let files_rx = (scope != PickerScope::RecentOnly).then(|| spawn_scan(root.clone()));
-        let home = paths.home;
+        let home = paths.home.clone();
         let mut picker = Self {
             root,
             home,
@@ -793,6 +882,8 @@ impl PickerPage {
             overlay: false,
             preview: None,
             aside: None,
+            paths,
+            unsent: None,
         };
         picker.rebuild();
         picker
@@ -838,6 +929,8 @@ impl PickerPage {
             overlay: true,
             preview: None,
             aside: None,
+            paths: platform_paths(),
+            unsent: None,
         };
         picker.rebuild();
         picker.jump_to(selected);
@@ -940,6 +1033,46 @@ impl PickerPage {
         self.rebuild();
     }
 
+    /// `:unsent`: list the agent pages whose feedback never reached an agent,
+    /// read from the cache rather than recents. The list is short, so it is
+    /// walked with j and k, as `:ls` is; escape goes back to the normal list.
+    fn show_unsent(&mut self) {
+        let pages = match unsent_pages(&self.paths) {
+            Ok(pages) => pages,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
+        if self.fixed.take().is_some() {
+            // Leaving the unsent list then shows recents, not the old list.
+            self.preview = None;
+            self.load_recent();
+        }
+        let since = page_meta::delivery_cutoff(&self.paths);
+        let home = self.paths.home.clone();
+        for page in &pages {
+            let info = page_meta::page_info_since(&page.page, home.as_deref(), since)
+                .unwrap_or_else(|| untitled_unsent_info(page));
+            self.infos.insert(page.page.clone(), info);
+        }
+        self.unsent = Some(pages.into_iter().map(|page| page.page).collect());
+        self.query = QueryLine::default();
+        self.mode = PickerMode::Normal;
+        self.rebuild();
+    }
+
+    /// Escape, or backspace on an empty query, on the unsent list: back to
+    /// the normal list.
+    fn leave_unsent(&mut self) -> bool {
+        if self.unsent.take().is_none() {
+            return false;
+        }
+        self.query = QueryLine::default();
+        self.rebuild();
+        true
+    }
+
     fn jump_to(&mut self, index: usize) -> bool {
         let Some(last) = self.entries.len().checked_sub(1) else {
             return false;
@@ -974,6 +1107,8 @@ impl PickerPage {
             Typed::Write | Typed::Export | Typed::Shell(_) => {
                 self.notice = Some("Not available in the picker".into());
             }
+            // Only the picker knows `:unsent`, so it arrives unparsed.
+            Typed::Unknown(name) if name == "unsent" => self.show_unsent(),
             Typed::Unknown(name) => {
                 self.notice = Some(format!("Not a command: {name}"));
             }
@@ -1032,6 +1167,7 @@ impl PickerPage {
         match chord.key.as_str() {
             // A list with a preview fills its window: escape closes it.
             "escape" if self.preview.is_some() => self.cancel(),
+            "escape" if self.unsent.is_some() => self.leave_unsent(),
             "j" | "down" => self.move_by(1),
             "k" | "up" => self.move_by(-1),
             "g" if chord.shift => self.jump_to(usize::MAX),
@@ -1075,11 +1211,13 @@ impl PickerPage {
                 _ => {}
             }
         }
+        let unsent_and_empty = self.unsent.is_some() && self.query.is_empty() && !chord.ctrl;
         match chord.key.as_str() {
             "escape" => {
                 self.mode = PickerMode::Normal;
                 true
             }
+            "backspace" if unsent_and_empty => self.leave_unsent(),
             "enter" => self.choose(),
             "up" => self.move_by(-1),
             "down" => self.move_by(1),
@@ -1123,6 +1261,9 @@ impl PickerPage {
     fn rebuild(&mut self) {
         if self.fixed.is_some() {
             return self.rebuild_fixed();
+        }
+        if self.unsent.is_some() {
+            return self.rebuild_unsent();
         }
         let query = self.query.text().trim();
         let mut entries = Vec::new();
@@ -1188,6 +1329,35 @@ impl PickerPage {
         self.rows.clear();
     }
 
+    /// The unsent pages that match the query: newest feedback first, or best
+    /// match first while searching.
+    fn rebuild_unsent(&mut self) {
+        let Some(pages) = &self.unsent else {
+            return;
+        };
+        let query = self.query.text().trim();
+        let mut scored: Vec<(i64, Entry)> = pages
+            .iter()
+            .filter_map(|path| {
+                let mut entry = self.entry(path, false);
+                if query.is_empty() {
+                    return Some((0, entry));
+                }
+                let candidate = searchable(&entry.label, entry.info.as_ref());
+                let (score, positions) = fuzzy_score(query, &candidate)?;
+                entry.positions = positions;
+                Some((score, entry))
+            })
+            .collect();
+        // Stable: equal scores keep the newest feedback first.
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        self.entries = scored.into_iter().map(|(_, entry)| entry).collect();
+        self.selected = 0;
+        self.scroll = 0;
+        self.hover = None;
+        self.rows.clear();
+    }
+
     /// The rows of a fixed list that match the query, in their own order.
     fn rebuild_fixed(&mut self) {
         let Some(list) = &self.fixed else {
@@ -1233,8 +1403,7 @@ impl PickerPage {
                 let info = PageInfo {
                     title: row.label.clone(),
                     project: row.detail.clone(),
-                    branch: None,
-                    session: None,
+                    ..PageInfo::default()
                 };
                 let positions = if query.is_empty() {
                     Vec::new()
@@ -1260,22 +1429,9 @@ impl PickerPage {
 
     /// Read the recent files again, for a list that turns into the picker.
     fn load_recent(&mut self) {
-        let paths = Paths {
-            home: limpid_platform::dirs::home(),
-            config: limpid_platform::dirs::config(),
-            cache: limpid_platform::dirs::cache(),
-            data: limpid_platform::dirs::data(),
-        };
-        self.recent = recent::load(&paths);
-        self.infos = self
-            .recent
-            .iter()
-            .filter_map(|path| {
-                let info = page_meta::page_info(path, paths.home.as_deref())?;
-                Some((path.clone(), info))
-            })
-            .collect();
-        self.home = paths.home;
+        self.recent = recent::load(&self.paths);
+        self.infos = page_infos(&self.recent, &self.paths);
+        self.home = self.paths.home.clone();
     }
 
     fn move_by(&mut self, delta: isize) -> bool {
@@ -1319,6 +1475,12 @@ impl PickerPage {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
+        if let Some(pages) = &self.unsent {
+            if self.query.is_empty() {
+                return format!("{} unsent", pages.len());
+            }
+            return format!("{} of {}", self.entries.len(), pages.len());
+        }
         if let Some(list) = &self.fixed {
             let total = list.rows.len();
             if self.query.is_empty() {
@@ -1360,10 +1522,35 @@ impl PickerPage {
         if let Some(list) = &self.fixed {
             return &list.heading;
         }
+        if self.unsent.is_some() {
+            return "Unsent feedback";
+        }
         match self.scope {
             PickerScope::RecentOnly => "Recents",
             PickerScope::RecentFirst if !self.recent.is_empty() => "Recents",
             _ => "Open a page",
+        }
+    }
+
+    /// What the list area says when no row shows.
+    fn empty_message(&self) -> &'static str {
+        if !self.query.is_empty() {
+            return "No matches.";
+        }
+        if self.fixed.is_some() {
+            return "Nothing to list.";
+        }
+        if self.unsent.is_some() {
+            return "No unsent feedback.";
+        }
+        match self.scope {
+            PickerScope::RecentOnly => "No recent files.",
+            PickerScope::All if self.files_rx.is_some() => "Looking for files…",
+            PickerScope::All => "No files.",
+            PickerScope::RecentFirst if self.recent.is_empty() && self.files_rx.is_some() => {
+                "Looking for files…"
+            }
+            PickerScope::RecentFirst => "No recent files. Type to search this directory.",
         }
     }
 
@@ -1429,7 +1616,25 @@ impl PickerPage {
                 self.theme.muted,
             );
         }
-        let available = rect.w - pad * 2.0 - project_width - 16.0 * scale;
+        let gap = 10.0 * scale;
+        let mark = delivery_mark(info.delivery.as_ref(), turns::unix_now()).map(|(text, tone)| {
+            let color = match tone {
+                MarkTone::Accent => self.theme.teal,
+                MarkTone::Error => error_color(&self.theme),
+                MarkTone::Muted => self.theme.muted,
+            };
+            let mut block = TextBlock::new(&mut fonts, size * 0.82, line);
+            block.set_text(
+                &mut fonts,
+                &text,
+                TextStyle::sans(color),
+                &self.theme.families,
+            );
+            block.set_width(&mut fonts, None);
+            (block, color)
+        });
+        let mark_width = mark.as_ref().map_or(0.0, |(block, _)| extent(block) + gap);
+        let available = rect.w - pad * 2.0 - project_width - mark_width - 16.0 * scale;
         let max_chars = (available / (size * 0.55)).max(4.0) as usize;
         let title = page_meta::shorten(&entry.label, max_chars);
         let marked: BTreeSet<usize> = entry.positions.iter().copied().collect();
@@ -1456,6 +1661,18 @@ impl PickerPage {
         );
         block.set_width(&mut fonts, None);
         canvas.draw_text(&mut fonts, &block, rect.x + pad, y, base);
+        let Some((mark, color)) = mark else {
+            return;
+        };
+        // Smaller than the title: drop it to share the title's baseline.
+        let baseline_shift = size * (1.0 - 0.82) * 0.8;
+        canvas.draw_text(
+            &mut fonts,
+            &mark,
+            rect.x + pad + extent(&block) + gap,
+            y + baseline_shift,
+            color,
+        );
     }
 
     fn paint_file_row(
@@ -1803,27 +2020,7 @@ impl Page for PickerPage {
         }
         self.rows.clear();
         if self.entries.is_empty() {
-            let message = if self.fixed.is_some() {
-                if self.query.is_empty() {
-                    "Nothing to list."
-                } else {
-                    "No matches."
-                }
-            } else if self.query.is_empty() {
-                match self.scope {
-                    PickerScope::RecentOnly => "No recent files.",
-                    PickerScope::All if self.files_rx.is_some() => "Looking for files…",
-                    PickerScope::All => "No files.",
-                    PickerScope::RecentFirst
-                        if self.recent.is_empty() && self.files_rx.is_some() =>
-                    {
-                        "Looking for files…"
-                    }
-                    PickerScope::RecentFirst => "No recent files. Type to search this directory.",
-                }
-            } else {
-                "No matches."
-            };
+            let message = self.empty_message();
             let mut fonts = self.fonts.borrow_mut();
             let size = self.theme.font_size * 0.95 * scale;
             let mut block = TextBlock::new(&mut fonts, size, size * 1.4);
@@ -2069,6 +2266,8 @@ mod tests {
             overlay: false,
             preview: None,
             aside: None,
+            paths: Paths::default(),
+            unsent: None,
         };
         page.rebuild();
         page
@@ -2138,6 +2337,7 @@ mod tests {
             project: Some(project.into()),
             branch: Some("main".into()),
             session: Some("2e5492e9-a078-46b8".into()),
+            delivery: None,
         }
     }
 
@@ -2375,6 +2575,375 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Directories for one test: recents, the cache and the delivery cutoff
+    /// all live under `dir`, never in the user's own.
+    fn isolated_paths(dir: &Path) -> Paths {
+        Paths {
+            home: None,
+            config: Some(dir.join("config")),
+            cache: Some(dir.join("cache")),
+            data: Some(dir.join("data")),
+        }
+    }
+
+    /// Delivery recording started `days` ago.
+    fn set_cutoff(paths: &Paths, days: u64) -> std::time::SystemTime {
+        let at = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+        let since = delivery_log::since_path(paths).unwrap();
+        std::fs::create_dir_all(since.parent().unwrap()).unwrap();
+        std::fs::write(&since, delivery_log::utc_timestamp(at) + "\n").unwrap();
+        delivery_log::parse_utc_timestamp(&delivery_log::utc_timestamp(at)).unwrap()
+    }
+
+    /// An agent page `stem` in the cache, with `feedback` saved beside it.
+    /// Returns its `.html` and the handoff the viewer opens it with.
+    fn cached_page(paths: &Paths, stem: &str, feedback: Option<&str>) -> (PathBuf, Handoff) {
+        let cache = paths.cache_dir().unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let markdown = cache.join(format!("{stem}.md"));
+        std::fs::write(&markdown, "# Answer\n").unwrap();
+        std::fs::write(cache.join(format!("{stem}.html")), "<html></html>").unwrap();
+        std::fs::write(
+            cache.join(format!("{stem}.meta.json")),
+            format!(r#"{{"agent":"claude","session_id":"s","title":"Title of {stem}"}}"#),
+        )
+        .unwrap();
+        if let Some(text) = feedback {
+            let mut saved = limpid_core::replies::AgentReplies::default();
+            saved.replies.insert("q1".into(), text.into());
+            saved
+                .save(&limpid_core::replies::sidecar_path(&markdown))
+                .unwrap();
+        }
+        let request = Handoff {
+            path: markdown,
+            theme: Scheme::Dark,
+            pane: None,
+            source: None,
+            source_hash: None,
+            source_backed: false,
+            args: Vec::new(),
+            cwd: None,
+        };
+        (cache.join(format!("{stem}.html")), request)
+    }
+
+    fn age_feedback(request: &Handoff, days: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(limpid_core::replies::sidecar_path(&request.path))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+    }
+
+    fn record_attempt(request: &Handoff, via: limpid_core::replies::DeliveryVia, ago: u64) {
+        let at = std::time::SystemTime::now() - Duration::from_secs(ago);
+        delivery_log::write_last_delivery(
+            request,
+            &delivery_log::LastDelivery {
+                at: delivery_log::utc_timestamp(at),
+                via,
+                error: (via == limpid_core::replies::DeliveryVia::None)
+                    .then(|| "socket gone".to_owned()),
+            },
+        )
+        .unwrap();
+    }
+
+    /// A picker over `recent`, reading everything from `paths`.
+    fn recents_picker(paths: &Paths, recent: Vec<PathBuf>) -> PickerPage {
+        let mut page = test_page(Box::new(|_| {}));
+        page.paths = paths.clone();
+        page.infos = page_infos(&recent, paths);
+        page.recent = recent;
+        page.rebuild();
+        page
+    }
+
+    fn mark_of(page: &PickerPage, path: &Path) -> Option<(String, MarkTone)> {
+        let entry = page
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .expect("the page has a row");
+        delivery_mark(entry.info.as_ref()?.delivery.as_ref(), turns::unix_now())
+    }
+
+    #[test]
+    fn should_mark_a_recents_row_unsent_when_its_feedback_was_never_delivered() {
+        let dir = scratch("mark-unsent");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (html, _) = cached_page(&paths, "claude-a", Some("yes"));
+
+        let page = recents_picker(&paths, vec![html.clone()]);
+
+        assert_eq!(
+            mark_of(&page, &html),
+            Some(("unsent".into(), MarkTone::Accent))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_mark_a_recents_row_failed_when_the_last_delivery_reached_no_agent() {
+        let dir = scratch("mark-failed");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (html, request) = cached_page(&paths, "claude-a", Some("yes"));
+        record_attempt(&request, limpid_core::replies::DeliveryVia::None, 60);
+        // A failed attempt shows even when the feedback predates the cutoff.
+        age_feedback(&request, 30);
+
+        let page = recents_picker(&paths, vec![html.clone()]);
+
+        assert_eq!(
+            mark_of(&page, &html),
+            Some(("failed".into(), MarkTone::Error))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_show_sent_with_a_relative_time_after_a_successful_delivery() {
+        let dir = scratch("mark-sent");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (html, request) = cached_page(&paths, "claude-a", Some("yes"));
+        limpid_core::replies::record_delivered(&request).unwrap();
+        record_attempt(&request, limpid_core::replies::DeliveryVia::Socket, 4 * 60);
+
+        let page = recents_picker(&paths, vec![html.clone()]);
+
+        assert_eq!(
+            mark_of(&page, &html),
+            Some(("sent 4m ago".into(), MarkTone::Muted))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_show_no_mark_for_a_page_older_than_the_cutoff_with_no_delivery_attempt() {
+        let dir = scratch("mark-historical");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (html, request) = cached_page(&paths, "claude-a", Some("old"));
+        age_feedback(&request, 30);
+
+        let page = recents_picker(&paths, vec![html.clone()]);
+
+        assert_eq!(mark_of(&page, &html), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_show_no_mark_for_a_page_without_feedback() {
+        let dir = scratch("mark-none");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (html, _) = cached_page(&paths, "claude-a", None);
+        let plain = dir.join("notes.md");
+        std::fs::write(&plain, "# Notes\n").unwrap();
+
+        let page = recents_picker(&paths, vec![html.clone(), plain.clone()]);
+
+        assert_eq!(mark_of(&page, &html), None);
+        assert_eq!(mark_of(&page, &plain), None, "a plain file has no info");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_word_the_sent_mark_without_a_time_when_no_attempt_was_recorded() {
+        assert_eq!(
+            delivery_mark(Some(&DeliveryState::Sent { at: None }), 0),
+            Some(("sent".into(), MarkTone::Muted))
+        );
+        assert_eq!(delivery_mark(None, 0), None);
+        let now = turns::unix_now();
+        let yesterday = std::time::UNIX_EPOCH + Duration::from_secs((now - 30 * 3600) as u64);
+        assert_eq!(
+            delivery_mark(
+                Some(&DeliveryState::Sent {
+                    at: Some(yesterday)
+                }),
+                now
+            ),
+            Some(("sent yesterday".into(), MarkTone::Muted))
+        );
+    }
+
+    #[test]
+    fn should_list_unsent_pages_older_than_the_recents_limit_under_unsent() {
+        let dir = scratch("unsent-command");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (failed, failed_request) = cached_page(&paths, "claude-failed", Some("no"));
+        record_attempt(
+            &failed_request,
+            limpid_core::replies::DeliveryVia::None,
+            600,
+        );
+        age_feedback(&failed_request, 10);
+        let (fresh, _) = cached_page(&paths, "claude-fresh", Some("yes"));
+        let (_, historical) = cached_page(&paths, "claude-historical", Some("old"));
+        age_feedback(&historical, 30);
+        let (_, delivered) = cached_page(&paths, "claude-delivered", Some("sent"));
+        limpid_core::replies::record_delivered(&delivered).unwrap();
+        cached_page(&paths, "claude-quiet", None);
+        // Recents hold none of them: they fell off long ago.
+        let chosen = Rc::new(RefCell::new(None));
+        let sink = chosen.clone();
+        let mut page = test_page(Box::new(move |path| *sink.borrow_mut() = Some(path)));
+        page.paths = paths.clone();
+        page.search_key(&key("escape"));
+
+        run_typed(&mut page, "unsent");
+
+        let listed: Vec<PathBuf> = page
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(
+            listed,
+            vec![fresh.clone(), failed.clone()],
+            "newest feedback first"
+        );
+        let cli: Vec<PathBuf> = delivery_log::unsent_pages(
+            &paths.cache_dir().unwrap(),
+            page_meta::delivery_cutoff(&paths),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|unsent| unsent.page)
+        .collect();
+        assert_eq!(listed, cli, "exactly what limpid-core unsent lists");
+        assert_eq!(page.heading(), "Unsent feedback");
+        assert_eq!(page.status_text(), "2 unsent");
+        assert_eq!(mark_of(&page, &fresh).unwrap().0, "unsent");
+        assert_eq!(mark_of(&page, &failed).unwrap().0, "failed");
+        assert_eq!(page.entries[1].label, "Title of claude-failed");
+
+        page.normal_key(&key("j"));
+        page.normal_key(&key("enter"));
+        assert_eq!(
+            *chosen.borrow(),
+            Some(Some(failed)),
+            "opens like a recents row"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_say_no_unsent_feedback_when_unsent_finds_nothing() {
+        let dir = scratch("unsent-empty");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        cached_page(&paths, "claude-quiet", None);
+        let mut page = test_page(Box::new(|_| {}));
+        page.paths = paths;
+        page.search_key(&key("escape"));
+
+        run_typed(&mut page, "unsent");
+
+        assert!(page.entries.is_empty());
+        assert_eq!(page.empty_message(), "No unsent feedback.");
+        assert_eq!(page.status_text(), "0 unsent");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_say_no_unsent_feedback_when_the_cache_does_not_exist() {
+        let dir = scratch("unsent-no-cache");
+        let mut page = test_page(Box::new(|_| {}));
+        page.paths = isolated_paths(&dir);
+        page.search_key(&key("escape"));
+
+        run_typed(&mut page, "unsent");
+
+        assert_eq!(page.empty_message(), "No unsent feedback.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_report_why_when_unsent_has_no_cache_directory() {
+        let mut page = test_page(Box::new(|_| {}));
+        page.search_key(&key("escape"));
+
+        run_typed(&mut page, "unsent");
+
+        assert!(page.unsent.is_none(), "the recents stay");
+        assert!(
+            page.status_text().contains("cache directory"),
+            "{}",
+            page.status_text()
+        );
+    }
+
+    #[test]
+    fn should_return_to_recents_when_escape_or_backspace_on_an_empty_query_leaves_unsent() {
+        let dir = scratch("unsent-leave");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        cached_page(&paths, "claude-fresh", Some("yes"));
+        let mut page = test_page(Box::new(|_| {}));
+        page.paths = paths;
+        page.search_key(&key("escape"));
+        let recents: Vec<PathBuf> = page
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+
+        run_typed(&mut page, "unsent");
+        assert_eq!(page.entries.len(), 1);
+        page.normal_key(&key("escape"));
+        let shown: Vec<PathBuf> = page
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(shown, recents, "escape returns to the normal list");
+        assert_eq!(page.heading(), "Recents");
+
+        run_typed(&mut page, "unsent");
+        page.normal_key(&key("/"));
+        page.search_key(&key("t"));
+        assert_eq!(page.entries.len(), 1, "the query searches the unsent pages");
+        page.search_key(&key("backspace"));
+        assert!(page.unsent.is_some(), "emptying the query stays");
+        page.search_key(&key("backspace"));
+        assert!(page.unsent.is_none(), "backspace on an empty query leaves");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_search_unsent_pages_by_title_when_typing() {
+        let dir = scratch("unsent-search");
+        let paths = isolated_paths(&dir);
+        set_cutoff(&paths, 3);
+        let (alpha, _) = cached_page(&paths, "claude-alpha", Some("a"));
+        cached_page(&paths, "claude-beta", Some("b"));
+        let mut page = test_page(Box::new(|_| {}));
+        page.paths = paths;
+        page.search_key(&key("escape"));
+        run_typed(&mut page, "unsent");
+        page.normal_key(&key("/"));
+        for character in "alpha".chars() {
+            page.search_key(&key(&character.to_string()));
+        }
+
+        let listed: Vec<PathBuf> = page
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(listed, vec![alpha]);
+        assert_eq!(page.status_text(), "1 of 2");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
