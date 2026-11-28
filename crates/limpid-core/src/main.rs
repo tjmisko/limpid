@@ -82,6 +82,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("grammars") => grammars(&args[1..], &paths)?,
         Some("math") => math(&args[1..], &paths)?,
         Some("page") => page_cmd::run(&args[1..], &paths)?,
+        Some("unsent") => unsent(&args[1..], &paths)?,
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
@@ -848,6 +849,43 @@ fn resolve_session_page(
     newest
         .map(|(_, page)| page)
         .ok_or_else(|| format!("no page found for session {session}").into())
+}
+
+/// `limpid-core unsent [--json]`: every agent page whose saved feedback is not
+/// what was last delivered, newest feedback first.
+fn unsent(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err("usage: limpid-core unsent [--json]".into()),
+    };
+    let cache = cache_dir(paths)?;
+    let pages = match limpid_core::delivery_log::unsent_pages(&cache) {
+        Ok(pages) => pages,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("{}: {error}", cache.display()).into()),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&pages)?);
+        return Ok(());
+    }
+    if pages.is_empty() {
+        println!("No unsent feedback.");
+        return Ok(());
+    }
+    for page in pages {
+        println!(
+            "{}  {}  (session {})",
+            page.feedback_at.as_deref().unwrap_or("unknown time"),
+            page.title,
+            page.session_id.as_deref().unwrap_or("none")
+        );
+        if let Some(error) = page.last_delivery.and_then(|last| last.error) {
+            println!("    last error: {error}");
+        }
+        println!("    {}", page.page.display());
+    }
+    Ok(())
 }
 
 fn cache_dir(paths: &Paths) -> Result<PathBuf, Box<dyn Error>> {
