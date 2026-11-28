@@ -253,8 +253,8 @@ pub fn set_write_timeout(_stream: &Stream, _timeout: Option<Duration>) -> io::Re
     Ok(())
 }
 
-pub fn copy_to_clipboard(text: impl AsRef<str>) -> Result<(), String> {
-    let mut text: Vec<u16> = text.as_ref().encode_utf16().collect();
+pub(crate) fn native_copy(text: &str) -> Result<(), String> {
+    let mut text: Vec<u16> = text.encode_utf16().collect();
     text.push(0);
     let bytes = text.len() * size_of::<u16>();
     let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
@@ -285,9 +285,38 @@ pub fn copy_to_clipboard(text: impl AsRef<str>) -> Result<(), String> {
     Ok(())
 }
 
-pub const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Run a configured clipboard command with `text` on stdin.
+pub(crate) fn pipe_into(mut command: Command, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("{program}: {error}"))?;
+    let written = child
+        .stdin
+        .take()
+        .ok_or_else(|| format!("{program}: no stdin"))?
+        .write_all(text.as_bytes());
+    // A command that exits without reading closes the pipe; its exit status
+    // and stderr explain why better than the broken pipe does.
+    if let Err(error) = written
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(format!("{program}: {error}"));
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if !status.success() {
+        return Err(format!("{program}: {status}"));
+    }
+    Ok(())
+}
 
-pub fn read_clipboard() -> Result<String, String> {
+pub(crate) fn native_read() -> Result<String, String> {
     let _clipboard = Clipboard::open()?;
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
         return Ok(String::new());
@@ -322,7 +351,7 @@ impl Clipboard {
                 return Ok(Self);
             }
             let error = io::Error::last_os_error();
-            if started.elapsed() >= CLIPBOARD_TIMEOUT {
+            if started.elapsed() >= crate::clipboard::CLIPBOARD_TIMEOUT {
                 return Err(format!("OpenClipboard: {error}"));
             }
             std::thread::sleep(Duration::from_millis(10));

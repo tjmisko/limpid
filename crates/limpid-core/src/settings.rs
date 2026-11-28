@@ -9,6 +9,7 @@ pub struct Settings {
     pub questions: Questions,
     pub reply: Reply,
     pub feedback: Feedback,
+    pub clipboard: Clipboard,
     pub style: Style,
     pub view: View,
     pub editor: Editor,
@@ -87,6 +88,28 @@ impl Default for Reply {
 #[serde(default, deny_unknown_fields)]
 pub struct Feedback {
     pub export_hook: String,
+}
+
+/// The system clipboard's commands, each run by the shell. Empty detects:
+/// `wl-copy`/`wl-paste` on Wayland, then `xclip` or `xsel` on X11,
+/// `pbcopy`/`pbpaste` on macOS, and the native API on Windows.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clipboard {
+    /// Reads the text to copy on stdin.
+    pub copy: String,
+    /// Prints the clipboard's text on stdout.
+    pub paste: String,
+}
+
+impl Clipboard {
+    /// Make these the commands every clipboard use in this process runs.
+    pub fn apply(&self) {
+        limpid_platform::clipboard::configure(limpid_platform::clipboard::Commands {
+            copy: self.copy.clone(),
+            paste: self.paste.clone(),
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -518,6 +541,12 @@ mod tests {
     fn defaults_and_overrides() {
         let settings = Settings::parse("[reply]\ncommand = 'limpid-core send'\n").unwrap();
         assert_eq!(settings.reply.command, "limpid-core send");
+        let settings =
+            Settings::parse("[clipboard]\ncopy = 'pbcopy'\npaste = 'pbpaste'\n").unwrap();
+        assert_eq!(settings.clipboard.copy, "pbcopy");
+        assert_eq!(settings.clipboard.paste, "pbpaste");
+        assert_eq!(Settings::default().clipboard, Clipboard::default());
+        assert!(Settings::parse("[clipboard]\nprogram = 'x'\n").is_err());
         assert_eq!(settings.highlight.theme, "default");
         assert_eq!(settings.style.font_size, None);
         assert_eq!(settings.font_size(), 20);

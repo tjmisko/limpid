@@ -52,6 +52,7 @@ fn run() -> Result<(), String> {
         Some(dir) => Settings::load_from(&dir).map_err(|error| error.to_string())?,
         None => Settings::default(),
     };
+    settings.clipboard.apply();
     let fonts: SharedFonts = Rc::new(RefCell::new(Fonts::new()));
     if let Some(snapshot) = &args.snapshot {
         return run_snapshot(&args, snapshot, &settings, &fonts);

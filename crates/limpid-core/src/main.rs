@@ -31,10 +31,12 @@ fn paths() -> Paths {
 }
 
 fn load_settings(paths: &Paths) -> Result<limpid_core::settings::Settings, Box<dyn Error>> {
-    match paths.config_dir() {
-        Some(dir) => limpid_core::settings::Settings::load_from(&dir),
-        None => Ok(Default::default()),
-    }
+    let settings = match paths.config_dir() {
+        Some(dir) => limpid_core::settings::Settings::load_from(&dir)?,
+        None => Default::default(),
+    };
+    settings.clipboard.apply();
+    Ok(settings)
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -642,6 +644,8 @@ fn send() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
+    // A broken config should not stop the reply; detection still works.
+    let _ = load_settings(&paths());
     limpid_platform::copy_to_clipboard(message).map_err(std::io::Error::other)?;
     Ok(())
 }

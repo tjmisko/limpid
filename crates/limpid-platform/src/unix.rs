@@ -6,7 +6,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         process::CommandExt,
@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const CONFIG_HOME: &str = "XDG_CONFIG_HOME";
@@ -217,8 +217,9 @@ fn same_user(stream: &Stream) -> bool {
         .unwrap_or(false)
 }
 
-pub fn copy_to_clipboard(text: impl AsRef<str>) -> Result<(), String> {
-    let mut command = copy_command();
+/// Run `command` with `text` on stdin. Its stderr goes to a private file, not
+/// a pipe: `wl-copy` daemonizes and would hold a pipe open forever.
+pub(crate) fn pipe_into(mut command: Command, text: &str) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let errors = PrivateTemp::new("limpid-clipboard")?;
     let mut child = command
@@ -232,12 +233,18 @@ pub fn copy_to_clipboard(text: impl AsRef<str>) -> Result<(), String> {
         ))
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
-    child
+    let written = child
         .stdin
         .take()
         .ok_or_else(|| format!("{program}: no stdin"))?
-        .write_all(text.as_ref().as_bytes())
-        .map_err(|error| format!("{program}: {error}"))?;
+        .write_all(text.as_bytes());
+    // A command that exits without reading closes the pipe; its exit status
+    // and stderr explain why better than the broken pipe does.
+    if let Err(error) = written
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(format!("{program}: {error}"));
+    }
     let status = child
         .wait()
         .map_err(|error| format!("{program}: {error}"))?;
@@ -253,76 +260,13 @@ pub fn copy_to_clipboard(text: impl AsRef<str>) -> Result<(), String> {
     Ok(())
 }
 
-/// How long a paste waits for the clipboard owner before giving up, so a
-/// stuck `wl-paste` cannot freeze the window.
-pub const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(1500);
-
-/// Run `program` and return its stdout, killing it after `timeout`.
-pub fn read_clipboard() -> Result<String, String> {
-    let mut command = read_command();
-    let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("{program}: {error}"))?;
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break status;
-        }
-        if started.elapsed() > CLIPBOARD_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{program}: timed out"));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let bytes = reader
-        .join()
-        .map_err(|_| format!("{program}: reader panicked"))?
-        .map_err(|error| format!("{program}: {error}"))?;
-    if !status.success() {
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-            let _ = pipe.read_to_string(&mut stderr);
-        }
-        let reason = stderr.trim();
-        return Err(if reason.is_empty() {
-            format!("{program}: {status}")
-        } else {
-            format!("{program}: {reason}")
-        });
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+/// Unix has no clipboard API of its own; detection never picks this.
+pub(crate) fn native_copy(_text: &str) -> Result<(), String> {
+    Err("no native clipboard on this platform".into())
 }
 
-fn copy_command() -> Command {
-    if env::var_os("WAYLAND_DISPLAY").is_some() {
-        Command::new("wl-copy")
-    } else {
-        let mut command = Command::new("xclip");
-        command.args(["-selection", "clipboard"]);
-        command
-    }
-}
-
-fn read_command() -> Command {
-    if env::var_os("WAYLAND_DISPLAY").is_some() {
-        let mut command = Command::new("wl-paste");
-        command.arg("--no-newline");
-        command
-    } else {
-        let mut command = Command::new("xclip");
-        command.args(["-selection", "clipboard", "-o"]);
-        command
-    }
+pub(crate) fn native_read() -> Result<String, String> {
+    Err("no native clipboard on this platform".into())
 }
 
 struct PrivateTemp {
@@ -600,8 +544,8 @@ mod tests {
         _env.set("PATH", &format!("{}:{path}", dir.display()));
         _env.set("WAYLAND_DISPLAY", "limpid-test");
         _env.set("LIMPID_TEST_CLIPBOARD", &clipboard.to_string_lossy());
-        copy_to_clipboard("hello\nworld\n").unwrap();
-        assert_eq!(read_clipboard().unwrap(), "hello\nworld\n");
+        crate::clipboard::copy_with("", "hello\nworld\n").unwrap();
+        assert_eq!(crate::clipboard::paste_with("").unwrap(), "hello\nworld\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,12 +1,14 @@
+pub mod clipboard;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use clipboard::{copy as copy_to_clipboard, paste as read_clipboard};
 #[cfg(unix)]
-pub use unix::{copy_to_clipboard, create_private, detached, read_clipboard, shell};
+pub use unix::{create_private, detached, shell};
 #[cfg(windows)]
-pub use windows::{copy_to_clipboard, create_private, detached, read_clipboard, shell};
+pub use windows::{create_private, detached, shell};
 
 #[cfg(unix)]
 pub mod dirs {
@@ -26,16 +28,6 @@ pub mod launch {
 #[cfg(windows)]
 pub mod launch {
     pub use super::windows::{detached, shell};
-}
-
-#[cfg(unix)]
-pub mod clipboard {
-    pub use super::unix::{CLIPBOARD_TIMEOUT, copy_to_clipboard, read_clipboard};
-}
-
-#[cfg(windows)]
-pub mod clipboard {
-    pub use super::windows::{CLIPBOARD_TIMEOUT, copy_to_clipboard, read_clipboard};
 }
 
 #[cfg(unix)]
