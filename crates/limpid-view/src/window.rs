@@ -2,7 +2,7 @@
 //! redraw coalescing, scale and resize handling.
 
 use crate::{
-    buffers::{AppRequest, Buffers},
+    buffers::{AppRequest, BufferId, Buffers},
     nav::{
         Position,
         command::{BufferCommand, ListKind},
@@ -10,7 +10,10 @@ use crate::{
     paint::Canvas,
     picker::FixedList,
 };
-use limpid_core::transport::{Handoff, Pick, Scheme};
+use limpid_core::{
+    paths::Paths,
+    transport::{Handoff, Pick, Scheme},
+};
 use softbuffer::{Context, Surface};
 use std::{
     collections::HashMap,
@@ -385,6 +388,9 @@ impl App {
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop, request: &Handoff) -> Result<(), String> {
+        if self.focus_open_page(request) {
+            return Ok(());
+        }
         let page = (self.factory)(request)?;
         let dir = request.cwd.clone().unwrap_or_else(own_working_dir);
         let id = self.open_page(event_loop, page, dir)?;
@@ -394,6 +400,35 @@ impl App {
             open.buffers.set_args(request.args.clone());
         }
         Ok(())
+    }
+
+    /// When a window already has the page `request` names, show it there and
+    /// focus that window instead of opening a second one: two windows on one
+    /// page would both write its replies sidecar. Returns whether it did.
+    fn focus_open_page(&mut self, request: &Handoff) -> bool {
+        let paths = crate::paths::paths();
+        let key_of = |path: &Path| page_key(&paths, path);
+        let key = key_of(&request.path);
+        let windows = self.windows.iter().map(|(id, open)| (*id, &open.buffers));
+        let Some((id, buffer)) = find_open_page(windows, &key, key_of) else {
+            return false;
+        };
+        let Some(open) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        if open.buffers.show(buffer) {
+            open.sync_title();
+        }
+        if !request.args.is_empty() {
+            open.buffers.set_args(request.args.clone());
+        }
+        open.request_redraw();
+        open.window.focus_window();
+        eprintln!(
+            "limpid-view: {} is already open; focusing its window",
+            request.path.display()
+        );
+        true
     }
 
     /// Open `page` in a window of its own, whose working directory is `dir`.
@@ -499,6 +534,43 @@ impl App {
             event_loop.exit();
         }
     }
+}
+
+/// The key that says two paths are one page: the canonical path, with an
+/// agent page's `.md`, `.html` and `.meta.json` all keyed by its `.html`.
+///
+/// A page is named by the handoff's `path`, not its `source`: that path is
+/// the file the window watches, the buffer's name, and what the replies
+/// sidecar is keyed by, so two windows on one `path` write one sidecar.
+pub fn page_key(paths: &Paths, path: &Path) -> PathBuf {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    limpid_core::recent::key(paths, &canonical)
+}
+
+/// The window and buffer among `windows` whose page has `key`, keying each
+/// buffer's path with `key_of`. A window showing the page as its current
+/// buffer wins over one that has it hidden.
+pub fn find_open_page<'a, W: Copy>(
+    windows: impl IntoIterator<Item = (W, &'a Buffers)>,
+    key: &Path,
+    key_of: impl Fn(&Path) -> PathBuf,
+) -> Option<(W, BufferId)> {
+    let mut hidden = None;
+    for (window, buffers) in windows {
+        for id in buffers.ids() {
+            let Some(path) = buffers.get(id).and_then(|buffer| buffer.path.as_deref()) else {
+                continue;
+            };
+            if key_of(path) != key {
+                continue;
+            }
+            if id == buffers.current_id() {
+                return Some((window, id));
+            }
+            hidden.get_or_insert((window, id));
+        }
+    }
+    hidden
 }
 
 /// Carry out `:qa`, `:wa` or `:wqa` over `windows`, the asking window first.
@@ -802,6 +874,140 @@ mod tests {
         assert!(!page.tick());
         assert_eq!(page.tick_period(), TICK_INTERVAL);
         assert!(TICK_INTERVAL < Duration::from_millis(100));
+    }
+
+    /// A page that names a file, as a buffer of an open window.
+    struct PathPage(PathBuf);
+
+    impl Page for PathPage {
+        fn title(&self) -> String {
+            self.0.display().to_string()
+        }
+        fn paint(&mut self, _canvas: &mut Canvas, _scale: f32) {}
+        fn key(&mut self, _event: &KeyEvent) -> bool {
+            false
+        }
+        fn buffer_path(&self) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// A fresh cache dir holding the agent pages `stems` (each as `.md`,
+    /// `.html` and `.meta.json`) and a plain `notes.md`, with the `Paths`
+    /// that name it.
+    fn page_cache(name: &str, stems: &[&str]) -> (Paths, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("limpid-open-page-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let cache = base.join("limpid");
+        std::fs::create_dir_all(&cache).unwrap();
+        for stem in stems {
+            for suffix in [".md", ".html", ".meta.json"] {
+                std::fs::write(cache.join(format!("{stem}{suffix}")), "page").unwrap();
+            }
+        }
+        std::fs::write(cache.join("notes.md"), "notes").unwrap();
+        let paths = Paths {
+            cache: Some(base.canonicalize().unwrap()),
+            ..Paths::default()
+        };
+        (paths, cache.canonicalize().unwrap())
+    }
+
+    fn window_of(paths: &[PathBuf]) -> Buffers {
+        let mut pages = paths.iter();
+        let first = pages.next().expect("a window has a page");
+        let mut buffers = Buffers::new(Box::new(PathPage(first.clone())));
+        for path in pages {
+            buffers.push(Box::new(PathPage(path.clone())));
+        }
+        buffers
+    }
+
+    fn find(paths: &Paths, windows: &[(u8, &Buffers)], path: &Path) -> Option<(u8, BufferId)> {
+        let key_of = |path: &Path| page_key(paths, path);
+        find_open_page(windows.iter().copied(), &key_of(path), key_of)
+    }
+
+    #[test]
+    fn should_focus_the_existing_window_when_the_same_page_path_is_opened_twice() {
+        let (paths, cache) = page_cache("twice", &["claude-aaaa"]);
+        let page = cache.join("claude-aaaa.md");
+        let first = window_of(std::slice::from_ref(&page));
+        let other = window_of(&[cache.join("notes.md")]);
+        let windows = [(1, &other), (2, &first)];
+
+        assert_eq!(find(&paths, &windows, &page), Some((2, 1)));
+        let spelled_differently = cache.join(".").join("claude-aaaa.md");
+        assert_eq!(
+            find(&paths, &windows, &spelled_differently),
+            Some((2, 1)),
+            "a non-canonical spelling of the path is the same page"
+        );
+    }
+
+    #[test]
+    fn should_switch_to_the_buffer_when_the_page_is_open_in_another_window_but_not_current() {
+        let (paths, cache) = page_cache("hidden", &["claude-aaaa"]);
+        let page = cache.join("claude-aaaa.md");
+        let mut hidden = window_of(&[cache.join("notes.md"), page.clone()]);
+
+        let (window, buffer) = find(&paths, &[(7, &hidden)], &page).expect("the page is open");
+        assert_eq!((window, buffer), (7, 2));
+        assert_ne!(buffer, hidden.current_id(), "the page is a hidden buffer");
+
+        assert!(hidden.show(buffer), "the window switches to the page");
+        assert_eq!(hidden.current_id(), 2);
+    }
+
+    #[test]
+    fn should_prefer_the_window_showing_the_page_when_another_has_it_hidden() {
+        let (paths, cache) = page_cache("prefer", &["claude-aaaa"]);
+        let page = cache.join("claude-aaaa.md");
+        let hidden = window_of(&[cache.join("notes.md"), page.clone()]);
+        let shown = window_of(std::slice::from_ref(&page));
+        let windows = [(1, &hidden), (2, &shown)];
+
+        assert_eq!(find(&paths, &windows, &page), Some((2, 1)));
+    }
+
+    #[test]
+    fn should_treat_x_md_and_x_html_of_one_agent_page_as_the_same_page() {
+        let (paths, cache) = page_cache("spellings", &["claude-aaaa"]);
+        let open_md = window_of(&[cache.join("claude-aaaa.md")]);
+        assert_eq!(
+            find(&paths, &[(3, &open_md)], &cache.join("claude-aaaa.html")),
+            Some((3, 1))
+        );
+
+        let open_html = window_of(&[cache.join("claude-aaaa.html")]);
+        assert_eq!(
+            find(&paths, &[(4, &open_html)], &cache.join("claude-aaaa.md")),
+            Some((4, 1))
+        );
+    }
+
+    #[test]
+    fn should_open_a_second_window_for_a_different_page_of_the_same_session() {
+        let (paths, cache) = page_cache("session", &["claude-aaaa", "claude-bbbb"]);
+        let open = window_of(&[cache.join("claude-aaaa.md")]);
+        let windows = [(1, &open)];
+
+        assert_eq!(find(&paths, &windows, &cache.join("claude-bbbb.md")), None);
+        assert_eq!(
+            find(&paths, &windows, &cache.join("claude-bbbb.html")),
+            None
+        );
+    }
+
+    #[test]
+    fn should_find_no_page_when_no_window_is_open_or_a_window_shows_only_a_placeholder() {
+        let (paths, cache) = page_cache("empty", &["claude-aaaa"]);
+        let page = cache.join("claude-aaaa.md");
+        assert_eq!(find(&paths, &[], &page), None);
+
+        let placeholder = Buffers::new(Box::new(Still));
+        assert_eq!(find(&paths, &[(1, &placeholder)], &page), None);
     }
 
     #[test]
