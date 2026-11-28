@@ -254,13 +254,20 @@ async function ensureListener($: EngineInterface): Promise<void> {
   })()
 }
 
+type SubmitVerdict = { accepted: true } | { accepted: false, reason: string }
+
 // Puts the prompt on the submit chain and resolves with whether it entered
-// the session. A `{ drop }` result means it did not, the same as a rejection.
-function enqueueSubmit($: EngineInterface, text: string): Promise<boolean> {
-  const submitted = submissions.then(async () => {
+// the session. A `{ drop }` result means it did not, the same as a rejection,
+// and either one carries its reason.
+function enqueueSubmit($: EngineInterface, text: string): Promise<SubmitVerdict> {
+  const submitted = submissions.then(async (): Promise<SubmitVerdict> => {
     const result = await $.prompt.submit({ text })
-    return result.drop === undefined
-  }).catch(() => false)
+    if (result.drop === undefined) return { accepted: true }
+    return { accepted: false, reason: String(result.drop) || 'the prompt was dropped' }
+  }).catch((error: unknown): SubmitVerdict => ({
+    accepted: false,
+    reason: (error instanceof Error ? error.message : String(error)) || 'the submit failed',
+  }))
   submissions = submitted
   return submitted
 }
@@ -312,7 +319,13 @@ async function sessionInput($: EngineInterface): Promise<Record<string, unknown>
 // QUEUED_ACK_MS. Past that, the plugin has taken the frame and holds it on the
 // chain, so it acknowledges `{"ok":true,"queued":true}` instead of letting the
 // listener's wait run out and the host fall back to typing a duplicate.
-async function submitAndAcknowledge($: EngineInterface, socket: string, signal: { id?: unknown, message: string }): Promise<void> {
+//
+// A queued acknowledgment makes the viewer record the page's feedback as
+// delivered. When that submit later drops or rejects, the plugin runs
+// `limpid-core undeliver PAGE --reason TEXT`, so the page is unsent again and
+// the failure is logged. A frame acknowledged `ok:false` needs none of that:
+// the viewer already fell back on its side.
+async function submitAndAcknowledge($: EngineInterface, socket: string, signal: { id?: unknown, page?: unknown, message: string }): Promise<void> {
   const submitted = enqueueSubmit($, signal.message)
   if (typeof signal.id !== 'string') return
   const deadline = new AbortController()
@@ -321,9 +334,16 @@ async function submitAndAcknowledge($: EngineInterface, socket: string, signal: 
   const verdict = await Promise.race([submitted, waited])
   deadline.abort()
   const acknowledger = socket.startsWith('\\\\.\\pipe\\') ? WINDOWS_ACKNOWLEDGER : ACKNOWLEDGER
-  const argv = ['python3', '-c', acknowledger, socket, signal.id, verdict === false ? '0' : '1']
+  const refused = verdict !== 'queued' && !verdict.accepted
+  const argv = ['python3', '-c', acknowledger, socket, signal.id, refused ? '0' : '1']
   if (verdict === 'queued') argv.push('queued')
   try { await $.process.run(argv, { timeoutMs: 5_000 }) } catch { /* the listener reports the lost acknowledgment */ }
+  if (verdict !== 'queued') return
+  const late = await submitted
+  if (late.accepted) return
+  if (typeof signal.page !== 'string' || !signal.page) return
+  // Nothing is left to tell when limpid-core is missing or fails.
+  await runLimpid($, 'limpid-core', ['undeliver', signal.page, '--reason', late.reason], { timeoutMs: 5_000 })
 }
 
 export const register: Register = on => {

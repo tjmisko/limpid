@@ -5,14 +5,15 @@ import { expect, test } from 'claude-code/testing'
 declare function setTimeout(callback: () => void, ms: number): unknown
 
 // A promise the test settles by hand.
-function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void } {
+function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (error: Error) => void } {
   let resolve: (value: T) => void = () => {}
-  const promise = new Promise<T>(settle => { resolve = settle })
-  return { promise, resolve }
+  let reject: (error: Error) => void = () => {}
+  const promise = new Promise<T>((settle, fail) => { resolve = settle; reject = fail })
+  return { promise, resolve, reject }
 }
 
 type Ack = { socket: string, id: string, ok: string, queued: boolean }
-type Submit = { text: string, done: (result: { text: string } | { drop: string }) => void }
+type Submit = { text: string, done: (result: { text: string } | { drop: string }) => void, fail: (error: Error) => void }
 
 type State = {
   id: string
@@ -28,6 +29,8 @@ type State = {
   stopped: string[]
   // The QUEUED_ACK_MS sleeps the plugin started, settled by the test.
   sleeps: Array<() => void>
+  // Every `limpid-core undeliver` run's argv.
+  undelivers: string[][]
 }
 
 // Stands in for the engine: listeners whose stdout the test writes, a
@@ -59,6 +62,7 @@ function engine(on: On, state: State) {
       state.sent.push(e.init?.stdin ?? '')
       return { value: { exitCode: 0, stdout: '/tmp/page.html\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    if (e.argv[1] === 'undeliver') state.undelivers.push([...e.argv])
     if (e.argv[0] === 'python3' && e.argv[1] === '-c' && e.argv.length >= 6) {
       state.acks.push({ socket: e.argv[3] ?? '', id: e.argv[4] ?? '', ok: e.argv[5] ?? '', queued: e.argv[6] === 'queued' })
     }
@@ -68,10 +72,8 @@ function engine(on: On, state: State) {
     state.running += 1
     state.mostRunning = Math.max(state.mostRunning, state.running)
     const settled = deferred<{ text: string } | { drop: string }>()
-    state.submits.push({ text: e.text, done: settled.resolve })
-    const result = await settled.promise
-    state.running -= 1
-    return result
+    state.submits.push({ text: e.text, done: settled.resolve, fail: settled.reject })
+    try { return await settled.promise } finally { state.running -= 1 }
   })
   on('clock.sleep', async () => {
     await new Promise<void>(resolve => { state.sleeps.push(resolve) })
@@ -80,7 +82,7 @@ function engine(on: On, state: State) {
 }
 
 function fresh(): State {
-  return { id: 'first', sent: [], emit: new Map(), submits: [], running: 0, mostRunning: 0, acks: [], stopped: [], sleeps: [] }
+  return { id: 'first', sent: [], emit: new Map(), submits: [], running: 0, mostRunning: 0, acks: [], stopped: [], sleeps: [], undelivers: [] }
 }
 
 function pause(ms: number): Promise<void> {
@@ -92,8 +94,8 @@ async function until(ready: () => boolean): Promise<void> {
   for (let tries = 0; tries < 200 && !ready(); tries++) await pause(5)
 }
 
-function frame(id: string, message: string): string {
-  return JSON.stringify({ id, message })
+function frame(id: string, message: string, page?: string): string {
+  return JSON.stringify({ id, message, page })
 }
 
 const FIRST = '/run/test/limpid/claude-first.sock'
@@ -182,4 +184,86 @@ test('should keep delivering to a page opened before /clear', async ($, on) => {
   await until(() => state.acks.length >= 3)
   expect(state.acks[2]).toEqual({ socket: SECOND, id: '1', ok: '1', queued: false })
   expect(state.stopped).toEqual([])
+})
+
+// Sends one frame for `page` and lets its ack deadline pass before the submit
+// settles, so the plugin acks it as queued.
+async function queuedFrame(state: State, page: string): Promise<void> {
+  state.emit.get(FIRST)!(frame('1', 'mid-turn', page))
+  await until(() => state.submits.length >= 1 && state.sleeps.length >= 1)
+  state.sleeps[0]!()
+  await until(() => state.acks.length >= 1)
+  expect(state.acks).toEqual([{ socket: FIRST, id: '1', ok: '1', queued: true }])
+}
+
+const PAGE = '/home/test/.cache/limpid/claude-ab12.md'
+
+test('should run undeliver for the page when a queued submit is later dropped', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await queuedFrame(state, PAGE)
+  expect(state.undelivers).toEqual([])
+
+  state.submits[0]!.done({ drop: 'a hook refused it' })
+  await until(() => state.undelivers.length >= 1)
+
+  expect(state.undelivers).toEqual([['limpid-core', 'undeliver', PAGE, '--reason', 'a hook refused it']])
+  expect(state.acks.length).toBe(1)
+})
+
+test('should not run undeliver when the submit settles accepted after a queued ack', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await queuedFrame(state, PAGE)
+
+  state.submits[0]!.done({ text: 'mid-turn' })
+  await pause(50)
+
+  expect(state.undelivers).toEqual([])
+})
+
+test('should not run undeliver when a dropped submit was acked not ok', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  state.emit.get(FIRST)!(frame('1', 'refused at once', PAGE))
+  await until(() => state.submits.length >= 1)
+  state.submits[0]!.done({ drop: 'a hook refused it' })
+  await until(() => state.acks.length >= 1)
+  await pause(50)
+
+  expect(state.acks).toEqual([{ socket: FIRST, id: '1', ok: '0', queued: false }])
+  expect(state.undelivers).toEqual([])
+})
+
+test('should not run undeliver when a queued frame names no page', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  state.emit.get(FIRST)!(frame('1', 'mid-turn'))
+  await until(() => state.submits.length >= 1 && state.sleeps.length >= 1)
+  state.sleeps[0]!()
+  await until(() => state.acks.length >= 1)
+  state.submits[0]!.done({ drop: 'gone' })
+  await pause(50)
+
+  expect(state.undelivers).toEqual([])
+})
+
+test('should run undeliver with the error when a queued submit later rejects', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await queuedFrame(state, PAGE)
+
+  state.submits[0]!.fail(new Error('the session ended'))
+  await until(() => state.undelivers.length >= 1)
+
+  // The engine rewords a hook's throw before the plugin sees the rejection,
+  // so only that a reason is passed is checked.
+  expect(state.undelivers.length).toBe(1)
+  expect(state.undelivers[0]!.slice(0, 4)).toEqual(['limpid-core', 'undeliver', PAGE, '--reason'])
+  expect(state.undelivers[0]![4]!.length).toBeGreaterThan(0)
 })
