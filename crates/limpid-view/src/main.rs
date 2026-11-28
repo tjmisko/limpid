@@ -13,12 +13,15 @@ use limpid_view::{
         Closer, DocPage, SharedFonts, ZoomMemory, empty::EmptyPage, load::Waker, mode_for,
         theme_for,
     },
-    picker::{PickerPage, PickerScope},
+    picker::{
+        PickerPage, PickerScope,
+        turns::{TurnPickerPage, TurnPickerSetup, unix_now},
+    },
     serve::{self, Request},
     snapshot::{render, write_png},
     text::Fonts,
     watch::WatchedPage,
-    window::{App, EmptyFactory, Page, PageFactory, UserEvent, WindowConfig},
+    window::{App, EmptyFactory, Page, PageFactory, TurnPickerFactory, UserEvent, WindowConfig},
 };
 #[cfg(unix)]
 use signal_hook::{
@@ -308,6 +311,31 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
     }
 
     let picker_theme = theme_for(&settings_for_empty, args.scheme);
+    let turn_theme = picker_theme.clone();
+    let turn_fonts = empty_fonts.clone();
+    let turn_headings = settings_for_empty.questions.headings.clone();
+    let turn_proxy = proxy.clone();
+    let turn_picker: TurnPickerFactory = Box::new(move |dir: &Path, index_path: PathBuf| {
+        let index = limpid_core::turn_index::TurnIndex::load(&index_path)
+            .map_err(|error| error.to_string())?;
+        let setup = TurnPickerSetup {
+            theme: turn_theme.clone(),
+            fonts: turn_fonts.clone(),
+            headings: turn_headings.clone(),
+            paths: limpid_view::paths::paths(),
+            now: unix_now(),
+        };
+        // `ctrl+enter` opens the page the way a handoff does, so a page
+        // already open in some window is focused there instead.
+        let proxy = turn_proxy.clone();
+        let open_aside = Box::new(move |handoff: Handoff| {
+            proxy
+                .send_event(UserEvent::Open(handoff))
+                .map_err(|_| "the viewer is shutting down".to_owned())
+        });
+        let page = TurnPickerPage::new(index, dir, setup, open_aside);
+        Ok(Box::new(page) as Box<dyn Page>)
+    });
     let picker_scope = args.picker_scope;
     let empty: EmptyFactory = Box::new(move |dir: &Path, dir_only: bool| {
         let scope = if dir_only {
@@ -323,7 +351,9 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         );
         Box::new(page) as Box<dyn Page>
     });
-    let mut app = App::new(factory, config, args.separate).with_empty_page(empty);
+    let mut app = App::new(factory, config, args.separate)
+        .with_empty_page(empty)
+        .with_turn_picker(turn_picker);
     #[cfg(unix)]
     {
         let announcer = limpid_view::announce::Announcer::from_settings(

@@ -29,7 +29,14 @@ use winit::{
     keyboard::ModifiersState,
 };
 
+pub mod turns;
+
 const PANEL_WIDTH: f32 = 880.0;
+/// Below this many logical pixels of window width, a list's preview goes
+/// under its rows instead of beside them.
+const PREVIEW_STACK_WIDTH: f32 = 900.0;
+/// The share of the list area the rows take when the preview is beside them.
+const PREVIEW_ROWS_SHARE: f32 = 0.38;
 const PANEL_MARGIN: f32 = 36.0;
 const MAX_RESULTS: usize = 200;
 const SEARCH_LIMIT: usize = 20_000;
@@ -322,6 +329,61 @@ pub struct FixedList {
     pub selected: usize,
     /// What the count in the search box calls the rows ("buffers").
     pub noun: String,
+}
+
+/// What a fixed list can add to [`PickerPage::list`]: its own search, its own
+/// rows, and a preview of the selected row. Only the turn picker has one.
+pub trait ListPreview {
+    /// How well `row` matches `query` (never empty): a score, higher first,
+    /// and the matched character positions in the row's label. `None` hides
+    /// the row.
+    fn score(&self, row: usize, query: &str) -> Option<(i64, Vec<usize>)>;
+    /// The selection or the query changed: show `row`, or nothing.
+    fn select(&mut self, row: Option<usize>, query: &str);
+    /// The row the preview shows.
+    fn showing(&self) -> Option<usize>;
+    /// `ctrl+d` (positive) and `ctrl+u`: scroll by half a viewport. Returns
+    /// whether the preview moved.
+    fn scroll(&mut self, half_pages: i32) -> bool;
+    /// Paint the selected row's preview into `rect`, clipped to it.
+    fn paint(&mut self, canvas: &mut Canvas, rect: Rect, scale: f32);
+    /// Paint `row` into `rect`, which is two text lines high.
+    fn paint_row(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect,
+        row: usize,
+        positions: &[usize],
+        selected: bool,
+        scale: f32,
+    );
+}
+
+/// Where the rows and the preview of a list with one go inside `area`: the
+/// rows on the left, the preview on the right, or the preview under the rows
+/// when the window is narrower than [`PREVIEW_STACK_WIDTH`] logical pixels.
+pub fn split_rows_and_preview(area: Rect, window_logical_width: f32, scale: f32) -> (Rect, Rect) {
+    let gap = 12.0 * scale;
+    if window_logical_width < PREVIEW_STACK_WIDTH {
+        let rows_h = ((area.h - gap) * 0.4).max(0.0);
+        let rows = Rect::new(area.x, area.y, area.w, rows_h);
+        let preview = Rect::new(
+            area.x,
+            area.y + rows_h + gap,
+            area.w,
+            (area.h - rows_h - gap).max(0.0),
+        );
+        return (rows, preview);
+    }
+    let rows_w = ((area.w - gap) * PREVIEW_ROWS_SHARE).max(0.0);
+    let rows = Rect::new(area.x, area.y, rows_w, area.h);
+    let preview = Rect::new(
+        area.x + rows_w + gap,
+        area.y,
+        (area.w - rows_w - gap).max(0.0),
+        area.h,
+    );
+    (rows, preview)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -653,6 +715,11 @@ pub struct PickerPage {
     notice: Option<String>,
     /// Painted over a document that stays visible, dimmed, behind the panel.
     overlay: bool,
+    /// Set for the turn list: its search, rows and preview.
+    preview: Option<Box<dyn ListPreview>>,
+    /// The row `ctrl+enter` chose to open aside, for the page that owns the
+    /// picker to take; the picker stays open.
+    aside: Option<usize>,
 }
 
 /// Where keys go. Escape leaves `Search` for `Normal`, as in the page view,
@@ -724,6 +791,8 @@ impl PickerPage {
             line: LineEditor::default(),
             notice: None,
             overlay: false,
+            preview: None,
+            aside: None,
         };
         picker.rebuild();
         picker
@@ -767,10 +836,60 @@ impl PickerPage {
             line: LineEditor::default(),
             notice: None,
             overlay: true,
+            preview: None,
+            aside: None,
         };
         picker.rebuild();
         picker.jump_to(selected);
         picker
+    }
+
+    /// Give a fixed list its own search, rows and preview.
+    pub fn with_preview(mut self, preview: Box<dyn ListPreview>) -> Self {
+        let selected = self.fixed.as_ref().map_or(0, |list| list.selected);
+        self.preview = Some(preview);
+        self.rebuild();
+        self.jump_to(selected);
+        self.sync_preview();
+        self
+    }
+
+    /// The row `ctrl+enter` chose since the last call.
+    pub fn take_aside(&mut self) -> Option<usize> {
+        self.aside.take()
+    }
+
+    /// Take keys again after finishing, as when what was chosen could not be
+    /// opened and the picker stays to say why.
+    pub fn resume(&mut self) {
+        self.finished = false;
+    }
+
+    /// Tell the preview which row is selected now.
+    fn sync_preview(&mut self) {
+        let row = self.entries.get(self.selected).and_then(|entry| entry.row);
+        let query = self.query.text().trim().to_owned();
+        if let Some(preview) = self.preview.as_mut() {
+            preview.select(row, &query);
+        }
+    }
+
+    /// `ctrl+enter` on a list with a preview: report the row, stay open.
+    fn open_aside(&mut self) -> bool {
+        if self.preview.is_none() || self.finished {
+            return false;
+        }
+        let Some(row) = self.entries.get(self.selected).and_then(|entry| entry.row) else {
+            return false;
+        };
+        self.aside = Some(row);
+        true
+    }
+
+    fn scroll_preview(&mut self, half_pages: i32) -> bool {
+        self.preview
+            .as_mut()
+            .is_some_and(|preview| preview.scroll(half_pages))
     }
 
     /// A picker drawn over the page it was opened from rather than in a
@@ -830,6 +949,7 @@ impl PickerPage {
             return false;
         }
         self.selected = index;
+        self.sync_preview();
         true
     }
 
@@ -903,10 +1023,15 @@ impl PickerPage {
                 "n" => self.move_by(1),
                 "p" => self.move_by(-1),
                 "c" | "q" => self.cancel(),
+                "d" => self.scroll_preview(1),
+                "u" => self.scroll_preview(-1),
+                "enter" => self.open_aside(),
                 _ => false,
             };
         }
         match chord.key.as_str() {
+            // A list with a preview fills its window: escape closes it.
+            "escape" if self.preview.is_some() => self.cancel(),
             "j" | "down" => self.move_by(1),
             "k" | "up" => self.move_by(-1),
             "g" if chord.shift => self.jump_to(usize::MAX),
@@ -933,6 +1058,9 @@ impl PickerPage {
                 "n" => return self.move_by(1),
                 "p" => return self.move_by(-1),
                 "c" | "q" => return self.cancel(),
+                "enter" => return self.open_aside(),
+                "d" if self.preview.is_some() => return self.scroll_preview(1),
+                "u" if self.preview.is_some() => return self.scroll_preview(-1),
                 "v" if !chord.alt => {
                     let mut paste = SystemClipboard;
                     let Ok(text) = paste.paste() else {
@@ -1066,6 +1194,37 @@ impl PickerPage {
             return;
         };
         let query = self.query.text().trim();
+        if let Some(preview) = self.preview.as_ref()
+            && !query.is_empty()
+        {
+            let mut scored: Vec<(i64, Entry)> = list
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(at, row)| {
+                    let (score, positions) = preview.score(at, query)?;
+                    Some((
+                        score,
+                        Entry {
+                            path: PathBuf::new(),
+                            row: Some(at),
+                            label: row.label.clone(),
+                            recent: false,
+                            positions,
+                            info: None,
+                        },
+                    ))
+                })
+                .collect();
+            scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.row.cmp(&right.1.row)));
+            self.entries = scored.into_iter().map(|(_, entry)| entry).collect();
+            self.selected = 0;
+            self.scroll = 0;
+            self.hover = None;
+            self.rows.clear();
+            self.sync_preview();
+            return;
+        }
         self.entries = list
             .rows
             .iter()
@@ -1096,6 +1255,7 @@ impl PickerPage {
         self.scroll = 0;
         self.hover = None;
         self.rows.clear();
+        self.sync_preview();
     }
 
     /// Read the recent files again, for a list that turns into the picker.
@@ -1128,6 +1288,7 @@ impl PickerPage {
             return false;
         }
         self.selected = next;
+        self.sync_preview();
         true
     }
 
@@ -1423,8 +1584,13 @@ impl Page for PickerPage {
         } else {
             canvas.clear(self.theme.bg);
         }
+        let widest = if self.preview.is_some() {
+            f32::INFINITY
+        } else {
+            PANEL_WIDTH * scale
+        };
         let panel_width = (width - 2.0 * PANEL_MARGIN * scale)
-            .min(PANEL_WIDTH * scale)
+            .min(widest)
             .max(240.0 * scale);
         let panel_height = (height - 2.0 * PANEL_MARGIN * scale).max(160.0 * scale);
         let panel = Rect::new(
@@ -1608,13 +1774,26 @@ impl Page for PickerPage {
         }
         drop(fonts);
 
-        let list = Rect::new(
+        let area = Rect::new(
             search.x,
             search.bottom() + 12.0 * scale,
             search.w,
             (panel.bottom() - pad - 12.0 * scale - search.bottom()).max(0.0),
         );
-        let row_height = (self.theme.font_size * 1.8 * scale).max(22.0 * scale);
+        let (list, preview_rect) = if self.preview.is_some() {
+            let (rows, preview) = split_rows_and_preview(area, width / scale, scale);
+            (rows, Some(preview))
+        } else {
+            (area, None)
+        };
+        if let (Some(rect), Some(preview)) = (preview_rect, self.preview.as_mut()) {
+            preview.paint(canvas, rect, scale);
+        }
+        let row_height = if self.preview.is_some() {
+            (self.theme.font_size * 3.1 * scale).max(40.0 * scale)
+        } else {
+            (self.theme.font_size * 1.8 * scale).max(22.0 * scale)
+        };
         let visible = ((list.h / row_height).floor() as usize).max(1);
         if self.selected < self.scroll {
             self.scroll = self.selected;
@@ -1686,7 +1865,12 @@ impl Page for PickerPage {
                 } else if self.hover == Some(visible_at) {
                     canvas.fill_rounded_rect(row, 5.0 * scale, self.theme.raised);
                 }
-                self.paint_row(canvas, row, entry, selected, scale);
+                match (self.preview.as_ref(), entry.row) {
+                    (Some(preview), Some(at)) => {
+                        preview.paint_row(canvas, row, at, &entry.positions, selected, scale);
+                    }
+                    _ => self.paint_row(canvas, row, entry, selected, scale),
+                }
                 self.rows.push((row, visible_at));
             }
         }
@@ -1711,13 +1895,7 @@ impl Page for PickerPage {
         let Some(input) = KeyInput::from_winit(&event.logical_key, self.modifiers) else {
             return false;
         };
-        let had_notice = self.notice.take().is_some();
-        let handled = match self.mode {
-            PickerMode::Search => self.search_key(&input),
-            PickerMode::Normal => self.normal_key(&input),
-            PickerMode::Command => self.command_key(&input),
-        };
-        handled || had_notice
+        self.key_input(&input)
     }
 
     fn modifiers_changed(&mut self, modifiers: ModifiersState) {
@@ -1725,6 +1903,35 @@ impl Page for PickerPage {
     }
 
     fn pointer(&mut self, event: PointerEvent) -> bool {
+        self.pointer_event(event)
+    }
+
+    fn wants_ticks(&self) -> bool {
+        self.files_rx.is_some()
+    }
+
+    fn tick(&mut self) -> bool {
+        self.tick_files()
+    }
+
+    fn tick_period(&self) -> Duration {
+        Duration::from_millis(30)
+    }
+}
+
+impl PickerPage {
+    /// A key press, already read from winit: what [`Page::key`] does.
+    pub fn key_input(&mut self, input: &KeyInput) -> bool {
+        let had_notice = self.notice.take().is_some();
+        let handled = match self.mode {
+            PickerMode::Search => self.search_key(input),
+            PickerMode::Normal => self.normal_key(input),
+            PickerMode::Command => self.command_key(input),
+        };
+        handled || had_notice
+    }
+
+    fn pointer_event(&mut self, event: PointerEvent) -> bool {
         match event {
             PointerEvent::Moved { x, y } => {
                 self.pointer = Some((x, y));
@@ -1756,6 +1963,7 @@ impl Page for PickerPage {
                     return false;
                 };
                 self.selected = *index;
+                self.sync_preview();
                 self.choose()
             }
             PointerEvent::Cancel => {
@@ -1768,11 +1976,7 @@ impl Page for PickerPage {
         }
     }
 
-    fn wants_ticks(&self) -> bool {
-        self.files_rx.is_some()
-    }
-
-    fn tick(&mut self) -> bool {
+    fn tick_files(&mut self) -> bool {
         let Some(receiver) = &self.files_rx else {
             return false;
         };
@@ -1790,10 +1994,6 @@ impl Page for PickerPage {
                 true
             }
         }
-    }
-
-    fn tick_period(&self) -> Duration {
-        Duration::from_millis(30)
     }
 }
 
@@ -1867,6 +2067,8 @@ mod tests {
             line: LineEditor::default(),
             notice: None,
             overlay: false,
+            preview: None,
+            aside: None,
         };
         page.rebuild();
         page
@@ -2214,6 +2416,30 @@ mod tests {
         std::fs::write(dir.join("page.html"), "<p>x</p>").unwrap();
         assert!(handoff_for(&dir.join("page.html"), Scheme::Dark).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn should_stack_the_preview_under_the_rows_when_the_window_is_narrower_than_900_px() {
+        let area = Rect::new(10.0, 100.0, 1000.0, 600.0);
+        let (rows, preview) = split_rows_and_preview(area, 1200.0, 1.0);
+        assert_eq!(rows.y, preview.y, "side by side");
+        assert!(preview.x > rows.right());
+        assert!((rows.w - (1000.0 - 12.0) * 0.38).abs() < 0.01, "{}", rows.w);
+        assert!((preview.right() - area.right()).abs() < 0.01);
+
+        // 1600 device pixels at scale 2 is 800 logical: narrower than 900.
+        let wide_device = Rect::new(0.0, 0.0, 1600.0, 1200.0);
+        let (rows, preview) = split_rows_and_preview(wide_device, 800.0, 2.0);
+        assert_eq!(rows.x, preview.x, "stacked");
+        assert_eq!(rows.w, preview.w);
+        assert!(preview.y > rows.bottom());
+        assert!((preview.bottom() - wide_device.bottom()).abs() < 0.01);
+        assert_eq!(
+            split_rows_and_preview(area, 899.9, 1.0).0.w,
+            area.w,
+            "899.9 logical px stacks"
+        );
+        assert_ne!(split_rows_and_preview(area, 900.0, 1.0).0.w, area.w);
     }
 
     #[test]
