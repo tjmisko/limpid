@@ -381,7 +381,7 @@ impl Settings {
             within("view.font_size", size, 6, 72)?;
         }
         if let ZoomSetting::Fixed(zoom) = view.zoom {
-            within("view.zoom", zoom, 0.5, 2.0)?;
+            within("view.zoom", zoom, 0.5, 3.0)?;
         }
         within("view.line_height", view.line_height, 1.0, 3.0)?;
         within("view.content_width", view.content_width, 100, 4000)?;
@@ -815,7 +815,7 @@ mod tests {
     fn should_reject_zoom_when_out_of_range() {
         for source in [
             "[view]\nzoom = 0.49",
-            "[view]\nzoom = 2.01",
+            "[view]\nzoom = 3.01",
             "[view]\nzoom = 0",
             "[view]\nzoom = -1",
             "[view]\nzoom = nan",
@@ -824,7 +824,7 @@ mod tests {
             assert!(error.contains("view.zoom"), "{source}: {error}");
         }
         assert!(Settings::parse("[view]\nzoom = 0.5").is_ok());
-        assert!(Settings::parse("[view]\nzoom = 2.0").is_ok());
+        assert!(Settings::parse("[view]\nzoom = 3.0").is_ok());
     }
 
     #[test]

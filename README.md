@@ -279,7 +279,7 @@ code_wrap = false            # wrap long code lines instead of scrolling
 theme = "auto"               # auto | dark | light
 scroll_fraction = 0.5        # Ctrl-d / Ctrl-u move this fraction of the window
 watch_interval_ms = 300      # how often an open file is checked; 0 turns watching off
-zoom = "remember"            # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 2, for a fixed start
+zoom = "remember"            # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 3, for a fixed start
 # open_command = "wezterm start -- nvim +{line} {path}"  # what gf runs for non-Markdown files; split on spaces, no shell; {path} {line} {col}; default xdg-open / open
 
 [view.keys]                  # optional remaps, e.g. next_block = "n", half_page_down = "ctrl+f"

@@ -144,7 +144,7 @@ code_wrap = false
 theme = "auto"                 # auto | dark | light
 scroll_fraction = 0.5
 watch_interval_ms = 300        # 0 turns watching off
-zoom = "remember"              # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 2, for a fixed start
+zoom = "remember"              # "remember" reopens each file at its own last zoom (else the last zoom used); or a number, 0.5 to 3, for a fixed start
 # open_command = "wezterm start -- nvim +{line} {path}"  # what gf runs for non-Markdown files; split on spaces, no shell; {path} {line} {col}; default xdg-open / open
 
 [style]                        # beats the matching [view] key when set

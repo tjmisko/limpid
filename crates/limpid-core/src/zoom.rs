@@ -5,7 +5,7 @@ use std::{
 };
 
 pub const MIN: f32 = 0.5;
-pub const MAX: f32 = 2.0;
+pub const MAX: f32 = 3.0;
 
 const DEFAULT_KEY: &str = "default";
 const FILE_KEY: &str = "file";

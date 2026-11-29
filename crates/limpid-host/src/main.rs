@@ -539,7 +539,7 @@ fn open_request(
                 true
             }
             Some(keys::Action::ZoomIn) => {
-                key_view.set_zoom_level((key_view.zoom_level() + 0.1).min(2.0));
+                key_view.set_zoom_level((key_view.zoom_level() + 0.1).min(3.0));
                 true
             }
             Some(keys::Action::ZoomOut) => {

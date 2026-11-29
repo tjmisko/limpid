@@ -1296,7 +1296,7 @@
     if (event.key === '[') { history.back(); event.preventDefault(); return; }
     if (event.key === ']') { history.forward(); event.preventDefault(); return; }
     if (event.key === '+' || event.key === '-' || event.key === '0') {
-      zoom = event.key === '0' ? 1 : Math.max(0.5, Math.min(2, zoom + (event.key === '+' ? 0.1 : -0.1)));
+      zoom = event.key === '0' ? 1 : Math.max(0.5, Math.min(3, zoom + (event.key === '+' ? 0.1 : -0.1)));
       document.body.style.zoom = zoom;
       event.preventDefault();
       return;

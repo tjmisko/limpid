@@ -45,7 +45,7 @@ impl Default for NavOptions {
         Self {
             flash_ms: DEFAULT_FLASH_MS,
             zoom_step: 0.1,
-            zoom_range: (0.5, 2.0),
+            zoom_range: (0.5, 3.0),
         }
     }
 }
