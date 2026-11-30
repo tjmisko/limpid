@@ -113,6 +113,94 @@ pub(super) fn shape_end(
     shape("", "")
 }
 
+/// The longest start of `text` whose glyphs in `block` fit in `room`, in
+/// whole characters, as a byte length.
+fn fitting_head(block: &TextBlock, text: &str, room: f32) -> usize {
+    let mut glyphs: Vec<(usize, f32)> = block
+        .glyphs()
+        .map(|glyph| (glyph.start, glyph.width))
+        .collect();
+    glyphs.sort_by_key(|glyph| glyph.0);
+    let mut glyphs = glyphs.into_iter().peekable();
+    let mut end = 0;
+    let mut width = 0.0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = at + grapheme.len();
+        while let Some((_, glyph)) = glyphs.next_if(|(begin, _)| *begin < next) {
+            width += glyph;
+        }
+        if width > room {
+            break;
+        }
+        end = next;
+    }
+    end
+}
+
+/// `text` shaped on one line at most `room` wide: whole, else its start
+/// followed by a faint ellipsis. Nothing at all when not even the ellipsis
+/// fits. The mirror of [`shape_end`], for text with nothing typed yet.
+pub(super) fn shape_start(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    size: f32,
+    text: &str,
+    color: Color,
+    room: f32,
+) -> TextBlock {
+    shape_start_in(fonts, theme, (size, size * 1.4), text, color, room)
+}
+
+/// [`shape_start`] with the line height given: `(size, line height)`.
+pub(super) fn shape_start_in(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    (size, line): (f32, f32),
+    text: &str,
+    color: Color,
+    room: f32,
+) -> TextBlock {
+    let mut shape = |head: &str, hidden: &str| {
+        let mut block = TextBlock::new(fonts, size, line);
+        let spans = [
+            Span {
+                text: head,
+                style: TextStyle::mono(color),
+            },
+            Span {
+                text: hidden,
+                style: TextStyle::mono(theme.faint),
+            },
+        ];
+        block.set_spans(fonts, &spans, TextStyle::mono(color), &theme.families);
+        block.set_width(fonts, None);
+        block
+    };
+    let text = text.replace(['\u{2028}', '\u{2029}', '\n', '\r'], " ");
+    let block = shape(&text, "");
+    if extent(&block) <= room {
+        return block;
+    }
+    let ellipsis = extent(&shape("", HIDDEN));
+    let mut end = fitting_head(&block, &text, room - ellipsis);
+    // Shaping the start alone can come out wider, as when a ligature splits.
+    for _ in 0..4 {
+        let head = text[..end].trim_end();
+        let block = shape(head, HIDDEN);
+        if extent(&block) <= room {
+            return block;
+        }
+        end = text[..end]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(at, _)| at);
+    }
+    if ellipsis <= room {
+        return shape("", HIDDEN);
+    }
+    shape("", "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +284,56 @@ mod tests {
         assert!(tail.len() >= (1000.0 / SIZE) as usize * 3);
         assert_eq!(tail_within("short", SIZE, 1000.0), "short");
         assert_eq!(tail_within("", SIZE, -1.0), "");
+    }
+
+    fn shaped_start(text: &str, room: f32) -> TextBlock {
+        let theme = Theme::dark();
+        shape_start(&mut Fonts::new(), &theme, SIZE, text, theme.ink, room)
+    }
+
+    #[test]
+    fn should_show_the_start_before_an_ellipsis_when_the_text_is_too_long() {
+        let advance = extent(&shaped("x", 100.0));
+        for columns in [2, 3, 10, 40] {
+            let room = advance * (columns as f32 + 0.5);
+            let block = shaped_start(&"x".repeat(500), room);
+            assert_eq!(characters(&block), columns, "the ellipsis is one");
+            assert!(extent(&block) <= room);
+        }
+    }
+
+    #[test]
+    fn should_show_the_whole_text_from_the_start_when_it_fits() {
+        let wide = shaped_start("q   w   wq", 1000.0);
+        let exact = shaped_start("q   w   wq", extent(&wide));
+        assert_eq!(characters(&exact), characters(&wide));
+        assert_eq!(characters(&shaped_start("", 0.0)), 0);
+    }
+
+    #[test]
+    fn should_show_nothing_from_the_start_when_not_even_the_ellipsis_fits() {
+        let advance = extent(&shaped("x", 100.0));
+        assert_eq!(characters(&shaped_start("xxxxxxxxxx", advance * 0.5)), 0);
+        assert_eq!(characters(&shaped_start("xxxxxxxxxx", 0.0)), 0);
+        assert_eq!(characters(&shaped_start("xxxxxxxxxx", -4.0)), 0);
+        assert_eq!(characters(&shaped_start("xxxxxxxxxx", advance * 1.2)), 1);
+    }
+
+    #[test]
+    fn should_never_be_wider_than_the_room_from_the_start() {
+        let texts = [
+            "x".repeat(300),
+            "日本語".repeat(100),
+            "e\u{301}".repeat(300),
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}".repeat(60),
+            "a\u{2029}b\u{2028}".repeat(100),
+        ];
+        for text in &texts {
+            for room in [-5.0, 0.0, 1.0, 9.0, 20.0, 100.0, 333.0] {
+                let block = shaped_start(text, room);
+                assert!(extent(&block) <= room.max(0.0), "{room}");
+                assert!(block.line_count() <= 1, "{room}");
+            }
+        }
     }
 }

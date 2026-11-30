@@ -12,6 +12,7 @@ pub mod complete;
 pub mod cursor;
 pub mod help;
 pub mod keymap;
+pub mod progress;
 mod prompt;
 pub mod search;
 pub mod status;
@@ -495,6 +496,8 @@ impl Nav {
             prompt: None,
             right,
             notice: None,
+            progress: None,
+            input: None,
         }
     }
 

@@ -212,7 +212,10 @@ The latest keyboard or mouse input sets the input mode. Mouse motion changes
 the mode without moving block focus; clicking chooses focus. Keyboard input
 resumes from that block or selection and interrupts any mouse drag. The focus
 highlight is stronger in keyboard mode and quieter in mouse mode.
-The status bar shows `KEYS` or `MOUSE` alongside the current page state.
+The status bar shows a keyboard or a mouse icon at its right edge for the input
+mode. To its left is where the window is in the document, as in vim: `Top` at
+the very top, `Bottom` once the end is in view, `All` when the whole document
+fits, and 1% to 99% in between. Narrow windows drop that label, then the icon.
 
 Agent pages save replies beside their cached page. Replies to a markdown file
 are stored as HTML comments in that file. limpid refuses to write an annotation

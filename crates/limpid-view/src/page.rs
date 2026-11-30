@@ -345,6 +345,9 @@ pub struct DocPage {
     fonts: SharedFonts,
     layout: Option<Layout>,
     laid_for: Option<LayoutKey>,
+    /// The percentage the status bar shows, steadied against the layout
+    /// settling as the reader scrolls.
+    progress: crate::nav::progress::Steady,
     scale: f32,
     scroll: f32,
     viewport_width: f32,
@@ -624,6 +627,7 @@ impl DocPage {
             fonts,
             layout: None,
             laid_for: None,
+            progress: crate::nav::progress::Steady::default(),
             scale: 1.0,
             scroll: 0.0,
             viewport_width: 0.0,
@@ -1815,15 +1819,35 @@ impl DocPage {
                 view.right = open.mode_label().to_owned();
             }
         }
-        let input_label = match self.input_mode {
-            InputMode::Keyboard => "KEYS",
-            InputMode::Mouse => "MOUSE",
+        let reading = matches!(
+            view.state,
+            status::StateName::Page
+                | status::StateName::Visual
+                | status::StateName::Search
+                | status::StateName::Command
+        );
+        let raw = crate::nav::progress::place(layout, &self.doc, scroll, self.viewport_height)
+            .filter(|_| reading);
+        view.progress = match raw {
+            Some(raw) => {
+                let key = [
+                    self.viewport_height.to_bits(),
+                    layout.column_width.to_bits(),
+                    scale.to_bits(),
+                    self.theme.font_size.to_bits(),
+                    self.doc.source.len() as u32,
+                ];
+                Some(self.progress.settle(key, scroll, raw))
+            }
+            None => {
+                self.progress.forget();
+                None
+            }
         };
-        view.right = if view.right.is_empty() {
-            input_label.into()
-        } else {
-            format!("{} · {input_label}", view.right)
-        };
+        view.input = Some(match self.input_mode {
+            InputMode::Keyboard => status::InputIcon::Keys,
+            InputMode::Mouse => status::InputIcon::Mouse,
+        });
         if let Some(text) = self.nav.search_box() {
             let mut fonts = self.fonts.borrow_mut();
             search::paint_box(canvas, &mut fonts, &self.theme, scale, bar, text);
@@ -4798,5 +4822,247 @@ mod tests {
         paint(&mut page, 800, 600, 1.0);
         assert!(page.layout.as_mut().unwrap().side_scrolls().is_empty());
         assert!(page.kept_scrolls.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use crate::nav::status::Place;
+
+    fn page(source: &str) -> DocPage {
+        DocPage::from_source(
+            source,
+            "t".into(),
+            &Settings::default(),
+            Scheme::Dark,
+            Rc::new(RefCell::new(Fonts::new())),
+        )
+        .with_chrome(true)
+    }
+
+    fn paint(page: &mut DocPage, width: u32, height: u32, scale: f32) {
+        let mut pixels = vec![0; (width * height) as usize];
+        page.paint(&mut Canvas::new(&mut pixels, width, height), scale);
+    }
+
+    /// Blocks of very different height per byte of source.
+    fn uneven(count: usize) -> String {
+        let mut text = String::new();
+        for n in 0..count {
+            text += &format!("## Part {n}\n\n");
+            text += &"word ".repeat(1 + (n * 37) % 90);
+            text += "\n\n";
+            if n % 4 == 0 {
+                text += "```rust\n";
+                text += &"let x = 1;\n".repeat(1 + n % 15);
+                text += "```\n\n";
+            }
+            if n % 5 == 0 {
+                text += "- one\n- two\n- three\n\n";
+            }
+        }
+        text
+    }
+
+    /// Scroll down in steps, painting each, and give `(scroll, shown, end
+    /// in view)` for every frame.
+    fn sweep(
+        page: &mut DocPage,
+        (width, height, scale): (u32, u32, f32),
+        step: f32,
+    ) -> Vec<(f32, Option<Place>, bool)> {
+        let mut frames = Vec::new();
+        let mut at = 0.0;
+        loop {
+            page.scroll_to(at);
+            paint(page, width, height, scale);
+            let layout = page.layout.as_ref().unwrap();
+            let in_view = layout.is_complete()
+                && page.scroll + page.viewport_height >= layout.covered() - 0.5;
+            frames.push((page.scroll, page.progress.shown(), in_view));
+            let limit = layout.max_scroll().unwrap_or(f32::MAX);
+            if page.scroll >= limit - 0.5 || frames.len() > 20_000 {
+                return frames;
+            }
+            at += step;
+        }
+    }
+
+    const WINDOWS: [(u32, u32, f32); 5] = [
+        (500, 300, 1.0),
+        (800, 600, 2.0),
+        (300, 120, 1.5),
+        (120, 60, 1.0),
+        (60, 40, 2.0),
+    ];
+
+    /// Windows small enough to sweep through a page in a few frames.
+    const SWEPT: [(u32, u32, f32); 3] = [(500, 300, 1.0), (800, 600, 2.0), (300, 120, 1.5)];
+
+    #[test]
+    fn should_show_top_when_the_page_is_at_the_top() {
+        for window in WINDOWS {
+            let mut page = page(&uneven(40));
+            paint(&mut page, window.0, window.1, window.2);
+            assert_eq!(page.progress.shown(), Some(Place::Top), "{window:?}");
+        }
+    }
+
+    #[test]
+    fn should_show_all_when_the_whole_page_fits_the_window() {
+        let mut page = page("# Title\n\nshort text\n");
+        paint(&mut page, 800, 600, 1.0);
+        assert_eq!(page.progress.shown(), Some(Place::All));
+    }
+
+    #[test]
+    fn should_show_1_and_99_percent_when_a_pixel_short_of_the_edges() {
+        for window in [(500, 300, 1.0), (800, 600, 2.0)] {
+            let mut page = page(&"paragraph\n\n".repeat(120));
+            paint(&mut page, window.0, window.1, window.2);
+            page.scroll_to(1.0);
+            paint(&mut page, window.0, window.1, window.2);
+            assert_eq!(page.progress.shown(), Some(Place::Percent(1)), "{window:?}");
+            let (doc, fonts) = (&page.doc, page.fonts.clone());
+            let layout = page.layout.as_mut().unwrap();
+            layout.ensure_to(f32::MAX, doc, &mut fonts.borrow_mut());
+            let end = layout.covered() - page.viewport_height;
+            page.scroll_to(end - 1.0);
+            paint(&mut page, window.0, window.1, window.2);
+            assert_eq!(
+                page.progress.shown(),
+                Some(Place::Percent(99)),
+                "{window:?}"
+            );
+            page.scroll_to(end);
+            paint(&mut page, window.0, window.1, window.2);
+            assert_eq!(page.progress.shown(), Some(Place::Bottom), "{window:?}");
+        }
+    }
+
+    #[test]
+    fn should_show_nothing_when_the_page_is_empty() {
+        let mut page = page("");
+        paint(&mut page, 800, 600, 1.0);
+        assert_eq!(page.progress.shown(), None);
+    }
+
+    #[test]
+    fn should_show_bottom_exactly_when_the_end_is_in_the_window() {
+        for window in SWEPT {
+            for source in [uneven(25), "x\n\n".repeat(80)] {
+                let mut page = page(&source);
+                let frames = sweep(&mut page, window, 37.0);
+                for (scroll, shown, in_view) in &frames {
+                    let shown = shown.expect("a figure while reading");
+                    assert_eq!(
+                        shown == Place::Bottom,
+                        *in_view,
+                        "{window:?} at {scroll}: {shown:?}"
+                    );
+                    assert_eq!(
+                        shown == Place::Top,
+                        *scroll <= 0.0,
+                        "{window:?} at {scroll}: {shown:?}"
+                    );
+                    if let Place::Percent(percent) = shown {
+                        assert!((1..=99).contains(&percent), "{window:?}: {percent}");
+                    }
+                }
+                assert_eq!(frames.last().unwrap().1, Some(Place::Bottom));
+            }
+        }
+    }
+
+    #[test]
+    fn should_never_run_backwards_when_scrolling_down_and_never_forwards_when_up() {
+        for window in SWEPT {
+            let mut page = page(&uneven(14));
+            let frames = sweep(&mut page, window, 53.0);
+            let figures: Vec<u8> = frames
+                .iter()
+                .filter_map(|frame| frame.1)
+                .map(Place::rank)
+                .collect();
+            assert!(
+                figures.windows(2).all(|pair| pair[0] <= pair[1]),
+                "{window:?}: {figures:?}"
+            );
+            let mut back = Vec::new();
+            let mut at = page.scroll;
+            while at > 0.0 {
+                at = (at - 53.0).max(0.0);
+                page.scroll_to(at);
+                paint(&mut page, window.0, window.1, window.2);
+                back.push(page.progress.shown().unwrap().rank());
+            }
+            assert!(
+                back.windows(2).all(|pair| pair[0] >= pair[1]),
+                "{window:?}: {back:?}"
+            );
+            assert_eq!(back.last(), Some(&0));
+        }
+    }
+
+    #[test]
+    fn should_not_lay_the_whole_page_out_when_showing_the_figure() {
+        let mut page = page(&"paragraph\n\n".repeat(4_000));
+        paint(&mut page, 500, 300, 1.0);
+        let layout = page.layout.as_ref().unwrap();
+        assert!(!layout.is_complete(), "the layout stays lazy");
+        assert!(layout.blocks.len() < 1_000, "{}", layout.blocks.len());
+        assert_eq!(page.progress.shown(), Some(Place::Top));
+        page.scroll_to(layout.covered() / 2.0);
+        paint(&mut page, 500, 300, 1.0);
+        let shown = page.progress.shown().unwrap();
+        assert!(matches!(shown, Place::Percent(_)), "{shown:?}");
+        assert!(!page.layout.as_ref().unwrap().is_complete());
+    }
+
+    #[test]
+    fn should_track_the_scroll_roughly_when_blocks_are_alike() {
+        let mut page = page(&"paragraph\n\n".repeat(300));
+        paint(&mut page, 500, 300, 1.0);
+        page.layout.as_mut().unwrap();
+        let (doc, fonts) = (&page.doc, page.fonts.clone());
+        let layout = page.layout.as_mut().unwrap();
+        layout.ensure_to(f32::MAX, doc, &mut fonts.borrow_mut());
+        let end = layout.covered() - page.viewport_height;
+        for share in [0.25, 0.5, 0.75] {
+            page.scroll_to(end * share);
+            paint(&mut page, 500, 300, 1.0);
+            let shown = f32::from(page.progress.shown().unwrap().rank());
+            assert!((shown - share * 100.0).abs() <= 2.0, "{share}: {shown}");
+        }
+    }
+
+    #[test]
+    fn should_stay_in_range_when_zoomed_to_the_maximum() {
+        let mut page = page(&uneven(5));
+        for _ in 0..30 {
+            page.zoom_by(ZoomStep::In);
+        }
+        for window in [(500, 300, 2.0)] {
+            let frames = sweep(&mut page, window, 211.0);
+            for (scroll, shown, in_view) in frames {
+                let shown = shown.unwrap();
+                assert!((shown == Place::Bottom) == in_view, "{scroll}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_hide_the_figure_when_the_key_reference_is_open() {
+        let mut page = page(&uneven(100));
+        paint(&mut page, 500, 300, 1.0);
+        assert!(page.progress.shown().is_some());
+        press_help(&mut page);
+        paint(&mut page, 500, 300, 1.0);
+        assert_eq!(page.progress.shown(), None);
+    }
+
+    fn press_help(page: &mut DocPage) {
+        page.handle_input(&KeyInput::named("?"));
     }
 }

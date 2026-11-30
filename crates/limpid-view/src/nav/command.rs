@@ -505,7 +505,15 @@ pub fn paint_bar(
     let caret_width = 2.0 * scale;
     let caret_x = if text.is_empty() {
         // The caret stands on the start of the hint.
-        paint_text(COMMAND_PLACEHOLDER, theme.faint, x, f32::MAX);
+        let hint = prompt::shape_start(
+            fonts,
+            theme,
+            size,
+            COMMAND_PLACEHOLDER,
+            theme.faint,
+            right - x,
+        );
+        canvas.draw_text(fonts, &hint, x, text_y, theme.faint);
         x
     } else {
         let gap = scale;
@@ -973,6 +981,31 @@ mod tests {
                 if text.len() > 2 {
                     let short = (padding - text_start - caret) as f32;
                     assert!(short < 24.0 * scale, "near the end: {short}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_cut_the_placeholder_inside_the_padding_when_the_window_is_narrow() {
+        for scale in [1.0, 2.0, 3.0] {
+            for width in [60usize, 90, 120, 160, 220, 300, 420, 700, 1100] {
+                let height = 300;
+                let empty = bar_pixels(width, height, scale, "");
+                let blank = bar_pixels(width, height, scale, " ");
+                let mut scratch = vec![0; width * height];
+                let canvas = Canvas::new(&mut scratch, width as u32, height as u32);
+                let Some(rect) = bar_rect(&canvas, scale, 0.0) else {
+                    continue;
+                };
+                let padding = (rect.right() - BAR_PAD_X * scale).ceil() as usize;
+                for (row, (line, bare)) in empty.chunks(width).zip(blank.chunks(width)).enumerate()
+                {
+                    assert_eq!(
+                        line[padding..],
+                        bare[padding..],
+                        "row {row}, width {width}, scale {scale}"
+                    );
                 }
             }
         }
