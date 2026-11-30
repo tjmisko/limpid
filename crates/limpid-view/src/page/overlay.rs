@@ -3,7 +3,10 @@
 //! polls it for what was chosen.
 
 use crate::{
-    nav::command::{BufferCommand, ListKind, PickScope},
+    nav::{
+        command::{BufferCommand, ListKind, PickScope},
+        complete::PathBase,
+    },
     paint::Canvas,
     picker::{FixedList, Picked, PickerPage, PickerScope},
     text::Fonts,
@@ -57,11 +60,25 @@ impl Overlay {
         Box::new(move |picked| *outcome.borrow_mut() = Some(picked))
     }
 
+    /// Where the paths on the overlay's `:` line start. The page it is drawn
+    /// over resolves them, so this is not where the picker searches.
+    pub fn set_path_base(&mut self, base: PathBase) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.set_path_base(base);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn picker(&self) -> Option<&PickerPage> {
+        self.picker.as_ref()
+    }
+
     /// `:open` and `:recent`. A second call while one shows does nothing.
     pub fn start_picker(
         &mut self,
         scope: PickScope,
         root: PathBuf,
+        base: PathBase,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         modifiers: ModifiersState,
@@ -70,7 +87,7 @@ impl Overlay {
             PickScope::All => PickerScope::All,
             PickScope::Recent => PickerScope::RecentOnly,
         };
-        self.start_scope(scope, root, theme, fonts, modifiers);
+        self.start_scope(scope, root, base, theme, fonts, modifiers);
     }
 
     /// The picker listing `scope`. A second call while one shows does nothing.
@@ -78,6 +95,7 @@ impl Overlay {
         &mut self,
         scope: PickerScope,
         root: PathBuf,
+        base: PathBase,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         modifiers: ModifiersState,
@@ -87,6 +105,7 @@ impl Overlay {
         }
         let mut picker = PickerPage::overlay(root, scope, theme, fonts, self.done_sink());
         picker.modifiers_changed(modifiers);
+        picker.set_path_base(base);
         self.outcome.borrow_mut().take();
         self.picker = Some(picker);
         self.kind = None;
@@ -97,13 +116,15 @@ impl Overlay {
         &mut self,
         kind: ListKind,
         list: FixedList,
-        root: PathBuf,
+        base: PathBase,
         theme: Theme,
         fonts: Rc<RefCell<Fonts>>,
         modifiers: ModifiersState,
     ) {
+        let root = base.cwd.clone();
         let mut picker = PickerPage::list(list, root, theme, fonts, self.done_sink());
         picker.modifiers_changed(modifiers);
+        picker.set_path_base(base);
         self.outcome.borrow_mut().take();
         self.picker = Some(picker);
         self.kind = Some(kind);

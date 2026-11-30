@@ -2,6 +2,7 @@ use crate::{
     nav::{
         ZoomStep,
         command::{self, BufferCommand, Command as Typed, LineEditor},
+        complete::{self, Completer, PathBase},
         keymap::KeyInput,
         yank::{Paste, SystemClipboard},
     },
@@ -40,8 +41,11 @@ const PREVIEW_STACK_WIDTH: f32 = 900.0;
 const PREVIEW_ROWS_SHARE: f32 = 0.38;
 const PANEL_MARGIN: f32 = 16.0;
 const MAX_RESULTS: usize = 200;
+const SCAN_POLL_INTERVAL: Duration = Duration::from_millis(30);
 /// Ranks a recent file above others in its [`MatchTier`].
 const RECENT_BONUS: i64 = 240;
+/// A command only the picker has.
+const UNSENT_COMMAND: &str = "unsent";
 const SEARCH_LIMIT: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -689,6 +693,13 @@ fn extent(block: &TextBlock) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// Completion for a picker of its own, whose paths start where it searches.
+fn completer_for(root: &Path) -> Completer {
+    let mut completer = Completer::default().with_extra_names(&[UNSENT_COMMAND]);
+    completer.set_base(PathBase::new(root, None));
+    completer
+}
+
 /// The directories of the user running the viewer.
 fn platform_paths() -> Paths {
     Paths {
@@ -910,6 +921,8 @@ pub struct PickerPage {
     mode: PickerMode,
     /// The `:` line while `mode` is `Command`.
     line: LineEditor,
+    /// Tab on the `:` line.
+    completer: Completer,
     /// A message for the status slot, cleared by the next key.
     notice: Option<String>,
     /// Painted over a document that stays visible, dimmed, behind the panel.
@@ -962,6 +975,7 @@ impl PickerPage {
         let infos = page_infos(&recent, &paths);
         let files_rx = (scope != PickerScope::RecentOnly).then(|| spawn_scan(root.clone()));
         let home = paths.home.clone();
+        let completer = completer_for(&root);
         let mut picker = Self {
             root,
             home,
@@ -985,6 +999,7 @@ impl PickerPage {
             fixed: None,
             mode: PickerMode::Search,
             line: LineEditor::default(),
+            completer,
             notice: None,
             overlay: false,
             preview: None,
@@ -1011,6 +1026,7 @@ impl PickerPage {
         done: Box<dyn FnMut(Picked)>,
     ) -> Self {
         let selected = list.selected;
+        let completer = completer_for(&root);
         let mut picker = Self {
             root,
             home: None,
@@ -1035,6 +1051,7 @@ impl PickerPage {
             // A short list is walked with j and k; `/` or `i` searches it.
             mode: PickerMode::Normal,
             line: LineEditor::default(),
+            completer,
             notice: None,
             overlay: true,
             preview: None,
@@ -1199,9 +1216,21 @@ impl PickerPage {
         true
     }
 
+    /// Where the paths on the `:` line start, when that is not where the
+    /// picker searches.
+    pub fn set_path_base(&mut self, base: PathBase) {
+        self.completer.set_base(base);
+    }
+
+    #[cfg(test)]
+    pub fn path_base(&self) -> &PathBase {
+        self.completer.base()
+    }
+
     fn run_command(&mut self) -> bool {
         let command = command::parse(self.line.text());
         self.line.clear();
+        self.completer.reset();
         self.mode = PickerMode::Normal;
         match command {
             Typed::Empty => {}
@@ -1221,7 +1250,7 @@ impl PickerPage {
                 self.notice = Some("Not available in the picker".into());
             }
             // Only the picker knows `:unsent`, so it arrives unparsed.
-            Typed::Unknown(name) if name == "unsent" => self.show_unsent(),
+            Typed::Unknown(name) if name == UNSENT_COMMAND => self.show_unsent(),
             Typed::Unknown(name) => {
                 self.notice = Some(format!("Not a command: {name}"));
             }
@@ -1230,6 +1259,20 @@ impl PickerPage {
     }
 
     fn command_key(&mut self, input: &KeyInput) -> bool {
+        let chord = &input.chord;
+        if chord.key == "tab" && !chord.ctrl && !chord.alt {
+            self.completer.tab(&mut self.line, chord.shift);
+            return true;
+        }
+        let handled = self.edit_command(input);
+        if self.mode != PickerMode::Command {
+            self.completer.reset();
+        }
+        self.completer.line_changed(self.line.text());
+        handled
+    }
+
+    fn edit_command(&mut self, input: &KeyInput) -> bool {
         let chord = &input.chord;
         if chord.ctrl {
             match chord.key.as_str() {
@@ -2225,6 +2268,9 @@ impl Page for PickerPage {
                 0.0,
                 self.line.text(),
             );
+            if let Some(popup) = self.completer.popup(self.line.text()) {
+                complete::popup::paint(canvas, &mut fonts, &self.theme, scale, 0.0, popup);
+            }
         }
     }
 
@@ -2247,15 +2293,20 @@ impl Page for PickerPage {
     }
 
     fn wants_ticks(&self) -> bool {
-        self.files_rx.is_some()
+        self.files_rx.is_some() || self.completer.tick_period().is_some()
     }
 
     fn tick(&mut self) -> bool {
-        self.tick_files()
+        let changed = self.completer.tick(&mut self.line);
+        self.tick_files() || changed
     }
 
     fn tick_period(&self) -> Duration {
-        Duration::from_millis(30)
+        match self.completer.tick_period() {
+            Some(period) if self.files_rx.is_none() => period,
+            Some(period) => period.min(SCAN_POLL_INTERVAL),
+            None => SCAN_POLL_INTERVAL,
+        }
     }
 }
 
@@ -2479,6 +2530,7 @@ mod tests {
             fixed: None,
             mode: PickerMode::Search,
             line: LineEditor::default(),
+            completer: completer_for(Path::new("/tmp")),
             notice: None,
             overlay: false,
             preview: None,
@@ -2805,6 +2857,48 @@ mod tests {
         assert!(page.line.is_empty());
         page.normal_key(&key(":"));
         page.command_key(&key("backspace"));
+        assert_eq!(page.mode, PickerMode::Normal);
+    }
+
+    #[test]
+    fn should_complete_paths_on_the_command_line_when_tab_is_pressed() {
+        let dir = std::env::temp_dir().join(format!("limpid-picker-tab-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("plans")).unwrap();
+        let (mut page, _) = closing_page();
+        page.set_path_base(PathBase::new(&dir, None));
+        page.search_key(&key("escape"));
+        page.normal_key(&key(":"));
+        page.line.insert("cd p");
+        assert!(page.command_key(&key("tab")));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while page.completer.tick_period().is_some() {
+            assert!(page.wants_ticks());
+            assert!(page.tick_period() <= SCAN_POLL_INTERVAL);
+            assert!(std::time::Instant::now() < deadline);
+            page.tick();
+            std::thread::yield_now();
+        }
+        assert!(!page.wants_ticks());
+        assert_eq!(page.line.text(), "cd plans/");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_complete_the_pickers_own_command_and_forget_when_the_line_closes() {
+        let (mut page, _) = closing_page();
+        page.search_key(&key("escape"));
+        page.normal_key(&key(":"));
+        page.command_key(&key("u"));
+        page.command_key(&key("tab"));
+        assert_eq!(page.line.text(), UNSENT_COMMAND);
+        page.command_key(&key("escape"));
+        page.normal_key(&key(":"));
+        page.command_key(&key("tab"));
+        assert!(page.completer.popup(page.line.text()).is_some());
+        page.command_key(&key("shift+tab"));
+        assert_eq!(page.line.text(), "");
+        page.command_key(&key("escape"));
+        assert!(page.completer.popup("").is_none());
         assert_eq!(page.mode, PickerMode::Normal);
     }
 

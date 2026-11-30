@@ -25,7 +25,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use winit::{
     event::{ElementState, KeyEvent},
@@ -238,6 +238,18 @@ impl Page for TurnPickerPage {
     fn pointer(&mut self, event: PointerEvent) -> bool {
         let changed = self.picker.pointer(event);
         self.settle() || changed
+    }
+
+    fn wants_ticks(&self) -> bool {
+        self.picker.wants_ticks()
+    }
+
+    fn tick(&mut self) -> bool {
+        self.picker.tick()
+    }
+
+    fn tick_period(&self) -> Duration {
+        self.picker.tick_period()
     }
 
     fn close_requested(&mut self) {
@@ -1219,6 +1231,17 @@ mod tests {
         }
         let after = draw(&mut page);
         assert!(after > before, "{before} -> {after}");
+    }
+
+    #[test]
+    fn should_ask_for_ticks_while_the_command_line_completes() {
+        let (mut page, _) = picker_page(sample(), Paths::default());
+        for name in [":", "c", "d", "space", "tab"] {
+            page.key_input(&key(name));
+        }
+        assert!(page.wants_ticks());
+        page.key_input(&key("escape"));
+        assert!(!page.wants_ticks());
     }
 
     #[test]

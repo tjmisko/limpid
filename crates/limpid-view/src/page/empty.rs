@@ -5,7 +5,10 @@
 
 use super::overlay::{Overlay, OverlayDone};
 use crate::{
-    nav::command::{BufferCommand, ListKind},
+    nav::{
+        command::{BufferCommand, ListKind},
+        complete::PathBase,
+    },
     paint::Canvas,
     picker::{self, FixedList, PickerScope},
     text::Fonts,
@@ -65,6 +68,7 @@ impl EmptyPage {
             self.overlay.start_scope(
                 self.scope,
                 self.root.clone(),
+                self.path_base(),
                 self.theme.clone(),
                 self.fonts.clone(),
                 self.modifiers,
@@ -73,6 +77,11 @@ impl EmptyPage {
         if let Some(notice) = self.notice.take() {
             self.overlay.set_notice(notice);
         }
+    }
+
+    /// Where a path typed here starts.
+    fn path_base(&self) -> PathBase {
+        PathBase::new(&self.root, None)
     }
 
     /// Take what the overlay chose, if it has finished.
@@ -93,6 +102,7 @@ impl EmptyPage {
                     self.overlay.start_scope(
                         PickerScope::All,
                         root,
+                        self.path_base(),
                         self.theme.clone(),
                         self.fonts.clone(),
                         self.modifiers,
@@ -204,7 +214,7 @@ impl Page for EmptyPage {
         self.overlay.show_list(
             kind,
             list,
-            self.root.clone(),
+            self.path_base(),
             self.theme.clone(),
             self.fonts.clone(),
             self.modifiers,
@@ -222,6 +232,7 @@ impl Page for EmptyPage {
             return;
         }
         self.root = dir.to_path_buf();
+        self.overlay.set_path_base(self.path_base());
         if self.overlay.is_open() && self.overlay.list_kind().is_none() {
             self.overlay = Overlay::default();
         }
@@ -360,6 +371,37 @@ mod tests {
             page.poll_overlay();
             assert_eq!(page.take_requests(), vec![WindowRequest::Command(wanted)]);
         }
+    }
+
+    #[test]
+    fn should_complete_from_the_window_directory_when_the_picker_searches_another() {
+        let dir = std::env::temp_dir().join(format!("limpid-empty-base-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("plans")).unwrap();
+        let base = |page: &EmptyPage| page.overlay.picker().unwrap().path_base().clone();
+        let mut page = empty();
+        assert_eq!(base(&page).cwd, std::env::temp_dir());
+        page.set_working_dir(&dir);
+        assert_eq!(base(&page).cwd, dir);
+        page.overlay
+            .finish_with(Picked::Command(BufferCommand::Edit("plans".into())));
+        page.poll_overlay();
+        assert_eq!(base(&page).cwd, dir, "`:e DIR` does not change directory");
+        page.show_list(
+            ListKind::Buffers,
+            FixedList {
+                heading: "Buffers".into(),
+                rows: Vec::new(),
+                selected: 0,
+                noun: "buffers".into(),
+            },
+        );
+        page.set_working_dir(&dir.join("plans"));
+        assert_eq!(
+            base(&page).cwd,
+            dir.join("plans"),
+            "the list that stays too"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

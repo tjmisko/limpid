@@ -19,6 +19,7 @@ use crate::{
         ActionResult, Bands, CloseKind, Io, Nav, NavOptions, NoActions, PageActions, Position,
         Request, ZoomStep,
         command::{BufferCommand, ListKind, PickScope},
+        complete::{self, PathBase},
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
@@ -1095,6 +1096,11 @@ impl DocPage {
         }
     }
 
+    /// Where a path typed here starts: what [`expand_path`] is given.
+    fn path_base(&self) -> PathBase {
+        PathBase::new(&self.working_dir, self.path.as_deref())
+    }
+
     /// Pass a buffer command up to the window. `:e PATH` is read here, so the
     /// window gets the page to open.
     fn buffer_command(&mut self, command: BufferCommand) {
@@ -1189,6 +1195,7 @@ impl DocPage {
         self.overlay.start_picker(
             scope,
             root,
+            self.path_base(),
             self.theme.clone(),
             self.fonts.clone(),
             self.modifiers,
@@ -1285,6 +1292,10 @@ impl DocPage {
         {
             let copied = self.copy_under_pointer(self.now_ms());
             return copied || switched;
+        }
+        if self.nav.command_box().is_some() {
+            let base = self.path_base();
+            self.nav.set_path_base(base);
         }
         let now = self.now_ms();
         let Some(outcome) = self.with_nav(|nav, env, io| nav.handle(input, now, env, io)) else {
@@ -1432,7 +1443,7 @@ impl Page for DocPage {
         self.overlay.show_list(
             kind,
             list,
-            self.working_dir.clone(),
+            self.path_base(),
             self.theme.clone(),
             self.fonts.clone(),
             self.modifiers,
@@ -1478,6 +1489,8 @@ impl Page for DocPage {
 
     fn set_working_dir(&mut self, dir: &Path) {
         self.working_dir = dir.to_path_buf();
+        let base = self.path_base();
+        self.overlay.set_path_base(base);
     }
 
     fn write(&mut self) -> Result<(), String> {
@@ -1711,6 +1724,9 @@ impl DocPage {
         if let Some(text) = self.nav.command_box() {
             let mut fonts = self.fonts.borrow_mut();
             crate::nav::command::paint_bar(canvas, &mut fonts, &self.theme, scale, bar, text);
+            if let Some(popup) = self.nav.completion_popup() {
+                complete::popup::paint(canvas, &mut fonts, &self.theme, scale, bar, popup);
+            }
         }
         if let Some((rows, scroll)) = self.nav.help_view() {
             let mut fonts = self.fonts.borrow_mut();
@@ -1801,7 +1817,25 @@ impl DocPage {
 
     fn document_wants_ticks(&self) -> bool {
         self.drag_scroll_delta() != 0.0
-            || self.loader.busy()
+            || self.nav.completion_period().is_some()
+            || self.background_busy()
+    }
+
+    fn document_tick_period(&self) -> Duration {
+        if self.drag_scroll_delta() != 0.0 {
+            return TICK_INTERVAL;
+        }
+        let others = self.background_tick_period();
+        match self.nav.completion_period() {
+            Some(period) if self.background_busy() => period.min(others),
+            Some(period) => period,
+            None => others,
+        }
+    }
+
+    /// Whether anything but a drag or a completion wants ticks.
+    fn background_busy(&self) -> bool {
+        self.loader.busy()
             || self.shell.busy()
             || self
                 .feedback
@@ -1809,10 +1843,7 @@ impl DocPage {
                 .is_some_and(|feedback| feedback.borrow().wants_ticks())
     }
 
-    fn document_tick_period(&self) -> Duration {
-        if self.drag_scroll_delta() != 0.0 {
-            return TICK_INTERVAL;
-        }
+    fn background_tick_period(&self) -> Duration {
         let feedback_period = match self.feedback.as_ref() {
             Some(feedback) if feedback.borrow().wants_ticks() => {
                 feedback.borrow().tick_period(Instant::now())
@@ -1833,6 +1864,7 @@ impl DocPage {
     fn document_tick(&mut self) -> bool {
         let mut changed = self.poll_loaded();
         changed |= self.poll_shell();
+        changed |= self.nav.tick_completion();
         let delta = self.drag_scroll_delta();
         if delta != 0.0 {
             changed |= self.scroll_by(delta);
@@ -3831,7 +3863,11 @@ mod tests {
         while page.feedback.as_ref().unwrap().borrow().push_in_flight() {
             assert!(Instant::now() < deadline, "the send never answered");
             std::thread::sleep(Duration::from_millis(5));
-            page.feedback.as_ref().unwrap().borrow_mut().tick(Instant::now());
+            page.feedback
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .tick(Instant::now());
         }
         assert!(page.feedback.as_ref().unwrap().borrow_mut().take_close());
         assert!(delivered.exists());
@@ -4066,6 +4102,79 @@ mod tests {
         type_line(&mut page, "e .");
         press(&mut page, "enter");
         assert_eq!(page.overlay.picker_root(), Some(dir.as_path()));
+    }
+
+    fn complete(page: &mut DocPage) -> String {
+        press(page, "tab");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while page.nav.completion_period().is_some() {
+            assert!(page.wants_ticks(), "the window must keep asking");
+            assert!(page.tick_period() <= TICK_INTERVAL);
+            assert!(Instant::now() < deadline, "the read did not end");
+            page.tick();
+            std::thread::yield_now();
+        }
+        page.nav.command_box().unwrap_or_default().to_owned()
+    }
+
+    #[test]
+    fn should_open_the_path_that_tab_completed() {
+        let current = scratch_file("complete-beside", "# From\n");
+        let sibling = current.with_file_name("sibling by the page.md");
+        std::fs::write(&sibling, "# Sibling\n").unwrap();
+        let elsewhere = scratch_file("complete-cwd", "# Target\n");
+        for remote in [false, true] {
+            let mut page =
+                DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+            page.remote_page = remote;
+            page.set_working_dir(elsewhere.parent().unwrap());
+            paint(&mut page, 600, 400, 1.0);
+            for (typed, completed, opened) in [
+                ("e sib", "e sibling by the page.md", &sibling),
+                ("e complete-c", "e complete-cwd.md", &elsewhere),
+            ] {
+                press(&mut page, ":");
+                type_line(&mut page, typed);
+                assert_eq!(complete(&mut page), completed);
+                paint(&mut page, 600, 400, 1.0);
+                press(&mut page, "enter");
+                let handoff = take_open(&mut page).expect(":e asks for the page");
+                assert_eq!(handoff.path, opened.canonicalize().unwrap());
+            }
+        }
+        std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(elsewhere.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn should_paint_the_candidates_above_the_command_line() {
+        let mut page = page("# Hello\n");
+        page.chrome = true;
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        let bare = paint(&mut page, 600, 400, 1.0);
+        press(&mut page, "tab");
+        press(&mut page, "ctrl+u");
+        assert_eq!(paint(&mut page, 600, 400, 1.0), bare, "an edit hides it");
+        press(&mut page, "tab");
+        let raised = Theme::dark().raised.to_pixel();
+        let count = |pixels: &[u32]| pixels.iter().filter(|pixel| **pixel == raised).count();
+        assert!(count(&paint(&mut page, 600, 400, 1.0)) > count(&bare) + 1000);
+    }
+
+    #[test]
+    fn should_complete_overlay_paths_from_the_page_not_from_where_the_picker_searches() {
+        let current = scratch_file("complete-overlay", "# Page\n");
+        let dir = current.parent().unwrap().to_path_buf();
+        let mut page =
+            DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+        page.set_working_dir(Path::new("/"));
+        page.start_picker_in(PickScope::All, dir.clone());
+        assert_eq!(page.overlay.picker_root(), Some(dir.as_path()));
+        let base = page.overlay.picker().unwrap().path_base().clone();
+        assert_eq!(base.cwd, Path::new("/"));
+        assert_eq!(base.beside.as_deref(), page.path.as_deref());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

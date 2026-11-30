@@ -192,6 +192,10 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
         what: "Save / save and send / export / discard / close all",
     });
     rows.push(Row {
+        keys: "Tab, Shift-Tab after :".into(),
+        what: "Complete a command name, or the path of :e, :argadd, :cd",
+    });
+    rows.push(Row {
         keys: ":!cmd".into(),
         what: "Run a shell command",
     });

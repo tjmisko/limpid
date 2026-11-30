@@ -8,6 +8,7 @@
 //! implements.
 
 pub mod command;
+pub mod complete;
 pub mod cursor;
 pub mod help;
 pub mod keymap;
@@ -21,12 +22,13 @@ use crate::{
     theme::{Color, Theme},
 };
 use command::{BufferCommand, Command, LineEditor, PickScope};
+use complete::{Completer, PathBase, Popup};
 use cursor::{Align, Cursor, Env, StopKind, collect_stops};
 use keymap::{Action, KeyInput, Keymap, Resolved};
 use limpid_core::doc::Doc;
 use search::{Hit, Query, Search};
 use status::{DEFAULT_FLASH_MS, StateName, Status, StatusView};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, time::Duration};
 use yank::{Clipboard, NoClipboard, Operator, Paste, Step, Target};
 
 /// Settings of the navigation layer that are not part of the theme.
@@ -230,6 +232,8 @@ pub struct Nav {
     status: Status,
     mode: Mode,
     line: LineEditor,
+    /// Tab on the `:` line.
+    completer: Completer,
     visual_anchor: Option<Range<usize>>,
     /// Where the cursor was before each jump since the page last asked;
     /// taken with [`Nav::take_jumps`] for the window's jumplist.
@@ -259,6 +263,7 @@ impl Nav {
             status: Status::default(),
             mode: Mode::Page,
             line: LineEditor::default(),
+            completer: Completer::default(),
             visual_anchor: None,
             jumps: Vec::new(),
             arg_position: None,
@@ -496,6 +501,32 @@ impl Nav {
     /// above the status bar.
     pub fn command_box(&self) -> Option<&str> {
         (self.mode == Mode::Command).then(|| self.line.text())
+    }
+
+    /// Where the paths on the `:` line start, for completion.
+    pub fn set_path_base(&mut self, base: PathBase) {
+        self.completer.set_base(base);
+    }
+
+    #[cfg(test)]
+    pub fn completer_mut(&mut self) -> &mut Completer {
+        &mut self.completer
+    }
+
+    /// What completion shows above the `:` line.
+    pub fn completion_popup(&self) -> Option<Popup<'_>> {
+        self.completer.popup(self.command_box()?)
+    }
+
+    /// How soon to call [`Nav::tick_completion`]; `None` while completion
+    /// waits for nothing.
+    pub fn completion_period(&self) -> Option<Duration> {
+        self.completer.tick_period()
+    }
+
+    /// Take what completion was waiting for. Returns whether to repaint.
+    pub fn tick_completion(&mut self) -> bool {
+        self.completer.tick(&mut self.line)
     }
 
     /// The text of the search box while it is open. The page paints it in the
@@ -853,6 +884,7 @@ impl Nav {
     fn open_prompt(&mut self, mode: Mode) {
         self.mode = mode;
         self.line.clear();
+        self.completer.reset();
         self.keymap.reset();
     }
 
@@ -891,6 +923,7 @@ impl Nav {
     fn close_prompt(&mut self) {
         self.mode = Mode::Page;
         self.line.clear();
+        self.completer.reset();
     }
 
     fn help_key(&mut self, input: &KeyInput, out: &mut Outcome) {
@@ -915,6 +948,25 @@ impl Nav {
         out: &mut Outcome,
     ) {
         out.redraw = true;
+        let chord = &input.chord;
+        if chord.key == "tab" && !chord.ctrl && !chord.alt {
+            if self.mode == Mode::Command {
+                self.completer.tab(&mut self.line, chord.shift);
+            }
+            return;
+        }
+        self.edit_line(input, now_ms, env, io, out);
+        self.completer.line_changed(self.line.text());
+    }
+
+    fn edit_line(
+        &mut self,
+        input: &KeyInput,
+        now_ms: u64,
+        env: &mut Env,
+        io: &mut Io,
+        out: &mut Outcome,
+    ) {
         let chord = &input.chord;
         match chord.key.as_str() {
             "escape" => return self.close_prompt(),
@@ -2043,6 +2095,52 @@ mod tests {
         let outcome = world.press("enter");
         assert_eq!(outcome.requests, vec![Request::Shell("echo hi".into())]);
         assert_eq!(world.nav.state(), StateName::Page);
+    }
+
+    #[test]
+    fn should_complete_on_the_command_line_but_not_on_the_search_line() {
+        let mut world = World::new("a\n", 600.0);
+        world.press("/");
+        world.typed("rece");
+        world.press("tab");
+        assert_eq!(world.nav.search_box(), Some("rece"));
+        world.press("escape");
+        world.press(":");
+        world.typed("rece");
+        world.press("ctrl+tab");
+        assert_eq!(world.nav.command_box(), Some("rece"));
+        world.press("tab");
+        assert_eq!(world.nav.command_box(), Some("recent"));
+        let outcome = world.press("enter");
+        assert_eq!(outcome.requests, vec![Request::Pick(PickScope::Recent)]);
+    }
+
+    #[test]
+    fn should_cycle_until_an_edit_and_close_on_escape() {
+        let mut world = World::new("a\n", 600.0);
+        world.press(":");
+        world.typed("e");
+        world.press("tab");
+        assert_eq!(world.nav.command_box(), Some("edit"));
+        assert!(world.nav.completion_popup().is_some());
+        world.press("down");
+        assert!(world.nav.completion_popup().is_some(), "not an edit");
+        world.press("shift+tab");
+        assert_eq!(world.nav.command_box(), Some("e"));
+        world.press("shift+tab");
+        assert_eq!(world.nav.command_box(), Some("export"));
+        world.press("backspace");
+        assert!(world.nav.completion_popup().is_none());
+        world.press("tab");
+        assert_eq!(world.nav.command_box(), Some("export"));
+        world.press("ctrl+u");
+        world.press("tab");
+        assert!(world.nav.completion_popup().is_some());
+        world.press("escape");
+        assert_eq!(world.nav.state(), StateName::Page);
+        world.press(":");
+        assert!(world.nav.completion_popup().is_none());
+        assert_eq!(world.nav.command_box(), Some(""));
     }
 
     #[test]
