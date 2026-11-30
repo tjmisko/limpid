@@ -224,17 +224,8 @@ pub enum InputMode {
 /// found from the window's working directory `cwd`, else beside the page
 /// shown.
 fn expand_path(typed: &str, cwd: &Path, beside: Option<&Path>) -> PathBuf {
-    let typed = typed.trim();
-    let path = match typed.strip_prefix("~/") {
-        Some(rest) => match limpid_platform::dirs::home() {
-            Some(home) => home.join(rest),
-            None => PathBuf::from(typed),
-        },
-        None if typed == "~" => {
-            limpid_platform::dirs::home().unwrap_or_else(|| PathBuf::from(typed))
-        }
-        None => PathBuf::from(typed),
-    };
+    let home = limpid_platform::dirs::home();
+    let path = crate::paths::expand_home(typed.trim(), home.as_deref());
     if path.is_absolute() {
         return path;
     }

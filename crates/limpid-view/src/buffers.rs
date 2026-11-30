@@ -100,10 +100,7 @@ pub fn cd_target(
         Some("~") => home
             .map(Path::to_path_buf)
             .ok_or("E472: Command failed: no home directory")?,
-        Some(typed) => match (typed.strip_prefix("~/"), home) {
-            (Some(rest), Some(home)) => home.join(rest),
-            _ => current.join(typed),
-        },
+        Some(typed) => current.join(crate::paths::expand_home(typed, home)),
     };
     let shown = argument.unwrap_or("~");
     match named.canonicalize() {
