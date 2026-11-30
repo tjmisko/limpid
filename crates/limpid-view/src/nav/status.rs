@@ -112,6 +112,16 @@ pub struct StatusView {
     /// Whole percent of the document above the window, at the far right.
     /// Dropped before anything else when the bar is too narrow for it.
     pub progress: Option<u8>,
+    /// The input mode, at the far right. The first thing to go when the bar
+    /// is too narrow, after `progress`.
+    pub input: Option<InputIcon>,
+}
+
+/// Which way the page is being driven, drawn at the far right of the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputIcon {
+    Keys,
+    Mouse,
 }
 
 /// The widest figure the bar shows, which sets the width its slot keeps so
@@ -156,6 +166,80 @@ fn shape(fonts: &mut Fonts, theme: &Theme, scale: f32, text: &str, style: TextSt
     block
 }
 
+/// The pixel sizes the icons are drawn at: the height of the mouse, the
+/// width and height of the keyboard, and the stroke.
+struct IconSize {
+    height: f32,
+    keys_width: f32,
+    keys_height: f32,
+    mouse_width: f32,
+    stroke: f32,
+}
+
+fn icon_size(theme: &Theme, scale: f32) -> IconSize {
+    let size = font_size(theme) * scale;
+    let height = (size * 0.75).round().max(5.0);
+    let mouse_width = ((height * 0.56).round() as i32 | 1) as f32;
+    IconSize {
+        height,
+        keys_width: (height * 1.55).round(),
+        keys_height: (height * 0.78).round().max(4.0),
+        mouse_width,
+        stroke: scale.floor().max(1.0),
+    }
+}
+
+/// Draw `icon` in `color` with its right edge at `right` and its middle at
+/// `middle`, on whole pixels so that it is crisp at any scale. The keyboard
+/// and the mouse have the width of the wider one to stand in, so the figure
+/// beside them stays put when the mode changes.
+fn paint_icon(
+    canvas: &mut Canvas,
+    icon: InputIcon,
+    size: &IconSize,
+    right: f32,
+    middle: f32,
+    color: Color,
+) {
+    let s = size.stroke;
+    let top = (middle - size.height / 2.0).round();
+    match icon {
+        InputIcon::Keys => {
+            let (w, h) = (size.keys_width, size.keys_height);
+            let (x, y) = (right - w, (middle - h / 2.0).round());
+            canvas.stroke_rounded_rect(Rect::new(x, y, w, h), 1.5 * s, s, color);
+            let pad = s.max(1.0);
+            let (inner_x, inner_y) = (x + s + pad, y + s + pad);
+            let (inner_w, inner_h) = (w - 2.0 * (s + pad), h - 2.0 * (s + pad));
+            if inner_w < 3.0 * s || inner_h < s {
+                return;
+            }
+            let rows = if inner_h >= 5.0 * s { 3 } else { 2 };
+            let row_y =
+                |row: i32| inner_y + ((inner_h - s) * row as f32 / (rows - 1) as f32).round();
+            let keys = if inner_w >= 9.0 * s { 5 } else { 3 };
+            for row in 0..rows - 1 {
+                for key in 0..keys {
+                    let at = inner_x + ((inner_w - s) * key as f32 / (keys - 1) as f32).round();
+                    canvas.fill_rect(Rect::new(at, row_y(row), s, s), color);
+                }
+            }
+            let bar = ((inner_w * 0.55) / s).round() * s;
+            let bar_x = inner_x + ((inner_w - bar) / 2.0).floor();
+            canvas.fill_rect(Rect::new(bar_x, row_y(rows - 1), bar, s), color);
+        }
+        InputIcon::Mouse => {
+            let (w, h) = (size.mouse_width, size.height);
+            let x = right - ((size.keys_width + w) / 2.0).round();
+            canvas.stroke_rounded_rect(Rect::new(x, top, w, h), w / 2.0, s, color);
+            let split = (top + (h * 0.4).round()).max(top + s + 1.0);
+            canvas.fill_rect(Rect::new(x + s, split, w - 2.0 * s, s), color);
+            let mid = x + ((w - s) / 2.0).floor();
+            canvas.fill_rect(Rect::new(mid, top + s, s, split - top - s), color);
+        }
+    }
+}
+
 /// Paint the bar along the bottom edge of `canvas`.
 pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, view: &StatusView) {
     let scale = if scale.is_finite() && scale > 0.0 {
@@ -198,6 +282,16 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     let mut edge = width - pad;
     let mut room_to = width;
     let gap = 14.0 * scale;
+    // Right to left: the mode icon, the figure, then the rest. Each is
+    // dropped, the figure first, when it would reach the state label.
+    let icon_room = icon_size(theme, scale);
+    let middle = text_y + size * 0.62;
+    let icon = view.input.filter(|_| edge - icon_room.keys_width >= x);
+    if let Some(icon) = icon {
+        paint_icon(canvas, icon, &icon_room, edge, middle, theme.muted);
+        edge -= icon_room.keys_width + gap;
+        room_to = edge;
+    }
     if let Some(percent) = view.progress {
         let slot = text_width(&shape(
             fonts,
@@ -206,7 +300,12 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
             WIDEST_PROGRESS,
             TextStyle::mono(theme.muted),
         ));
-        if edge - slot >= x {
+        let fits = if view.input.is_some() {
+            icon.is_some() && edge - slot >= x
+        } else {
+            edge - slot >= x
+        };
+        if fits {
             let figure = shape(
                 fonts,
                 theme,
@@ -348,6 +447,7 @@ mod tests {
             right: "[1/3]".into(),
             notice: None,
             progress: None,
+            input: None,
         }
     }
 
@@ -547,6 +647,109 @@ mod tests {
                 );
             }
             assert!(painted_at(&theme, &with, 400, scale) != painted_at(&theme, &bare, 400, scale));
+        }
+    }
+
+    fn with_input(input: Option<InputIcon>, progress: Option<u8>) -> StatusView {
+        let mut bare = view(StateName::Page);
+        bare.message.clear();
+        bare.right.clear();
+        bare.input = input;
+        bare.progress = progress;
+        bare
+    }
+
+    #[test]
+    fn should_draw_a_different_icon_for_each_input_mode() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for scale in [1.0, 1.5, 2.0] {
+                let none = painted_at(&theme, &with_input(None, None), 300, scale);
+                let keys = painted_at(&theme, &with_input(Some(InputIcon::Keys), None), 300, scale);
+                let mouse = painted_at(
+                    &theme,
+                    &with_input(Some(InputIcon::Mouse), None),
+                    300,
+                    scale,
+                );
+                assert_ne!(keys, none, "{scale}");
+                assert_ne!(mouse, none, "{scale}");
+                assert_ne!(keys, mouse, "{scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_keep_the_figure_still_when_the_input_mode_changes() {
+        let theme = Theme::dark();
+        for scale in [1.0, 2.0] {
+            let keys = painted_at(
+                &theme,
+                &with_input(Some(InputIcon::Keys), Some(40)),
+                400,
+                scale,
+            );
+            let mouse = painted_at(
+                &theme,
+                &with_input(Some(InputIcon::Mouse), Some(40)),
+                400,
+                scale,
+            );
+            let left = (400.0 - 12.0 * scale - 24.0 * scale) as usize;
+            for (row, (a, b)) in keys.chunks(400).zip(mouse.chunks(400)).enumerate() {
+                assert_eq!(a[..left], b[..left], "row {row} at {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn should_stay_inside_the_icon_slot_when_drawing_either_icon() {
+        let theme = Theme::dark();
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let width = 300u32;
+            let slot = icon_size(&theme, scale).keys_width;
+            let left = (width as f32 - 12.0 * scale - slot) as usize;
+            let right = (width as f32 - 12.0 * scale) as usize;
+            let bare = painted_at(&theme, &with_input(None, None), width, scale);
+            for icon in [InputIcon::Keys, InputIcon::Mouse] {
+                let drawn = painted_at(&theme, &with_input(Some(icon), None), width, scale);
+                for (row, (a, b)) in drawn
+                    .chunks(width as usize)
+                    .zip(bare.chunks(width as usize))
+                    .enumerate()
+                {
+                    assert_eq!(a[..left], b[..left], "{icon:?} row {row} at {scale}");
+                    assert_eq!(a[right..], b[right..], "{icon:?} row {row} at {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_drop_the_figure_first_and_then_the_icon_when_the_bar_narrows() {
+        let theme = Theme::dark();
+        for scale in [1.0, 2.0] {
+            let mut stage = 0;
+            for width in (0..=360u32).step_by(2) {
+                let paint_with = |input, progress| {
+                    painted_at(&theme, &with_input(input, progress), width, scale)
+                };
+                let bare = paint_with(None, None);
+                let icon = paint_with(Some(InputIcon::Keys), None);
+                let both = paint_with(Some(InputIcon::Keys), Some(50));
+                let now = if both == icon && icon == bare {
+                    0
+                } else if both == icon {
+                    1
+                } else {
+                    2
+                };
+                assert!(now >= stage, "{width} at {scale}: {now} after {stage}");
+                if width <= 40 {
+                    assert_eq!(now, 0, "nothing reaches the label at {width}");
+                }
+                stage = now;
+            }
+            assert_eq!(stage, 2, "both show when there is room");
         }
     }
 }

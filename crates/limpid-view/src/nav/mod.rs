@@ -497,6 +497,7 @@ impl Nav {
             right,
             notice: None,
             progress: None,
+            input: None,
         }
     }
 

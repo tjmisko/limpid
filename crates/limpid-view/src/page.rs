@@ -1741,15 +1741,10 @@ impl DocPage {
                 None
             }
         };
-        let input_label = match self.input_mode {
-            InputMode::Keyboard => "KEYS",
-            InputMode::Mouse => "MOUSE",
-        };
-        view.right = if view.right.is_empty() {
-            input_label.into()
-        } else {
-            format!("{} · {input_label}", view.right)
-        };
+        view.input = Some(match self.input_mode {
+            InputMode::Keyboard => status::InputIcon::Keys,
+            InputMode::Mouse => status::InputIcon::Mouse,
+        });
         if let Some(text) = self.nav.search_box() {
             let mut fonts = self.fonts.borrow_mut();
             search::paint_box(canvas, &mut fonts, &self.theme, scale, bar, text);
