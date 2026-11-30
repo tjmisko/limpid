@@ -109,9 +109,9 @@ pub struct StatusView {
     pub right: String,
     /// Shown left of `right` for as long as the page holds it.
     pub notice: Option<Notice>,
-    /// Whole percent of the document above the window, at the far right.
-    /// Dropped before anything else when the bar is too narrow for it.
-    pub progress: Option<u8>,
+    /// Where the window is in the document, left of the mode icon. Dropped
+    /// before anything else when the bar is too narrow for it.
+    pub progress: Option<Place>,
     /// The input mode, at the far right. The first thing to go when the bar
     /// is too narrow, after `progress`.
     pub input: Option<InputIcon>,
@@ -124,9 +124,42 @@ pub enum InputIcon {
     Mouse,
 }
 
-/// The widest figure the bar shows, which sets the width its slot keeps so
-/// that what is left of it does not shift as the digits change.
-const WIDEST_PROGRESS: &str = "100%";
+/// Where the window is in the document, as vim's ruler says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// At the very top.
+    Top,
+    /// Whole percent above the window, 1 to 99: never 0 or 100 in between.
+    Percent(u8),
+    /// The end is in view.
+    Bottom,
+    /// The whole document is in view.
+    All,
+}
+
+impl Place {
+    pub fn label(self) -> String {
+        match self {
+            Place::Top => "Top".into(),
+            Place::Percent(percent) => format!("{}%", percent.clamp(1, 99)),
+            Place::Bottom => "Bottom".into(),
+            Place::All => "All".into(),
+        }
+    }
+
+    /// Where along the document, 0 to 100, for comparing two places.
+    pub fn rank(self) -> u8 {
+        match self {
+            Place::Top => 0,
+            Place::Percent(percent) => percent.clamp(1, 99),
+            Place::Bottom | Place::All => 100,
+        }
+    }
+}
+
+/// The widest label the bar shows, which sets the width its slot keeps so
+/// that what is left of it does not shift as the label changes.
+const WIDEST_PROGRESS: &str = "Bottom";
 
 /// Height of the bar in device pixels.
 pub fn height(theme: &Theme, scale: f32) -> f32 {
@@ -292,7 +325,7 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
         edge -= icon_room.keys_width + gap;
         room_to = edge;
     }
-    if let Some(percent) = view.progress {
+    if let Some(place) = view.progress {
         let slot = text_width(&shape(
             fonts,
             theme,
@@ -310,7 +343,7 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
                 fonts,
                 theme,
                 scale,
-                &format!("{}%", percent.min(100)),
+                &place.label(),
                 TextStyle::mono(theme.muted),
             );
             let at = edge - text_width(&figure);
@@ -604,11 +637,11 @@ mod tests {
         for theme in [Theme::dark(), Theme::light()] {
             for scale in [1.0, 2.0] {
                 let mut shown = view(StateName::Page);
-                shown.progress = Some(5);
+                shown.progress = Some(Place::Percent(5));
                 let five = painted_at(&theme, &shown, 600, scale);
-                shown.progress = Some(100);
+                shown.progress = Some(Place::Bottom);
                 let full = painted_at(&theme, &shown, 600, scale);
-                shown.progress = Some(42);
+                shown.progress = Some(Place::Percent(42));
                 let mid = painted_at(&theme, &shown, 600, scale);
                 let left = (600.0 - 12.0 * scale - 130.0 * scale) as usize;
                 for (row, ((a, b), c)) in five
@@ -619,6 +652,13 @@ mod tests {
                 {
                     assert_eq!(a[..left], b[..left], "row {row} at {scale}");
                     assert_eq!(a[..left], c[..left], "row {row} at {scale}");
+                }
+                for place in [Place::Top, Place::All] {
+                    shown.progress = Some(place);
+                    let other = painted_at(&theme, &shown, 600, scale);
+                    for (row, (a, b)) in five.chunks(600).zip(other.chunks(600)).enumerate() {
+                        assert_eq!(a[..left], b[..left], "{place:?} row {row} at {scale}");
+                    }
                 }
                 assert_ne!(five, full, "the figure itself is drawn");
                 assert_ne!(
@@ -637,7 +677,7 @@ mod tests {
         bare.message.clear();
         bare.right.clear();
         let mut with = bare.clone();
-        with.progress = Some(50);
+        with.progress = Some(Place::Percent(50));
         for scale in [1.0, 2.0] {
             for width in [0u32, 1, 40, 80, 100] {
                 assert!(
@@ -650,7 +690,7 @@ mod tests {
         }
     }
 
-    fn with_input(input: Option<InputIcon>, progress: Option<u8>) -> StatusView {
+    fn with_input(input: Option<InputIcon>, progress: Option<Place>) -> StatusView {
         let mut bare = view(StateName::Page);
         bare.message.clear();
         bare.right.clear();
@@ -684,13 +724,13 @@ mod tests {
         for scale in [1.0, 2.0] {
             let keys = painted_at(
                 &theme,
-                &with_input(Some(InputIcon::Keys), Some(40)),
+                &with_input(Some(InputIcon::Keys), Some(Place::Percent(40))),
                 400,
                 scale,
             );
             let mouse = painted_at(
                 &theme,
-                &with_input(Some(InputIcon::Mouse), Some(40)),
+                &with_input(Some(InputIcon::Mouse), Some(Place::Percent(40))),
                 400,
                 scale,
             );
@@ -735,7 +775,7 @@ mod tests {
                 };
                 let bare = paint_with(None, None);
                 let icon = paint_with(Some(InputIcon::Keys), None);
-                let both = paint_with(Some(InputIcon::Keys), Some(50));
+                let both = paint_with(Some(InputIcon::Keys), Some(Place::Percent(50)));
                 let now = if both == icon && icon == bare {
                     0
                 } else if both == icon {
@@ -751,5 +791,17 @@ mod tests {
             }
             assert_eq!(stage, 2, "both show when there is room");
         }
+    }
+
+    #[test]
+    fn should_spell_the_place_as_vim_does_when_labelling() {
+        assert_eq!(Place::Top.label(), "Top");
+        assert_eq!(Place::Bottom.label(), "Bottom");
+        assert_eq!(Place::All.label(), "All");
+        assert_eq!(Place::Percent(42).label(), "42%");
+        assert_eq!(Place::Percent(0).label(), "1%", "never 0%");
+        assert_eq!(Place::Percent(100).label(), "99%", "never 100%");
+        assert_eq!(Place::Top.rank(), 0);
+        assert_eq!(Place::Bottom.rank(), 100);
     }
 }
