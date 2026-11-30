@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const HIDDEN: &str = "…";
 /// No character that takes up room is narrower than this, in font sizes, so
 /// it bounds how much of a line can show.
-const NARROWEST: f32 = 0.2;
+pub(super) const NARROWEST: f32 = 0.2;
 /// Bytes looked at for each character that could show. Generous: marks and
 /// joined emoji take several.
 const BYTES_EACH: usize = 8;
@@ -68,8 +68,20 @@ pub(super) fn shape_end(
     color: Color,
     room: f32,
 ) -> TextBlock {
+    shape_end_in(fonts, theme, (size, size * 1.4), text, color, room)
+}
+
+/// [`shape_end`] with the line height given: `(size, line height)`.
+pub(super) fn shape_end_in(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    (size, line): (f32, f32),
+    text: &str,
+    color: Color,
+    room: f32,
+) -> TextBlock {
     let mut shape = |hidden: &str, text: &str| {
-        let mut block = TextBlock::new(fonts, size, size * 1.4);
+        let mut block = TextBlock::new(fonts, size, line);
         let spans = [
             Span {
                 text: hidden,

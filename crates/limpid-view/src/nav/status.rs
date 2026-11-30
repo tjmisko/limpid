@@ -313,7 +313,11 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     canvas.draw_text(fonts, &tag, pad, text_y, tag_color);
     let x = pad + text_width(&tag) + 14.0 * scale;
 
-    let right = place_right(fonts, theme, scale, view, x, width - pad);
+    let Arranged {
+        right,
+        hint_block,
+        caret_w,
+    } = arrange(fonts, theme, scale, view, x, width - pad);
     let middle = text_y + size * 0.62;
     let icon_room = icon_size(theme, scale);
     if let Some((icon, edge)) = right.icon {
@@ -322,42 +326,26 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     if let Some((figure, at)) = &right.figure {
         canvas.draw_text(fonts, figure, *at, text_y, theme.muted);
     }
-    let notice_left = right.notice_left;
 
-    if let Some(prompt) = &view.prompt {
-        let line = format!("{}{}", prompt.sigil, prompt.text);
-        let typed = shape(fonts, theme, scale, &line, TextStyle::mono(theme.ink));
-        canvas.draw_text(fonts, &typed, x, text_y, theme.ink);
-        let mut caret_x = x + text_width(&typed);
-        if prompt.text.is_empty() && !prompt.placeholder.is_empty() {
-            let hint = shape(
-                fonts,
-                theme,
-                scale,
-                &format!("  {}", prompt.placeholder),
-                TextStyle::mono(theme.faint),
-            );
-            canvas.draw_text(fonts, &hint, caret_x, text_y, theme.faint);
+    if let Some(typed) = &right.lead {
+        canvas.draw_text(fonts, typed, x, text_y, theme.ink);
+        if view.prompt.is_some() {
+            let typed_w = text_width(typed);
+            let caret_x = x + typed_w;
+            if let Some(hint_block) = &hint_block {
+                let room = right.lead_room - typed_w;
+                if text_width(hint_block) <= room {
+                    canvas.draw_text(fonts, hint_block, caret_x, text_y, theme.faint);
+                }
+            }
+            // The caret stays inside the room the prompt was granted.
+            if caret_x + caret_w <= x + right.lead_room {
+                canvas.fill_rect(
+                    Rect::new(caret_x, text_y + size * 0.1, caret_w, size * 1.1),
+                    theme.ink,
+                );
+            }
         }
-        caret_x = caret_x.min(notice_left - size * 0.6);
-        canvas.fill_rect(
-            Rect::new(
-                caret_x,
-                text_y + size * 0.1,
-                (size * 0.55).round().max(2.0),
-                size * 1.1,
-            ),
-            theme.ink,
-        );
-    } else if !view.message.is_empty() {
-        let message = shape(
-            fonts,
-            theme,
-            scale,
-            &view.message,
-            TextStyle::mono(theme.ink),
-        );
-        canvas.draw_text(fonts, &message, x, text_y, theme.ink);
     }
 
     if let Some((notice, color, at)) = &right.notice {
@@ -368,31 +356,156 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     }
 }
 
+/// What `paint` draws right of the state label.
+struct Arranged {
+    right: RightSide,
+    /// The prompt's placeholder, dimmed, shown while nothing is typed.
+    hint_block: Option<TextBlock>,
+    caret_w: f32,
+}
+
+/// Decide what shows right of the state label in `from..to` and where: the
+/// flash or prompt on the left, and the right side.
+fn arrange(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    scale: f32,
+    view: &StatusView,
+    from: f32,
+    to: f32,
+) -> Arranged {
+    let size = font_size(theme) * scale;
+    let line = (size, size * 1.3);
+    let caret_w = (size * 0.55).round().max(2.0);
+    // What the left of the bar wants: the prompt being typed, else the flash.
+    // Shaped whole here, then cut to the room that `place_right` grants.
+    let flash = if view.prompt.is_none() {
+        bounded_flash(&view.message, to, size)
+    } else {
+        String::new()
+    };
+    let typed_line = view
+        .prompt
+        .as_ref()
+        .map(|prompt| format!("{}{}", prompt.sigil, prompt.text));
+    let hint = view
+        .prompt
+        .as_ref()
+        .filter(|prompt| prompt.text.is_empty() && !prompt.placeholder.is_empty())
+        .map(|prompt| format!("  {}", prompt.placeholder));
+    let hint_block = hint.as_deref().map(|hint| {
+        let color = TextStyle::mono(theme.faint);
+        shape(fonts, theme, scale, hint, color)
+    });
+    let cut_flash = |fonts: &mut Fonts, room: f32| {
+        prompt::shape_start_in(fonts, theme, line, &flash, theme.ink, room)
+    };
+    let cut_typed = |fonts: &mut Fonts, room: f32| {
+        let text = typed_line.as_deref().unwrap_or("");
+        let room = (room - caret_w).max(0.0);
+        prompt::shape_end_in(fonts, theme, line, text, theme.ink, room)
+    };
+    let cut: &dyn Fn(&mut Fonts, f32) -> TextBlock = if typed_line.is_some() {
+        &cut_typed
+    } else {
+        &cut_flash
+    };
+    let lead = if typed_line.is_some() || !flash.is_empty() {
+        let whole = cut(fonts, to);
+        let extra = if typed_line.is_some() {
+            let hint_w = hint_block.as_ref().map_or(0.0, text_width);
+            hint_w.max(caret_w)
+        } else {
+            0.0
+        };
+        let wanted = text_width(&whole) + extra;
+        Some(Lead { whole, wanted, cut })
+    } else {
+        None
+    };
+
+    let right = place_right(fonts, theme, scale, view, lead, from, to);
+    Arranged {
+        right,
+        hint_block,
+        caret_w,
+    }
+}
+
 /// What the right side of the bar shows and where, left to right.
 struct RightSide {
+    /// What the left of the bar shows, from `from`, cut to fit.
+    lead: Option<TextBlock>,
+    /// The room the left was granted, from `from`.
+    lead_room: f32,
     /// The mode icon and its right edge.
     icon: Option<(InputIcon, f32)>,
     figure: Option<(TextBlock, f32)>,
     text: Option<(TextBlock, f32)>,
     notice: Option<(TextBlock, Color, f32)>,
-    /// Where the notice, else the text, else the icon or figure starts: the
-    /// limit for a prompt's caret.
-    notice_left: f32,
     /// The left and right edge of everything laid out, for tests.
     #[cfg(test)]
     extents: Vec<(f32, f32)>,
 }
 
-/// Lay out the right side in `from..to`, the room the state label and its
-/// gap leave. All of it fits with a gap between neighbours, or the figure
-/// goes, then the icon; and if the text and notice still do not fit, the
-/// text is cut with an ellipsis (dropped if nothing of it fits), and so is
-/// the notice, which keeps its place the longest. Nothing is left of `from`.
+/// What the left of the bar wants, a flash or the prompt being typed.
+struct Lead<'a> {
+    /// The text shaped whole, as it shows when there is room for it.
+    whole: TextBlock,
+    /// The room it wants, which for a prompt includes its caret and hint.
+    wanted: f32,
+    /// The text cut to fit a room, with an ellipsis or nothing at all.
+    cut: &'a dyn Fn(&mut Fonts, f32) -> TextBlock,
+}
+
+/// The longest flash worth shaping in a bar `width` wide: no more characters
+/// than could show, with control characters made spaces. Keeps a very long
+/// message cheap.
+fn bounded_flash(text: &str, width: f32, size: f32) -> String {
+    let shown = (width.max(0.0) / (size * prompt::NARROWEST)) as usize;
+    text.chars()
+        .take(shown.saturating_add(8))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// How `room` is shared by the left (`lead`) and the notice, each wanting
+/// its width, with `gap` between them. Both whole when they fit; else each is
+/// guaranteed half of what is left after the gap, and what one does not use
+/// the other may. Returns `(lead, notice)`.
+fn share_room(lead: f32, notice: f32, room: f32, gap: f32) -> (f32, f32) {
+    if lead <= 0.0 {
+        return (0.0, notice.min(room));
+    }
+    if notice <= 0.0 {
+        return (lead.min(room), 0.0);
+    }
+    let both = (room - gap).max(0.0);
+    let half = both / 2.0;
+    if lead + notice <= both {
+        (lead, notice)
+    } else if lead <= half {
+        (lead, both - lead)
+    } else if notice <= half {
+        (both - notice, notice)
+    } else {
+        (half, half)
+    }
+}
+
+/// Lay out the left and right in `from..to`, the room the state label and
+/// its gap leave. The left (a flash or prompt) starts at `from` and is kept
+/// ahead of everything on the right. All of it fits with a gap between
+/// neighbours, or the figure goes, then the icon; and if the left, text and
+/// notice still do not fit, the left and the notice share the room (see
+/// [`share_room`]), both cut with an ellipsis, and the text gets what is
+/// left, cut or dropped. Nothing is left of `from`.
 fn place_right(
     fonts: &mut Fonts,
     theme: &Theme,
     scale: f32,
     view: &StatusView,
+    lead: Option<Lead<'_>>,
     from: f32,
     to: f32,
 ) -> RightSide {
@@ -429,12 +542,16 @@ fn place_right(
     let notice_w = notice.as_ref().map_or(0.0, |(block, _)| text_width(block));
     let words = [notice_w, text_w].iter().filter(|w| **w > 0.0).count();
     let words_w = notice_w + text_w + gap * words.saturating_sub(1) as f32;
+    let lead_w = lead.as_ref().map_or(0.0, |lead| lead.wanted).max(0.0);
     let (has_icon, has_figure) = (view.input.is_some(), view.progress.is_some());
     // The widest first: icon and figure, icon alone, neither.
     let stages = [(has_icon, has_figure), (has_icon, false), (false, false)];
     let mut chosen = (false, false);
     for (icon, figure) in stages {
         let mut parts = Vec::new();
+        if lead_w > 0.0 {
+            parts.push(lead_w);
+        }
         if icon {
             parts.push(icon_w);
         }
@@ -451,11 +568,12 @@ fn place_right(
         }
     }
     let mut side = RightSide {
+        lead: None,
+        lead_room: 0.0,
         icon: None,
         figure: None,
         text: None,
         notice: None,
-        notice_left: to,
         #[cfg(test)]
         extents: Vec::new(),
     };
@@ -466,7 +584,6 @@ fn place_right(
         #[cfg(test)]
         side.extents.push((edge - icon_w, edge));
         edge -= icon_w + gap;
-        side.notice_left = edge;
     }
     if chosen.1
         && let Some(place) = view.progress
@@ -483,32 +600,55 @@ fn place_right(
         side.extents.push((at, edge));
         side.figure = Some((figure, at));
         edge -= slot + gap;
-        side.notice_left = edge;
     }
-    // What is left for the text and notice. Cut to this when too wide.
+    // What is left for the left, the notice and the text, which share it.
     let left = (edge - from).max(0.0);
     let cut = |fonts: &mut Fonts, text: &str, color: Color, room: f32| {
         let block = prompt::shape_start_in(fonts, theme, (size, size * 1.3), text, color, room);
         (text_width(&block) > 0.0).then_some(block)
     };
+    let (lead_room, notice_room) = share_room(lead_w, notice_w, left, gap);
+    let had_notice = notice.is_some();
     let mut notice_block = notice;
     if let Some((block, color)) = &mut notice_block
-        && text_width(block) > left
+        && text_width(block) > notice_room
     {
         let source = view.notice.as_ref().map_or("", |n| n.text.as_str());
-        match cut(fonts, source, *color, left) {
+        match cut(fonts, source, *color, notice_room) {
             Some(cut_block) => *block = cut_block,
             None => notice_block = None,
         }
     }
+    // A notice with no room for a character leaves its share to the left.
+    let lead_room = if had_notice && notice_block.is_none() {
+        lead_w.min(left)
+    } else {
+        lead_room
+    };
+    side.lead_room = lead_room;
+    side.lead = lead.and_then(|lead| {
+        let block = if lead_room >= lead.wanted {
+            lead.whole
+        } else {
+            (lead.cut)(fonts, lead_room)
+        };
+        (text_width(&block) > 0.0).then_some(block)
+    });
+    let lead_used = side.lead.as_ref().map_or(0.0, text_width);
+    #[cfg(test)]
+    if lead_used > 0.0 {
+        side.extents.push((from, from + lead_used));
+    }
     let notice_w = notice_block
         .as_ref()
         .map_or(0.0, |(block, _)| text_width(block));
-    let after_notice = if notice_w > 0.0 {
-        left - notice_w - gap
-    } else {
-        left
-    };
+    let mut after_notice = left;
+    if lead_used > 0.0 {
+        after_notice -= lead_used + gap;
+    }
+    if notice_w > 0.0 {
+        after_notice -= notice_w + gap;
+    }
     let text_block = text.and_then(|block| {
         if text_width(&block) <= after_notice {
             return Some(block);
@@ -522,7 +662,6 @@ fn place_right(
         let at = edge - text_width(&block);
         #[cfg(test)]
         side.extents.push((at, edge));
-        side.notice_left = at;
         edge = at - gap;
         side.text = Some((block, at));
     }
@@ -530,7 +669,6 @@ fn place_right(
         let at = edge - text_width(&block);
         #[cfg(test)]
         side.extents.push((at, at + text_width(&block)));
-        side.notice_left = at;
         side.notice = Some((block, color, at));
     }
     side
@@ -977,7 +1115,7 @@ mod tests {
                     no_notice.notice = None;
                     no_notice
                 }] {
-                    let side = place_right(&mut fonts, &theme, scale, &view, from, to);
+                    let side = arrange(&mut fonts, &theme, scale, &view, from, to).right;
                     let mut spans = side.extents.clone();
                     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
                     for (left, right) in &spans {
@@ -999,11 +1137,11 @@ mod tests {
     fn should_show_everything_when_there_is_room_and_cut_the_text_last_when_not() {
         let theme = Theme::dark();
         let mut fonts = Fonts::new();
-        let wide = place_right(&mut fonts, &theme, 1.0, &crowded(), 60.0, 1200.0);
+        let wide = arrange(&mut fonts, &theme, 1.0, &crowded(), 60.0, 1200.0).right;
         assert_eq!(wide.extents.len(), 4, "icon, figure, text and notice");
         let mut seen = Vec::new();
         for to in (80..=700).step_by(4) {
-            let side = place_right(&mut fonts, &theme, 1.0, &crowded(), 60.0, to as f32);
+            let side = arrange(&mut fonts, &theme, 1.0, &crowded(), 60.0, to as f32).right;
             seen.push((
                 side.icon.is_some(),
                 side.figure.is_some(),
@@ -1021,5 +1159,451 @@ mod tests {
                 .any(|(icon, figure, text)| !icon && !figure && *text),
             "text is cut rather than the icon kept: {seen:?}"
         );
+    }
+
+    // The flash and the left of the bar.
+
+    const FLASHES: [&str; 3] = [
+        "Zoom 120%",
+        "E447: Can't find file \"notes/very-long-name.md\" in path",
+        "Yanked 2 blocks to the system clipboard and the register",
+    ];
+
+    /// Every mix of notice, search text, figure and icon around a flash.
+    fn mixed(flash: &str, mix: u8) -> StatusView {
+        let mut view = crowded();
+        view.message = flash.into();
+        if mix & 1 == 0 {
+            view.notice = None;
+        }
+        if mix & 2 == 0 {
+            view.right.clear();
+        }
+        if mix & 4 == 0 {
+            view.progress = None;
+        }
+        if mix & 8 == 0 {
+            view.input = None;
+        }
+        view
+    }
+
+    /// The left and right edge of everything `arrange` lays out, and the
+    /// first position the flash may take.
+    fn spans(side: &RightSide) -> Vec<(f32, f32)> {
+        let mut spans = side.extents.clone();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        spans
+    }
+
+    fn flash_width(fonts: &mut Fonts, theme: &Theme, scale: f32, flash: &str) -> f32 {
+        let mut view = mixed(flash, 0);
+        view.right.clear();
+        let side = arrange(fonts, theme, scale, &view, 100.0 * scale, 1.0e5).right;
+        side.lead.as_ref().map_or(0.0, text_width)
+    }
+
+    #[test]
+    fn should_keep_the_flash_and_the_right_side_apart_when_the_bar_is_any_width() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let (from, gap) = (100.0 * scale, 14.0 * scale);
+            for width in (40..=1200u32).step_by(29) {
+                let to = width as f32 - 12.0 * scale;
+                for flash in FLASHES {
+                    // Every mix for the flash that crowds, a few for the rest.
+                    let every = flash == FLASHES[1];
+                    for mix in (0..16).filter(|mix| every || [15, 3, 12].contains(mix)) {
+                        let view = mixed(flash, mix);
+                        let side = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+                        let spans = spans(&side);
+                        let at = format!("{flash:?} mix {mix} at {width}, {scale}");
+                        for (left, right) in &spans {
+                            assert!(*left >= from - 0.01, "{left} < {from}: {at}");
+                            assert!(*right <= to + 0.01, "{right} > {to}: {at}");
+                        }
+                        for pair in spans.windows(2) {
+                            assert!(pair[0].1 + gap - 0.01 <= pair[1].0, "{pair:?} touch: {at}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_keep_the_flash_whole_ahead_of_the_search_figure_and_icon_when_it_fits() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 2.0] {
+            let from = 100.0 * scale;
+            for flash in FLASHES {
+                let whole = flash_width(&mut fonts, &theme, scale, flash);
+                assert!(whole > 0.0);
+                for width in (40..=1200u32).step_by(31) {
+                    let to = width as f32 - 12.0 * scale;
+                    let mut view = mixed(flash, 0b1100);
+                    view.right = "/search".into();
+                    let side = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+                    let shown = side.lead.as_ref().map_or(0.0, text_width);
+                    if to - from >= whole {
+                        assert_eq!(shown, whole, "{flash:?} cut at {width}, {scale}");
+                    } else {
+                        assert!(
+                            shown <= (to - from).max(0.0),
+                            "{flash:?} at {width}, {scale}"
+                        );
+                        let others = side.icon.is_some() || side.figure.is_some();
+                        assert!(
+                            !others && side.text.is_none(),
+                            "{flash:?} at {width}, {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_drop_the_figure_then_the_icon_then_cut_the_search_when_a_flash_crowds_them() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let scale = 1.0;
+        let mut view = mixed(FLASHES[1], 0b1110);
+        view.right = "/a long search query that goes on and on".into();
+        let mut seen = Vec::new();
+        for to in (100..=900).step_by(3) {
+            let side = arrange(&mut fonts, &theme, scale, &view, 100.0, to as f32).right;
+            seen.push((
+                side.icon.is_some(),
+                side.figure.is_some(),
+                side.text.as_ref().map(|(block, _)| text_width(block)),
+            ));
+        }
+        for pair in seen.windows(2) {
+            assert!(pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1, "{pair:?}");
+        }
+        assert!(
+            seen.iter()
+                .any(|(icon, figure, text)| !icon && !figure && text.is_some()),
+            "the search is cut, not the icon kept, once the flash is up"
+        );
+    }
+
+    #[test]
+    fn should_share_room_between_the_flash_and_the_notice_when_both_are_long() {
+        let gap = 10.0;
+        assert_eq!(share_room(0.0, 50.0, 100.0, gap), (0.0, 50.0));
+        assert_eq!(share_room(0.0, 500.0, 100.0, gap), (0.0, 100.0));
+        assert_eq!(share_room(500.0, 0.0, 100.0, gap), (100.0, 0.0));
+        assert_eq!(share_room(30.0, 40.0, 100.0, gap), (30.0, 40.0), "both fit");
+        assert_eq!(
+            share_room(30.0, 500.0, 100.0, gap),
+            (30.0, 60.0),
+            "short flash"
+        );
+        assert_eq!(
+            share_room(500.0, 30.0, 100.0, gap),
+            (60.0, 30.0),
+            "short notice"
+        );
+        assert_eq!(
+            share_room(500.0, 500.0, 100.0, gap),
+            (45.0, 45.0),
+            "half each"
+        );
+        assert_eq!(share_room(500.0, 500.0, 5.0, gap), (0.0, 0.0), "no room");
+    }
+
+    #[test]
+    fn should_cut_both_with_ellipses_when_the_flash_and_notice_cannot_both_fit() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let mut view = mixed(FLASHES[2], 0b0001);
+        view.right.clear();
+        let notice = view.notice.as_ref().unwrap().text.clone();
+        let (from, to) = (100.0, 420.0);
+        let side = arrange(&mut fonts, &theme, 1.0, &view, from, to).right;
+        let lead = side.lead.expect("the flash keeps a part");
+        let (cut, _, _) = side.notice.expect("the notice keeps a part");
+        let whole = |text: &str, fonts: &mut Fonts| {
+            text_width(&shape(fonts, &theme, 1.0, text, TextStyle::mono(theme.ink)))
+        };
+        assert!(text_width(&lead) < whole(FLASHES[2], &mut fonts));
+        assert!(text_width(&cut) < whole(&notice, &mut fonts));
+        assert!(
+            text_width(&lead) > 40.0 && text_width(&cut) > 40.0,
+            "both readable"
+        );
+        assert!(lead.glyphs().count() > 3 && cut.glyphs().count() > 3);
+    }
+
+    #[test]
+    fn should_paint_nothing_of_the_flash_when_not_even_one_character_fits() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let mut view = mixed("Zoom 120%", 0);
+        view.right.clear();
+        for scale in [1.0, 2.0] {
+            let from = 100.0 * scale;
+            for room in [-5.0f32, 0.0, 1.0, 3.0] {
+                let side = arrange(&mut fonts, &theme, scale, &view, from, from + room).right;
+                assert!(side.lead.is_none(), "{room} at {scale}");
+            }
+            let side = arrange(&mut fonts, &theme, scale, &view, from, from + 60.0 * scale).right;
+            let lead = side.lead.expect("a few characters fit");
+            assert!(text_width(&lead) <= 60.0 * scale);
+        }
+    }
+
+    #[test]
+    fn should_move_nothing_when_a_short_flash_shows_in_a_wide_bar() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 2.0] {
+            let (from, to) = (100.0 * scale, 1200.0 * scale);
+            let mut view = mixed("", 0b1111);
+            let bare = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+            view.message = "Zoom 120%".into();
+            let with = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+            assert_eq!(with.icon.map(|i| i.1), bare.icon.map(|i| i.1));
+            assert_eq!(
+                with.figure.as_ref().map(|f| f.1),
+                bare.figure.as_ref().map(|f| f.1)
+            );
+            assert_eq!(
+                with.text.as_ref().map(|t| t.1),
+                bare.text.as_ref().map(|t| t.1)
+            );
+            assert_eq!(
+                with.notice.as_ref().map(|n| n.2),
+                bare.notice.as_ref().map(|n| n.2)
+            );
+            assert!(with.lead.is_some() && bare.lead.is_none());
+        }
+    }
+
+    #[test]
+    fn should_return_the_right_side_exactly_when_the_flash_expires() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let mut status = Status::default();
+        status.flash(FLASHES[1], 1000, 1600);
+        for scale in [1.0, 2.0] {
+            for width in (200..=1200u32).step_by(250) {
+                let mut view = mixed("", 0b1111);
+                let before = painted_with(&mut fonts, &theme, &view, width, scale);
+                view.message = status.current(1500).unwrap_or("").into();
+                assert_ne!(
+                    painted_with(&mut fonts, &theme, &view, width, scale),
+                    before
+                );
+                view.message = status.current(2600).unwrap_or("").into();
+                assert_eq!(
+                    painted_with(&mut fonts, &theme, &view, width, scale),
+                    before
+                );
+            }
+        }
+    }
+
+    fn painted_with(
+        fonts: &mut Fonts,
+        theme: &Theme,
+        view: &StatusView,
+        width: u32,
+        scale: f32,
+    ) -> Vec<u32> {
+        let mut pixels = vec![0u32; (width * 120) as usize];
+        paint(
+            &mut Canvas::new(&mut pixels, width, 120),
+            fonts,
+            theme,
+            scale,
+            view,
+        );
+        pixels
+    }
+
+    #[test]
+    fn should_never_paint_over_the_state_label_when_a_flash_shows() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut fonts = Fonts::new();
+            for scale in [1.0, 1.5, 2.0, 3.0] {
+                let mut bare = view(StateName::Page);
+                bare.message.clear();
+                bare.right.clear();
+                let tag = shape(
+                    &mut fonts,
+                    &theme,
+                    scale,
+                    "PAGE",
+                    TextStyle::mono(theme.muted).bold(),
+                );
+                let reach = (12.0 * scale + text_width(&tag) + 14.0 * scale).floor() as usize;
+                for width in (40..=1200u32).step_by(41) {
+                    let plain = painted_with(&mut fonts, &theme, &bare, width, scale);
+                    for mix in [0b1111, 0b0001] {
+                        let full =
+                            painted_with(&mut fonts, &theme, &mixed(FLASHES[1], mix), width, scale);
+                        for (row, (a, b)) in plain
+                            .chunks(width as usize)
+                            .zip(full.chunks(width as usize))
+                            .enumerate()
+                        {
+                            let reach = reach.min(width as usize);
+                            assert_eq!(a[..reach], b[..reach], "row {row}, {width}, {scale}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_paint_only_inside_the_laid_out_extents_when_a_flash_shows() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut fonts = Fonts::new();
+            for scale in [1.0, 2.0] {
+                let (pad, size) = (12.0 * scale, font_size(&theme) * scale);
+                let tag = shape(
+                    &mut fonts,
+                    &theme,
+                    scale,
+                    "PAGE",
+                    TextStyle::mono(theme.muted).bold(),
+                );
+                let from = pad + text_width(&tag) + 14.0 * scale;
+                let margin = (size * 0.3).ceil() as i32;
+                let inset = (scale * 2.0).ceil() as u32;
+                for width in (60..=900u32).step_by(53) {
+                    let view = mixed(FLASHES[1], 0b1111);
+                    let side =
+                        arrange(&mut fonts, &theme, scale, &view, from, width as f32 - pad).right;
+                    let bare = painted_with(
+                        &mut fonts,
+                        &theme,
+                        &StatusView {
+                            message: String::new(),
+                            right: String::new(),
+                            notice: None,
+                            progress: None,
+                            input: None,
+                            ..view.clone()
+                        },
+                        width,
+                        scale,
+                    );
+                    let full = painted_with(&mut fonts, &theme, &view, width, scale);
+                    let rows = full.len() / width as usize;
+                    for row in (rows as u32 - 3 * inset - 1)..rows as u32 {
+                        for col in from.ceil() as u32..width {
+                            let at = (row * width + col) as usize;
+                            if full[at] == bare[at] {
+                                continue;
+                            }
+                            let inside = side.extents.iter().any(|(l, r)| {
+                                (col as i32) >= (*l as i32 - margin)
+                                    && (col as i32) <= (*r as i32 + margin)
+                            });
+                            assert!(
+                                inside,
+                                "col {col} row {row} outside extents at {width}, {scale}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_stay_inside_the_room_when_the_flash_is_hostile() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let hostile = [
+            "line one\nline two\r\nthree".to_string(),
+            "tab\there \u{1b}[31mred\u{7} bell \u{0} nul".to_string(),
+            "\u{2028}\u{2029}\u{85}".repeat(50),
+            "日本語のメッセージ".repeat(60),
+            "e\u{301}".repeat(400),
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}".repeat(80),
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc ".repeat(80),
+            format!("a{}", "\u{301}".repeat(50_000)),
+            "\u{200b}".repeat(50_000),
+            "x".repeat(2_000_000),
+        ];
+        for flash in &hostile {
+            for scale in [1.0, 2.0] {
+                let (from, to) = (100.0 * scale, 400.0 * scale);
+                let mut view = mixed("", 0b1111);
+                view.message = flash.clone();
+                let side = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+                let shown = side.lead.as_ref().map_or(0.0, text_width);
+                assert!(
+                    shown <= to - from,
+                    "{} chars at {scale}",
+                    flash.chars().count()
+                );
+                if let Some(lead) = &side.lead {
+                    assert!(lead.line_count() <= 1);
+                }
+                let mut pixels = vec![0u32; 400 * 80];
+                paint(
+                    &mut Canvas::new(&mut pixels, 400, 80),
+                    &mut fonts,
+                    &theme,
+                    scale,
+                    &view,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_keep_a_prompt_apart_from_the_right_side_when_it_is_long() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 2.0] {
+            let (from, gap) = (100.0 * scale, 14.0 * scale);
+            for width in (40..=900u32).step_by(37) {
+                for typed in ["", "wq", "e a very long command that is typed out in full"] {
+                    let mut view = mixed("", 0b1111);
+                    view.prompt = Some(Prompt {
+                        sigil: ':',
+                        text: typed.into(),
+                        placeholder: "command",
+                    });
+                    let to = width as f32 - 12.0 * scale;
+                    let arranged = arrange(&mut fonts, &theme, scale, &view, from, to);
+                    let spans = spans(&arranged.right);
+                    for pair in spans.windows(2) {
+                        assert!(pair[0].1 + gap - 0.01 <= pair[1].0, "{pair:?} at {width}");
+                    }
+                    for (left, right) in &spans {
+                        assert!(*left >= from - 0.01 && *right <= to + 0.01, "{width}");
+                    }
+                    let shown = arranged.right.lead.as_ref().map_or(0.0, text_width);
+                    assert!(shown <= arranged.right.lead_room + 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_show_the_flash_before_any_search_or_notice_when_the_room_is_tiny() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 2.0] {
+            let view = mixed("Zoom 120%", 0b1111);
+            for room in (0..=600).step_by(2) {
+                let (from, to) = (100.0 * scale, 100.0 * scale + room as f32);
+                let side = arrange(&mut fonts, &theme, scale, &view, from, to).right;
+                if side.text.is_some() || side.notice.is_some() {
+                    assert!(side.lead.is_some(), "room {room} at {scale}");
+                }
+            }
+        }
     }
 }
