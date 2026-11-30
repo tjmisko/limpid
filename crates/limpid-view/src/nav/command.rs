@@ -141,100 +141,194 @@ fn buffer_target(argument: &str) -> BufferTarget {
     }
 }
 
-/// Split `name` into the command word (with a trailing `!` kept) and the rest.
-/// `b#` and `b3` have no space, as in vim.
-fn split_command(name: &str) -> (&str, &str) {
-    let word_end = name
+/// Every command, as the names completion offers and the abbreviations it does
+/// not. The first name is the one [`parse`] matches on, so a command that is
+/// not listed here cannot be run either.
+const COMMANDS: &[(&[&str], &[&str])] = &[
+    (&["quit"], &["q"]),
+    (&["write"], &["w"]),
+    (&["wq", "xit", "exit"], &["x"]),
+    (&["export"], &[]),
+    (&["open"], &[]),
+    (&["recent"], &[]),
+    (&["edit"], &["e"]),
+    (&["buffer"], &["b"]),
+    (&["bnext"], &["bn"]),
+    (&["bprevious", "bNext"], &["bp", "bN"]),
+    (&["bfirst", "brewind"], &["bf", "br"]),
+    (&["blast"], &["bl"]),
+    (&["bdelete"], &["bd"]),
+    (&["ls", "buffers", "files"], &[]),
+    (&["jumps"], &["ju"]),
+    (&["clearjumps"], &["cle"]),
+    (&["args"], &["ar"]),
+    (&["next"], &["n"]),
+    (&["previous", "Next"], &["prev", "N"]),
+    (&["first", "rewind"], &["fir", "rew"]),
+    (&["last"], &["la"]),
+    (&["argadd"], &["arga"]),
+    (&["argdelete"], &["argd"]),
+    (&["qall", "quitall"], &["qa", "quita"]),
+    (&["wall"], &["wa"]),
+    (&["wqall", "xall"], &["wqa", "xa"]),
+    (&["cd", "chdir", "lcd", "lchdir"], &["chd", "lch"]),
+    (&["pwd"], &["pw"]),
+];
+
+/// The command names completion offers.
+pub fn command_names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().flat_map(|(names, _)| names.iter().copied())
+}
+
+/// The name [`parse`] knows a command by.
+fn canonical_name(word: &str) -> Option<&'static str> {
+    COMMANDS
+        .iter()
+        .find(|(names, short)| names.contains(&word) || short.contains(&word))
+        .map(|(names, _)| names[0])
+}
+
+/// Where the command starts: after leading space and colons.
+fn command_start(line: &str) -> usize {
+    let name = line.trim_start().trim_start_matches(':').trim_start();
+    line.len() - name.len()
+}
+
+/// Where the command word of `name` ends, a trailing `!` included.
+fn word_end(name: &str) -> usize {
+    let end = name
         .char_indices()
         .find(|(_, character)| !character.is_ascii_alphabetic())
         .map_or(name.len(), |(at, _)| at);
-    let word_end = if name[word_end..].starts_with('!') {
-        word_end + 1
+    if name[end..].starts_with('!') {
+        end + 1
     } else {
-        word_end
-    };
-    (&name[..word_end], name[word_end..].trim())
+        end
+    }
 }
 
-/// The buffer commands, which take arguments.
-fn parse_buffer_command(name: &str) -> Option<Command> {
+/// Split `name` into the command word (with a trailing `!` kept) and the rest.
+/// `b#` and `b3` have no space, as in vim.
+fn split_command(name: &str) -> (&str, &str) {
+    let end = word_end(name);
+    (&name[..end], name[end..].trim())
+}
+
+fn parse_named(name: &str) -> Option<Command> {
     let (word, argument) = split_command(name);
-    let go = |target| Some(Command::Buffer(BufferCommand::Go(target)));
+    let (stem, bang) = match word.strip_suffix('!') {
+        Some(stem) => (stem, true),
+        None => (word, false),
+    };
     let no_argument = argument.is_empty();
-    match word {
-        "e" | "edit" if argument == "#" => go(BufferTarget::Alternate),
-        "e" | "edit" if !no_argument => {
-            Some(Command::Buffer(BufferCommand::Edit(argument.to_owned())))
-        }
-        "b" | "buffer" if !no_argument => go(buffer_target(argument)),
-        "bn" | "bnext" if no_argument => go(BufferTarget::Next),
-        "bp" | "bprevious" | "bN" | "bNext" if no_argument => go(BufferTarget::Previous),
-        "bf" | "bfirst" | "br" | "brewind" if no_argument => go(BufferTarget::First),
-        "bl" | "blast" if no_argument => go(BufferTarget::Last),
-        "bd" | "bdelete" | "bd!" | "bdelete!" => Some(Command::Buffer(BufferCommand::Delete {
+    let target = |target| Command::Buffer(BufferCommand::Go(target));
+    let list = |kind| Command::Buffer(BufferCommand::List(kind));
+    let arg = |motion| Command::Buffer(BufferCommand::Arg(motion));
+    let path = || argument.to_owned();
+    let command = match (canonical_name(stem)?, bang) {
+        ("bdelete", force) => Command::Buffer(BufferCommand::Delete {
             target: (!no_argument).then(|| buffer_target(argument)),
-            force: word.ends_with('!'),
-        })),
-        "ls" | "buffers" | "files" if no_argument => {
-            Some(Command::Buffer(BufferCommand::List(ListKind::Buffers)))
-        }
-        "ju" | "jumps" if no_argument => {
-            Some(Command::Buffer(BufferCommand::List(ListKind::Jumps)))
-        }
-        "cle" | "clearjumps" if no_argument => Some(Command::Buffer(BufferCommand::ClearJumps)),
-        "ar" | "args" if no_argument => Some(Command::Buffer(BufferCommand::List(ListKind::Args))),
-        "n" | "next" if no_argument => Some(Command::Buffer(BufferCommand::Arg(ArgMove::Next))),
-        "N" | "Next" | "prev" | "previous" if no_argument => {
-            Some(Command::Buffer(BufferCommand::Arg(ArgMove::Previous)))
-        }
-        "fir" | "first" | "rew" | "rewind" if no_argument => {
-            Some(Command::Buffer(BufferCommand::Arg(ArgMove::First)))
-        }
-        "la" | "last" if no_argument => Some(Command::Buffer(BufferCommand::Arg(ArgMove::Last))),
-        "arga" | "argadd" if !no_argument => {
-            Some(Command::Buffer(BufferCommand::ArgAdd(argument.to_owned())))
-        }
-        "argd" | "argdelete" if !no_argument => Some(Command::Buffer(BufferCommand::ArgDelete(
-            argument.to_owned(),
-        ))),
-        "qa" | "qall" | "quita" | "quitall" if no_argument => {
-            Some(Command::Buffer(BufferCommand::QuitAll { force: false }))
-        }
-        "qa!" | "qall!" | "quita!" | "quitall!" if no_argument => {
-            Some(Command::Buffer(BufferCommand::QuitAll { force: true }))
-        }
-        "wa" | "wall" if no_argument => Some(Command::Buffer(BufferCommand::WriteAll)),
-        "cd" | "chd" | "chdir" | "lcd" | "lch" | "lchdir" => Some(Command::Buffer(
-            BufferCommand::Cd((!no_argument).then(|| argument.to_owned())),
-        )),
-        "pw" | "pwd" if no_argument => Some(Command::Buffer(BufferCommand::Pwd)),
-        "wqa" | "wqall" | "xa" | "xall" if no_argument => {
-            Some(Command::Buffer(BufferCommand::WriteQuitAll))
-        }
-        _ => None,
-    }
+            force,
+        }),
+        ("cd", false) => Command::Buffer(BufferCommand::Cd((!no_argument).then(path))),
+        ("edit", false) if argument == "#" => target(BufferTarget::Alternate),
+        ("edit", false) if !no_argument => Command::Buffer(BufferCommand::Edit(path())),
+        ("argadd", false) if !no_argument => Command::Buffer(BufferCommand::ArgAdd(path())),
+        ("argdelete", false) if !no_argument => Command::Buffer(BufferCommand::ArgDelete(path())),
+        ("buffer", false) if !no_argument => target(buffer_target(argument)),
+        // Everything below takes no argument.
+        _ if !no_argument => return None,
+        ("quit", false) => Command::Quit,
+        ("quit", true) => Command::QuitForce,
+        ("wq", force) => Command::WriteQuit { force },
+        ("qall", force) => Command::Buffer(BufferCommand::QuitAll { force }),
+        (_, true) => return None,
+        ("write", _) => Command::Write,
+        ("export", _) => Command::Export,
+        ("open", _) => Command::Open,
+        ("recent", _) => Command::Recent,
+        ("bnext", _) => target(BufferTarget::Next),
+        ("bprevious", _) => target(BufferTarget::Previous),
+        ("bfirst", _) => target(BufferTarget::First),
+        ("blast", _) => target(BufferTarget::Last),
+        ("ls", _) => list(ListKind::Buffers),
+        ("jumps", _) => list(ListKind::Jumps),
+        ("clearjumps", _) => Command::Buffer(BufferCommand::ClearJumps),
+        ("args", _) => list(ListKind::Args),
+        ("next", _) => arg(ArgMove::Next),
+        ("previous", _) => arg(ArgMove::Previous),
+        ("first", _) => arg(ArgMove::First),
+        ("last", _) => arg(ArgMove::Last),
+        ("wall", _) => Command::Buffer(BufferCommand::WriteAll),
+        ("wqall", _) => Command::Buffer(BufferCommand::WriteQuitAll),
+        ("pwd", _) => Command::Buffer(BufferCommand::Pwd),
+        _ => return None,
+    };
+    Some(command)
 }
 
 /// Parse a command line. Leading colons and surrounding space are ignored.
 pub fn parse(line: &str) -> Command {
-    let name = line.trim().trim_start_matches(':').trim();
+    let name = line[command_start(line)..].trim_end();
+    if name.is_empty() {
+        return Command::Empty;
+    }
     if let Some(command) = name.strip_prefix('!') {
         return Command::Shell(command.trim().to_owned());
     }
-    if let Some(command) = parse_buffer_command(name) {
-        return command;
+    parse_named(name).unwrap_or_else(|| Command::Unknown(name.to_owned()))
+}
+
+/// What a command's path argument names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// `:e`, `:argadd`, `:argdelete`
+    File,
+    /// `:cd`
+    Directory,
+}
+
+/// What the end of a command line, where the cursor is, belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineContext {
+    /// The command word, from byte `start`.
+    Name { start: usize },
+    /// A path argument, from byte `start`.
+    Path { start: usize, kind: PathKind },
+    /// Anything else: a shell command, a buffer name.
+    Other,
+}
+
+pub fn line_context(line: &str) -> LineContext {
+    let name_start = command_start(line);
+    let name = &line[name_start..];
+    let end = word_end(name);
+    let word = &name[..end];
+    if end == name.len() && !word.ends_with('!') {
+        return LineContext::Name { start: name_start };
     }
-    match name {
-        "" => Command::Empty,
-        "q" | "quit" => Command::Quit,
-        "q!" | "quit!" => Command::QuitForce,
-        "w" | "write" => Command::Write,
-        "export" => Command::Export,
-        "open" => Command::Open,
-        "recent" => Command::Recent,
-        "wq" | "x" | "xit" | "exit" => Command::WriteQuit { force: false },
-        "wq!" | "x!" | "xit!" | "exit!" => Command::WriteQuit { force: true },
-        other => Command::Unknown(other.to_owned()),
+    // `parse` itself says which commands take a path.
+    let Some((kind, _)) = path_argument(&format!("{word} x")) else {
+        return LineContext::Other;
+    };
+    let argument = name[end..].trim_start();
+    LineContext::Path {
+        start: line.len() - argument.len(),
+        kind,
+    }
+}
+
+/// The path `line` names when run, as [`parse`] reads it.
+pub fn path_argument(line: &str) -> Option<(PathKind, String)> {
+    let Command::Buffer(command) = parse(line) else {
+        return None;
+    };
+    match command {
+        BufferCommand::Edit(path)
+        | BufferCommand::ArgAdd(path)
+        | BufferCommand::ArgDelete(path) => Some((PathKind::File, path)),
+        BufferCommand::Cd(Some(path)) => Some((PathKind::Directory, path)),
+        _ => None,
     }
 }
 
@@ -260,6 +354,12 @@ impl LineEditor {
 
     pub fn clear(&mut self) {
         self.text.clear();
+    }
+
+    /// Replace the whole line, as completion does.
+    pub fn set_text(&mut self, text: &str) {
+        self.clear();
+        self.insert(text);
     }
 
     /// Append typed characters. Control characters and newlines are dropped.
@@ -353,6 +453,25 @@ pub fn shell_block(markdown: &str) -> Option<String> {
     (!command.is_empty()).then_some(command)
 }
 
+/// Where the `:` bar goes; `None` when the canvas is too small for one.
+pub(super) fn bar_rect(canvas: &Canvas, scale: f32, reserved: f32) -> Option<Rect> {
+    let (width, total) = (canvas.width() as f32, canvas.height() as f32 - reserved);
+    let (inset, gap) = (22.0 * scale, 18.0 * scale);
+    let height = bar_text_size(scale) * 1.4 + 2.0 * BAR_PAD_Y * scale;
+    let bar_width = width - 2.0 * inset;
+    if bar_width < 4.0 * BAR_PAD_X * scale || total < height + gap {
+        return None;
+    }
+    Some(Rect::new(inset, total - gap - height, bar_width, height))
+}
+
+pub(super) const BAR_PAD_X: f32 = 12.0;
+const BAR_PAD_Y: f32 = 8.0;
+
+pub(super) fn bar_text_size(scale: f32) -> f32 {
+    (14.0 * scale).round().max(8.0)
+}
+
 /// The `:` bar along the bottom, above the bottom `reserved` pixels that
 /// belong to the status bar: a teal `:` already typed, then the line, on the
 /// surface colour inside a teal border.
@@ -364,20 +483,11 @@ pub fn paint_bar(
     reserved: f32,
     text: &str,
 ) {
-    let (width, total) = (canvas.width() as f32, canvas.height() as f32 - reserved);
-    let size = (14.0 * scale).round().max(8.0);
-    let (inset, pad_x, pad_y) = (22.0 * scale, 12.0 * scale, 8.0 * scale);
-    let bar_height = size * 1.4 + 2.0 * pad_y;
-    let bar_width = width - 2.0 * inset;
-    if bar_width < 4.0 * pad_x || total < bar_height + 18.0 * scale {
+    let Some(rect) = bar_rect(canvas, scale, reserved) else {
         return;
-    }
-    let rect = Rect::new(
-        inset,
-        total - 18.0 * scale - bar_height,
-        bar_width,
-        bar_height,
-    );
+    };
+    let size = bar_text_size(scale);
+    let (pad_x, pad_y) = (BAR_PAD_X * scale, BAR_PAD_Y * scale);
     let radius = 7.0 * scale;
     canvas.fill_rounded_rect(rect, radius, theme.surface);
     canvas.stroke_rounded_rect(rect, radius, scale.round().max(1.0), theme.teal);
@@ -407,7 +517,7 @@ pub fn paint_bar(
     );
 }
 
-fn extent(block: &TextBlock) -> f32 {
+pub(super) fn extent(block: &TextBlock) -> f32 {
     block
         .glyphs()
         .map(|glyph| glyph.x + glyph.width)
@@ -443,6 +553,68 @@ mod tests {
         assert_eq!(parse("pw"), Command::Buffer(BufferCommand::Pwd));
         assert_eq!(parse("pwd x"), Command::Unknown("pwd x".into()));
         assert_eq!(parse("cdx"), Command::Unknown("cdx".into()));
+    }
+
+    #[test]
+    fn should_run_every_command_name_that_completion_offers() {
+        for name in command_names() {
+            let known = |line: &str| !matches!(parse(line), Command::Unknown(_));
+            assert!(known(name) || known(&format!("{name} x")), "{name}");
+        }
+    }
+
+    #[test]
+    fn should_know_each_name_only_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (names, short) in COMMANDS {
+            for name in names.iter().chain(short.iter()) {
+                assert!(seen.insert(*name), "{name} is listed twice");
+            }
+        }
+    }
+
+    #[test]
+    fn should_say_where_the_path_starts_for_every_alias_that_takes_one() {
+        for word in ["e", "edit", "arga", "argadd", "argd", "argdelete"] {
+            for (gap, text) in [(" ", "a b"), ("  ", "./x"), (" ", "")] {
+                assert_eq!(
+                    line_context(&format!("{word}{gap}{text}")),
+                    LineContext::Path {
+                        start: word.len() + gap.len(),
+                        kind: PathKind::File
+                    },
+                    "{word}{gap}{text}"
+                );
+            }
+        }
+        for word in ["cd", "chd", "chdir", "lcd", "lch", "lchdir"] {
+            assert_eq!(
+                line_context(&format!(": {word} x")),
+                LineContext::Path {
+                    start: word.len() + 3,
+                    kind: PathKind::Directory
+                }
+            );
+        }
+        assert_eq!(
+            line_context("cd.."),
+            LineContext::Path {
+                start: 2,
+                kind: PathKind::Directory
+            }
+        );
+    }
+
+    #[test]
+    fn should_tell_the_command_word_from_everything_that_is_not_completed() {
+        assert_eq!(line_context(""), LineContext::Name { start: 0 });
+        assert_eq!(line_context(" :arg"), LineContext::Name { start: 2 });
+        for line in [
+            "!ls", "! ls a", "b no", "b#", "q!", "e! x", "cd! x", "q x", "w ", "nope x", "#x",
+            "\u{e9} x", "bd 2",
+        ] {
+            assert_eq!(line_context(line), LineContext::Other, "{line}");
+        }
     }
 
     #[test]
