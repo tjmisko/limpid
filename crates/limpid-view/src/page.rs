@@ -689,8 +689,11 @@ impl DocPage {
 
     /// A wheel turn of `lines`, positive for a scroll down.
     fn wheel(&mut self, lines: f32) -> bool {
-        let line = self.theme.font_size * self.theme.line_height * self.scale;
-        self.scroll_by(lines * line * WHEEL_LINES)
+        self.scroll_by(lines * self.line_height() * WHEEL_LINES)
+    }
+
+    fn line_height(&self) -> f32 {
+        self.theme.font_size * self.theme.line_height * self.scale
     }
 
     /// Scroll the viewport by `dy` device pixels, then move focus to a visible
@@ -3131,6 +3134,148 @@ mod tests {
             page.pointer(PointerEvent::Wheel { lines: -3.0 });
         }
         assert!(page.scroll() < after_down, "the wheel scrolled back up");
+    }
+
+    /// The page scrolled to the top with the pointer over the middle of the
+    /// block at `path` (child indices from a top-level block).
+    fn hover_block(page: &mut DocPage, top: usize, path: &[usize]) {
+        let layout = page.layout().unwrap();
+        let mut block = &layout.blocks[top];
+        for at in path {
+            block = &block.children()[*at];
+        }
+        let x = layout.column_x + block.rect.x + block.rect.w / 2.0;
+        let y = block.rect.y + block.rect.h / 2.0 - page.scroll();
+        page.pointer(PointerEvent::Moved { x, y });
+    }
+
+    fn wide_code() -> String {
+        format!("intro\n\n```\n{}\n```\n", "w".repeat(400))
+    }
+
+    #[test]
+    fn should_scroll_code_sideways_when_the_trackpad_scrolls_sideways_over_it() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 1, &[]);
+        assert!(page.pointer(PointerEvent::HScroll { dx: 100.0 }));
+        let layout = page.layout().unwrap();
+        assert_eq!(layout.blocks[1].scroll_x(), Some(100.0));
+        assert_eq!(page.scroll(), 0.0, "the page does not move");
+        assert!(page.pointer(PointerEvent::HScroll { dx: -40.0 }));
+        assert_eq!(page.layout().unwrap().blocks[1].scroll_x(), Some(60.0));
+    }
+
+    #[test]
+    fn should_scroll_code_sideways_when_the_wheel_turns_sideways_over_it() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 1, &[]);
+        assert!(page.pointer(PointerEvent::HWheel { columns: 1.0 }));
+        assert!(page.layout().unwrap().blocks[1].scroll_x().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn should_not_scroll_sideways_when_the_pointer_is_not_over_a_wide_block() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 0, &[]);
+        assert!(!page.pointer(PointerEvent::HScroll { dx: 100.0 }));
+        assert_eq!(page.layout().unwrap().blocks[1].scroll_x(), Some(0.0));
+    }
+
+    #[test]
+    fn should_not_scroll_sideways_when_the_pointer_has_not_moved_yet() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        page.pointer(PointerEvent::HScroll { dx: 100.0 });
+        assert_eq!(page.layout().unwrap().blocks[1].scroll_x(), Some(0.0));
+    }
+
+    #[test]
+    fn should_stop_exactly_at_the_end_when_scrolling_far_past_the_longest_line() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 1, &[]);
+        page.pointer(PointerEvent::HScroll { dx: 1e7 });
+        let block = &page.layout().unwrap().blocks[1];
+        let crate::layout::Content::Code {
+            text_width,
+            gutter,
+            border,
+            ..
+        } = &block.content
+        else {
+            panic!("not code");
+        };
+        let visible = block.rect.w - 2.0 * border - 2.0 * gutter;
+        assert_eq!(block.scroll_x(), Some(text_width - visible));
+        assert!(
+            !page.pointer(PointerEvent::HScroll { dx: 1.0 }),
+            "no further"
+        );
+    }
+
+    #[test]
+    fn should_still_scroll_the_page_when_the_wheel_turns_vertically_over_wide_code() {
+        let source = format!("{}{}", wide_code(), numbered(80));
+        let mut page = chrome_page(&source);
+        paint(&mut page, 800, 300, 1.0);
+        hover_block(&mut page, 1, &[]);
+        assert!(page.pointer(PointerEvent::Wheel { lines: 3.0 }));
+        assert!(page.scroll() > 0.0);
+        assert_eq!(page.layout().unwrap().blocks[1].scroll_x(), Some(0.0));
+    }
+
+    #[test]
+    fn should_scroll_code_sideways_when_it_is_nested_in_a_list() {
+        let source = format!("- item\n\n  ```\n  {}\n  ```\n", "w".repeat(400));
+        let mut page = chrome_page(&source);
+        paint(&mut page, 800, 600, 1.0);
+        fn find(block: &crate::layout::LaidBlock) -> Option<Vec<usize>> {
+            if block.scroll_x().is_some() {
+                return Some(Vec::new());
+            }
+            block.children().iter().enumerate().find_map(|(at, child)| {
+                let mut path = find(child)?;
+                path.insert(0, at);
+                Some(path)
+            })
+        }
+        let path = find(&page.layout().unwrap().blocks[0]).expect("a wide block in the list");
+        assert!(!path.is_empty(), "the block is nested");
+        hover_block(&mut page, 0, &path);
+        assert!(page.pointer(PointerEvent::HScroll { dx: 50.0 }));
+        let mut block = &page.layout().unwrap().blocks[0];
+        for at in &path {
+            block = &block.children()[*at];
+        }
+        assert_eq!(block.scroll_x(), Some(50.0));
+    }
+
+    #[test]
+    fn should_scroll_a_wide_table_sideways_when_the_trackpad_scrolls_over_it() {
+        let source = format!("| a | b |\n|---|---|\n| {} | x |\n", "w".repeat(400));
+        let mut page = chrome_page(&source);
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 0, &[]);
+        assert!(page.pointer(PointerEvent::HScroll { dx: 30.0 }));
+        assert_eq!(page.layout().unwrap().blocks[0].scroll_x(), Some(30.0));
+    }
+
+    #[test]
+    fn should_keep_the_offset_within_bounds_when_zooming_a_scrolled_block() {
+        let mut page = chrome_page(&wide_code());
+        paint(&mut page, 800, 600, 1.0);
+        hover_block(&mut page, 1, &[]);
+        page.pointer(PointerEvent::HScroll { dx: 1e7 });
+        for key in ["+", "+", "+", "-"] {
+            press(&mut page, key);
+            paint(&mut page, 800, 600, 1.0);
+            let block = &page.layout().unwrap().blocks[1];
+            let at = block.scroll_x().unwrap_or(0.0);
+            assert!((0.0..=block.max_scroll_x()).contains(&at), "{at}");
+        }
     }
 
     #[test]

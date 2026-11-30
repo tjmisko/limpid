@@ -190,8 +190,10 @@ limpid window. `/` searches; `n` and `N` center the current
 match like Vim's `nzz`. `v` and `y` select and copy, `Y` copies the page,
 `t` or `F1` toggles the contents rail, `r` reloads, and `+`, `-` and `0` zoom.
 `gf` opens the file a block (or the visual selection) names: Markdown opens as a buffer, anything else runs `[view] open_command`, and several matches show a picker.
-`h` and `l` scroll a focused table or code block sideways. Every key can be
-remapped under `[view.keys]`.
+`h` / `l` (or Left / Right) scroll the focused table or code block sideways, or
+the first wide one in view when the focus is elsewhere. With the mouse, a
+sideways trackpad swipe or Shift plus the wheel over a wide block scrolls it;
+the edge that hides text fades. Every key can be remapped under `[view.keys]`.
 
 `yy` copies a block, `yG` copies from the cursor to the end, and `yas` / `yis`
 copy the section with / without its heading. Copies include your replies and

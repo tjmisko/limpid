@@ -424,7 +424,10 @@ impl DocPage {
                 self.mouse.gesture = None;
                 false
             }
-            PointerEvent::Wheel { .. } | PointerEvent::Scroll { .. } => false,
+            PointerEvent::Wheel { .. }
+            | PointerEvent::Scroll { .. }
+            | PointerEvent::HWheel { .. }
+            | PointerEvent::HScroll { .. } => false,
         }
     }
 
@@ -612,9 +615,6 @@ impl DocPage {
                     state: ElementState::Released,
                     ..
                 } => return switched,
-                PointerEvent::Wheel { .. } | PointerEvent::Scroll { .. } => {
-                    return switched;
-                }
                 _ => return switched,
             }
         }
@@ -636,6 +636,14 @@ impl DocPage {
                 self.mouse.last_click = None;
                 let changed = self.scroll_by(dy);
                 self.move_mouse() || changed
+            }
+            PointerEvent::HWheel { columns } => {
+                self.mouse.last_click = None;
+                self.scroll_sideways(columns * self.line_height() * WHEEL_LINES)
+            }
+            PointerEvent::HScroll { dx } => {
+                self.mouse.last_click = None;
+                self.scroll_sideways(dx)
             }
             PointerEvent::Button {
                 button: MouseButton::Left,
@@ -756,6 +764,26 @@ impl DocPage {
         self.nav
             .copy_at(src, now_ms, &mut env, &mut *self.mouse_clipboard);
         true
+    }
+
+    /// Scroll the wide code block or table under the pointer sideways by `dx`
+    /// device pixels, positive to reveal what is to the right. Does nothing
+    /// when the pointer is not over one: the page itself never moves sideways.
+    pub(super) fn scroll_sideways(&mut self, dx: f32) -> bool {
+        let Some((x, y)) = self.mouse.position else {
+            return false;
+        };
+        if y < 0.0 || y >= self.viewport_height {
+            return false;
+        }
+        let scroll = self.scroll;
+        let Some(layout) = self.layout.as_mut() else {
+            return false;
+        };
+        let (x, y) = (x - layout.column_x, y + scroll);
+        layout
+            .scroller_at(x, y)
+            .is_some_and(|block| block.scroll_by_x(dx))
     }
 
     pub(super) fn move_mouse(&mut self) -> bool {

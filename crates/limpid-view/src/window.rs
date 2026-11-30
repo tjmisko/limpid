@@ -181,6 +181,12 @@ pub enum PointerEvent {
     Wheel { lines: f32 },
     /// A trackpad scroll of `dy` device pixels, positive for a scroll down.
     Scroll { dy: f32 },
+    /// A sideways wheel turn of `columns`, positive to reveal what is to the
+    /// right.
+    HWheel { columns: f32 },
+    /// A sideways trackpad scroll of `dx` device pixels, positive to reveal
+    /// what is to the right.
+    HScroll { dx: f32 },
     /// A button was pressed or released.
     Button {
         button: MouseButton,
@@ -191,14 +197,31 @@ pub enum PointerEvent {
 }
 
 impl PointerEvent {
-    fn from_scroll_delta(delta: MouseScrollDelta) -> Self {
-        // Winit deltas describe content motion (positive moves content down),
-        // while pages use viewport motion (positive reveals content below).
+    /// The event for a scroll `delta`, locked to its dominant axis so that a
+    /// slightly slanted trackpad swipe does not move the other way. With
+    /// `shift` held, a vertical turn scrolls sideways.
+    fn from_scroll(delta: MouseScrollDelta, shift: bool) -> Self {
+        // Winit deltas describe content motion (positive moves content down
+        // or right), while pages use viewport motion (positive reveals content
+        // below or to the right).
+        let (x, y) = match delta {
+            MouseScrollDelta::LineDelta(x, y) => (-x, -y),
+            MouseScrollDelta::PixelDelta(position) => (-position.x as f32, -position.y as f32),
+        };
+        let (sideways, down) = if shift {
+            (if y.abs() >= x.abs() { y } else { x }, 0.0)
+        } else {
+            (x, y)
+        };
+        if sideways.abs() <= down.abs() || sideways == 0.0 {
+            return match delta {
+                MouseScrollDelta::LineDelta(..) => Self::Wheel { lines: y },
+                MouseScrollDelta::PixelDelta(_) => Self::Scroll { dy: y },
+            };
+        }
         match delta {
-            MouseScrollDelta::LineDelta(_, lines) => Self::Wheel { lines: -lines },
-            MouseScrollDelta::PixelDelta(position) => Self::Scroll {
-                dy: -position.y as f32,
-            },
+            MouseScrollDelta::LineDelta(..) => Self::HWheel { columns: sideways },
+            MouseScrollDelta::PixelDelta(_) => Self::HScroll { dx: sideways },
         }
     }
 }
@@ -268,6 +291,8 @@ struct OpenWindow {
     redraw_queued: bool,
     /// The title last given to the window.
     title: String,
+    /// Whether shift is held, which turns the wheel sideways.
+    shift: bool,
 }
 
 impl OpenWindow {
@@ -504,6 +529,7 @@ impl App {
                 .with_working_dir(dir),
             redraw_queued: false,
             title,
+            shift: false,
         };
         open.request_redraw();
         self.windows.insert(window.id(), open);
@@ -800,6 +826,7 @@ impl App {
                 open.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
+                open.shift = modifiers.state().shift_key();
                 open.buffers.modifiers_changed(modifiers.state());
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -825,7 +852,7 @@ impl App {
                 open.window.set_cursor(icon);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let event = PointerEvent::from_scroll_delta(delta);
+                let event = PointerEvent::from_scroll(delta, open.shift);
                 if open.page().pointer(event) {
                     open.request_redraw();
                 }
@@ -880,14 +907,14 @@ mod tests {
         render(&mut page, 400, 300, 1.0).unwrap();
         assert_eq!(page.scroll(), 0.0);
 
-        page.pointer(PointerEvent::from_scroll_delta(down));
+        page.pointer(PointerEvent::from_scroll(down, false));
         render(&mut page, 400, 300, 1.0).unwrap();
         assert!(page.scroll() > 0.0, "scroll down must reveal later content");
         if let MouseScrollDelta::PixelDelta(position) = down {
             assert_eq!(page.scroll(), -position.y as f32);
         }
 
-        page.pointer(PointerEvent::from_scroll_delta(up));
+        page.pointer(PointerEvent::from_scroll(up, false));
         render(&mut page, 400, 300, 1.0).unwrap();
         assert_eq!(page.scroll(), 0.0, "scroll up must return to the top");
     }
@@ -905,6 +932,46 @@ mod tests {
         assert_scroll_direction(
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(12.0, -37.5)),
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(-12.0, 37.5)),
+        );
+    }
+
+    #[test]
+    fn should_scroll_sideways_when_the_trackpad_moves_mostly_sideways() {
+        let swipe = MouseScrollDelta::PixelDelta(PhysicalPosition::new(-40.0, -3.0));
+        assert_eq!(
+            PointerEvent::from_scroll(swipe, false),
+            PointerEvent::HScroll { dx: 40.0 }
+        );
+    }
+
+    #[test]
+    fn should_ignore_sideways_drift_when_the_trackpad_moves_mostly_vertically() {
+        let swipe = MouseScrollDelta::PixelDelta(PhysicalPosition::new(-3.0, -40.0));
+        assert_eq!(
+            PointerEvent::from_scroll(swipe, false),
+            PointerEvent::Scroll { dy: 40.0 }
+        );
+    }
+
+    #[test]
+    fn should_scroll_sideways_when_the_wheel_turns_with_shift_held() {
+        let turn = MouseScrollDelta::LineDelta(0.0, -1.0);
+        assert_eq!(
+            PointerEvent::from_scroll(turn, true),
+            PointerEvent::HWheel { columns: 1.0 }
+        );
+        assert_eq!(
+            PointerEvent::from_scroll(turn, false),
+            PointerEvent::Wheel { lines: 1.0 }
+        );
+    }
+
+    #[test]
+    fn should_scroll_sideways_when_a_sideways_wheel_turns_with_shift_held() {
+        let turn = MouseScrollDelta::LineDelta(-2.0, 0.0);
+        assert_eq!(
+            PointerEvent::from_scroll(turn, true),
+            PointerEvent::HWheel { columns: 2.0 }
         );
     }
 

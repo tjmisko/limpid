@@ -848,24 +848,18 @@ impl Nav {
         let line = theme.font_size * theme.line_height * env.layout.scale();
         let delta = direction * line * 3.0;
         if let Some(stop) = self.cursor.stop(env.layout) {
-            let focused_code = env
-                .layout
-                .blocks
-                .get_mut(stop.top)
-                .filter(|block| block.src == stop.src);
-            if let Some(block) = focused_code {
-                if block.scroll_code_x(delta) {
-                    return true;
-                }
-                if matches!(block.content, crate::layout::Content::Code { .. }) {
-                    return false;
-                }
+            let focused = env.layout.scroller_with_src(stop.top, &stop.src);
+            if let Some(block) = focused {
+                return block.scroll_by_x(delta);
+            }
+            if stop.kind == StopKind::Special {
+                return false;
             }
         }
         let (top, bottom) = (*env.scroll, *env.scroll + env.viewport);
         env.layout
-            .code_block_in(top, bottom)
-            .is_some_and(|block| block.scroll_code_x(delta))
+            .scroller_in(top, bottom)
+            .is_some_and(|block| block.scroll_by_x(delta))
     }
 
     /// `:q`, `q`: refused while this page has unsaved changes (vim's E37);
@@ -1127,6 +1121,7 @@ impl Nav {
     fn land(&mut self, hit: Hit, wrapped: bool, forward: bool, now_ms: u64, env: &mut Env) {
         if let Some(query) = self.search.query.clone() {
             search::centre_on(env, &query, hit);
+            search::reveal_x(env.layout, &query, hit);
             match search::locate_baseline(env.layout, &query, hit) {
                 Some(y) => self.cursor.go_to_row(env, hit.block, y),
                 None => self.cursor.go_to_block(env, hit.block),
@@ -2616,6 +2611,77 @@ mod tests {
             world.press("l");
         }
         assert!(!world.press("l").redraw, "at the right edge");
+    }
+
+    /// Sideways offsets of every wide code block or table, in document order.
+    fn offsets(blocks: &[crate::layout::LaidBlock], out: &mut Vec<f32>) {
+        use crate::layout::Content;
+        for block in blocks {
+            match &block.content {
+                Content::Code {
+                    scroll_x,
+                    overflow: true,
+                    ..
+                } => out.push(*scroll_x),
+                Content::Table(table) if table.overflow => out.push(table.scroll_x),
+                _ => offsets(block.children(), out),
+            }
+        }
+    }
+
+    impl World {
+        fn offsets(&self) -> Vec<f32> {
+            let mut out = Vec::new();
+            offsets(&self.layout.blocks, &mut out);
+            out
+        }
+    }
+
+    #[test]
+    fn should_scroll_code_nested_in_a_list_when_pressing_l() {
+        let wide = "w".repeat(500);
+        let mut world = World::new(&format!("- item\n\n  ```\n  {wide}\n  ```\n"), 400.0);
+        assert_eq!(world.offsets().len(), 1, "the nested block overflows");
+        world.press("l");
+        assert!(world.offsets()[0] > 0.0);
+    }
+
+    #[test]
+    fn should_scroll_code_nested_in_a_quote_when_pressing_l() {
+        let wide = "w".repeat(500);
+        let mut world = World::new(&format!("> ```\n> {wide}\n> ```\n"), 400.0);
+        assert_eq!(world.offsets().len(), 1, "the nested block overflows");
+        world.press("l");
+        assert!(world.offsets()[0] > 0.0);
+    }
+
+    #[test]
+    fn should_scroll_the_focused_code_block_when_pressing_right_and_left() {
+        let wide = "w".repeat(500);
+        let mut world = World::new(&format!("```\n{wide}\n```\n"), 400.0);
+        world.press("right");
+        assert!(world.offsets()[0] > 0.0);
+        world.press("left");
+        assert_eq!(world.offsets()[0], 0.0);
+    }
+
+    #[test]
+    fn should_scroll_a_wide_table_when_pressing_l() {
+        let wide = "w".repeat(500);
+        let mut world = World::new(&format!("| a | b |\n|---|---|\n| {wide} | x |\n"), 400.0);
+        assert_eq!(world.offsets().len(), 1, "the table overflows");
+        world.press("l");
+        assert!(world.offsets()[0] > 0.0);
+    }
+
+    #[test]
+    fn should_reveal_a_match_past_the_right_edge_when_searching() {
+        let line = format!("{}needle", "w".repeat(500));
+        let mut world = World::new(&format!("```\n{line}\n```\n"), 400.0);
+        world.press("/");
+        world.typed("needle");
+        world.press("enter");
+        assert!(world.offsets()[0] > 0.0, "the match is hidden at offset 0");
     }
 
     #[test]
