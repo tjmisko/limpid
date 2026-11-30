@@ -1,5 +1,6 @@
 use crate::{
     nav::{
+        ZoomStep,
         command::{self, BufferCommand, Command as Typed, LineEditor},
         keymap::KeyInput,
         yank::{Paste, SystemClipboard},
@@ -32,14 +33,15 @@ use winit::{
 
 pub mod turns;
 
-const PANEL_WIDTH: f32 = 880.0;
 /// Below this many logical pixels of window width, a list's preview goes
 /// under its rows instead of beside them.
 const PREVIEW_STACK_WIDTH: f32 = 900.0;
 /// The share of the list area the rows take when the preview is beside them.
 const PREVIEW_ROWS_SHARE: f32 = 0.38;
-const PANEL_MARGIN: f32 = 36.0;
+const PANEL_MARGIN: f32 = 16.0;
 const MAX_RESULTS: usize = 200;
+/// Ranks a recent file above others in its [`MatchTier`].
+const RECENT_BONUS: i64 = 240;
 const SEARCH_LIMIT: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -346,6 +348,8 @@ pub trait ListPreview {
     /// `ctrl+d` (positive) and `ctrl+u`: scroll by half a viewport. Returns
     /// whether the preview moved.
     fn scroll(&mut self, half_pages: i32) -> bool;
+    /// The picker was zoomed: draw rows and preview at this font size, CSS px.
+    fn set_font_size(&mut self, font_size: f32);
     /// Paint the selected row's preview into `rect`, clipped to it.
     fn paint(&mut self, canvas: &mut Canvas, rect: Rect, scale: f32);
     /// Paint `row` into `rect`, which is two text lines high.
@@ -401,6 +405,13 @@ struct Entry {
     info: Option<PageInfo>,
 }
 
+impl Entry {
+    fn rank(&self, query: &str) -> Option<((MatchTier, i64), Vec<usize>)> {
+        let is_path = self.info.is_none();
+        rank(query, &self.label, self.info.as_ref(), is_path)
+    }
+}
+
 /// The text a query is matched against: an agent page matches on its title
 /// and its project.
 fn searchable(label: &str, info: Option<&PageInfo>) -> String {
@@ -438,6 +449,12 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
         positions.push(found);
         at = found + 1;
     }
+    Some((score_positions(&text, &positions), positions))
+}
+
+/// How good a match at `positions` of `text` is: runs and word boundaries
+/// score, gaps and long texts cost.
+fn score_positions(text: &[char], positions: &[usize]) -> i64 {
     let mut score = 0i64;
     let mut previous = None;
     for (order, &position) in positions.iter().enumerate() {
@@ -466,8 +483,95 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
         }
         previous = Some(position);
     }
-    score -= text.len() as i64 / 8;
-    Some((score, positions))
+    score - text.len() as i64 / 8
+}
+
+/// How closely a query matches a row, loosest first. A closer tier always
+/// ranks above a looser one; scores and recency only order rows within one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchTier {
+    /// The query's characters appear in order, with gaps.
+    Scattered,
+    /// The query appears whole in the directory or the project.
+    Text,
+    /// The query appears whole in the title or the file name.
+    Title,
+    /// The query is the title, the path, or the file name with or without its
+    /// extension.
+    Exact,
+}
+
+/// The best whole occurrence of `query` in `text[from..]`, as a score and its
+/// positions in `text`.
+fn whole_match(query: &str, text: &str, from: usize) -> Option<(i64, Vec<usize>)> {
+    let wanted: Vec<char> = query.chars().map(fold).collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    let text: Vec<char> = text.chars().collect();
+    let folded: Vec<char> = text.iter().copied().map(fold).collect();
+    let mut best: Option<(i64, usize)> = None;
+    for (offset, window) in folded.get(from..)?.windows(wanted.len()).enumerate() {
+        if window != wanted {
+            continue;
+        }
+        let start = from + offset;
+        let positions: Vec<usize> = (start..start + wanted.len()).collect();
+        let score = score_positions(&text, &positions);
+        if best.is_none_or(|(known, _)| score > known) {
+            best = Some((score, start));
+        }
+    }
+    best.map(|(score, start)| (score, (start..start + wanted.len()).collect()))
+}
+
+/// Rank a row against a non-empty query. `is_path` says the label is a path,
+/// whose title is its last component; otherwise the label is the title.
+fn rank(
+    query: &str,
+    label: &str,
+    info: Option<&PageInfo>,
+    is_path: bool,
+) -> Option<((MatchTier, i64), Vec<usize>)> {
+    let text = searchable(label, info);
+    let title_start = if is_path {
+        label
+            .chars()
+            .enumerate()
+            .filter(|(_, character)| std::path::is_separator(*character))
+            .last()
+            .map_or(0, |(at, _)| at + 1)
+    } else {
+        0
+    };
+    let same = |other: &str| query.chars().map(fold).eq(other.chars().map(fold));
+    let name =
+        |part: Option<&std::ffi::OsStr>| part.is_some_and(|part| same(&part.to_string_lossy()));
+    let path = Path::new(label);
+    let exact = same(label) || (is_path && (name(path.file_name()) || name(path.file_stem())));
+    // The title's own text: a hit that starts in it but runs into the project
+    // is not a title hit.
+    if let Some((score, positions)) = whole_match(query, label, title_start) {
+        let tier = if exact {
+            MatchTier::Exact
+        } else {
+            MatchTier::Title
+        };
+        return Some(((tier, score), positions));
+    }
+    let loose = whole_match(query, &text, 0)
+        .map(|(score, positions)| (MatchTier::Text, score, positions))
+        .or_else(|| {
+            let (score, positions) = fuzzy_score(query, &text)?;
+            Some((MatchTier::Scattered, score, positions))
+        });
+    if exact {
+        let (score, positions) =
+            loose.map_or((0, Vec::new()), |(_, score, positions)| (score, positions));
+        return Some(((MatchTier::Exact, score), positions));
+    }
+    let (tier, score, positions) = loose?;
+    Some(((tier, score), positions))
 }
 
 fn fold(character: char) -> char {
@@ -820,6 +924,9 @@ pub struct PickerPage {
     /// Set by `:unsent`: the agent pages with undelivered feedback, listed
     /// instead of recents.
     unsent: Option<Vec<PathBuf>>,
+    /// The zoom the picker's text is drawn at, and the font size it scales.
+    zoom: f32,
+    base_font_size: f32,
 }
 
 /// Where keys go. Escape leaves `Search` for `Normal`, as in the page view,
@@ -884,7 +991,10 @@ impl PickerPage {
             aside: None,
             paths,
             unsent: None,
+            zoom: 1.0,
+            base_font_size: 0.0,
         };
+        picker.base_font_size = picker.theme.font_size;
         picker.rebuild();
         picker
     }
@@ -931,7 +1041,10 @@ impl PickerPage {
             aside: None,
             paths: platform_paths(),
             unsent: None,
+            zoom: 1.0,
+            base_font_size: 0.0,
         };
+        picker.base_font_size = picker.theme.font_size;
         picker.rebuild();
         picker.jump_to(selected);
         picker
@@ -1151,6 +1264,39 @@ impl PickerPage {
         true
     }
 
+    /// `+`, `-` and `0` zoom in normal mode; searching types them, so there
+    /// zoom takes `ctrl`. `=` zooms in like `+`, as on the page.
+    fn zoom_step_for(&self, input: &KeyInput) -> Option<ZoomStep> {
+        let chord = &input.chord;
+        if chord.alt || (self.mode == PickerMode::Command) {
+            return None;
+        }
+        if !chord.ctrl && self.mode != PickerMode::Normal {
+            return None;
+        }
+        match chord.key.as_str() {
+            "+" | "=" => Some(ZoomStep::In),
+            "-" => Some(ZoomStep::Out),
+            "0" => Some(ZoomStep::Reset),
+            _ => None,
+        }
+    }
+
+    fn zoom_by(&mut self, step: ZoomStep) {
+        let zoom = match step {
+            ZoomStep::In => self.zoom + 0.1,
+            ZoomStep::Out => self.zoom - 0.1,
+            ZoomStep::Reset => 1.0,
+        };
+        self.zoom =
+            ((zoom.clamp(limpid_core::zoom::MIN, limpid_core::zoom::MAX)) * 100.0).round() / 100.0;
+        self.theme.font_size = self.base_font_size * self.zoom;
+        if let Some(preview) = self.preview.as_mut() {
+            preview.set_font_size(self.theme.font_size);
+        }
+        self.notice = Some(format!("Zoom {}%", (self.zoom * 100.0).round()));
+    }
+
     fn normal_key(&mut self, input: &KeyInput) -> bool {
         let chord = &input.chord;
         if chord.ctrl {
@@ -1304,15 +1450,14 @@ impl PickerPage {
                     continue;
                 }
                 let mut entry = self.entry(path, is_recent);
-                let candidate = searchable(&entry.label, entry.info.as_ref());
-                let Some((mut score, positions)) = fuzzy_score(query, &candidate) else {
+                let Some(((tier, mut score), positions)) = entry.rank(query) else {
                     continue;
                 };
                 if is_recent {
-                    score += 240;
+                    score += RECENT_BONUS;
                 }
                 entry.positions = positions;
-                scored.push((score, entry));
+                scored.push(((tier, score), entry));
             }
             scored.sort_by(|left, right| {
                 right
@@ -1336,17 +1481,16 @@ impl PickerPage {
             return;
         };
         let query = self.query.text().trim();
-        let mut scored: Vec<(i64, Entry)> = pages
+        let mut scored: Vec<(Option<(MatchTier, i64)>, Entry)> = pages
             .iter()
             .filter_map(|path| {
                 let mut entry = self.entry(path, false);
                 if query.is_empty() {
-                    return Some((0, entry));
+                    return Some((None, entry));
                 }
-                let candidate = searchable(&entry.label, entry.info.as_ref());
-                let (score, positions) = fuzzy_score(query, &candidate)?;
+                let (score, positions) = entry.rank(query)?;
                 entry.positions = positions;
-                Some((score, entry))
+                Some((Some(score), entry))
             })
             .collect();
         // Stable: equal scores keep the newest feedback first.
@@ -1358,7 +1502,8 @@ impl PickerPage {
         self.rows.clear();
     }
 
-    /// The rows of a fixed list that match the query, in their own order.
+    /// The rows of a fixed list that match the query: closest [`MatchTier`]
+    /// first, and in their own order within one.
     fn rebuild_fixed(&mut self) {
         let Some(list) = &self.fixed else {
             return;
@@ -1395,7 +1540,7 @@ impl PickerPage {
             self.sync_preview();
             return;
         }
-        self.entries = list
+        let mut ranked: Vec<(Option<MatchTier>, Entry)> = list
             .rows
             .iter()
             .enumerate()
@@ -1405,21 +1550,26 @@ impl PickerPage {
                     project: row.detail.clone(),
                     ..PageInfo::default()
                 };
-                let positions = if query.is_empty() {
-                    Vec::new()
+                let (tier, positions) = if query.is_empty() {
+                    (None, Vec::new())
                 } else {
-                    fuzzy_score(query, &searchable(&row.label, Some(&info)))?.1
+                    let ((tier, _), positions) = rank(query, &row.label, Some(&info), false)?;
+                    (Some(tier), positions)
                 };
-                Some(Entry {
+                let entry = Entry {
                     path: PathBuf::new(),
                     row: Some(at),
                     label: row.label.clone(),
                     recent: false,
                     positions,
                     info: Some(info),
-                })
+                };
+                Some((tier, entry))
             })
             .collect();
+        // Stable, so rows of one tier keep the list's order.
+        ranked.sort_by_key(|(tier, _)| std::cmp::Reverse(*tier));
+        self.entries = ranked.into_iter().map(|(_, entry)| entry).collect();
         self.selected = 0;
         self.scroll = 0;
         self.hover = None;
@@ -1801,14 +1951,7 @@ impl Page for PickerPage {
         } else {
             canvas.clear(self.theme.bg);
         }
-        let widest = if self.preview.is_some() {
-            f32::INFINITY
-        } else {
-            PANEL_WIDTH * scale
-        };
-        let panel_width = (width - 2.0 * PANEL_MARGIN * scale)
-            .min(widest)
-            .max(240.0 * scale);
+        let panel_width = (width - 2.0 * PANEL_MARGIN * scale).max(240.0 * scale);
         let panel_height = (height - 2.0 * PANEL_MARGIN * scale).max(160.0 * scale);
         let panel = Rect::new(
             ((width - panel_width) / 2.0).max(0.0),
@@ -1841,16 +1984,16 @@ impl Page for PickerPage {
 
         drop(fonts);
 
+        let search_size = self.theme.font_size * 1.02 * scale;
+        let search_line = search_size * 1.35;
         let search = Rect::new(
             panel.x + pad,
             panel.y + pad * 0.75 + title_line + 18.0 * scale,
             panel.w - 2.0 * pad,
-            44.0 * scale,
+            (search_line + 16.0 * scale).max(44.0 * scale),
         );
         canvas.fill_rounded_rect(search, 7.0 * scale, self.theme.raised);
         canvas.stroke_rounded_rect(search, 7.0 * scale, 1.0 * scale, self.theme.rule);
-        let search_size = self.theme.font_size * 1.02 * scale;
-        let search_line = search_size * 1.35;
         let search_y = search.y + (search.h - search_line) / 2.0;
         let mut fonts = self.fonts.borrow_mut();
         let mut prompt = TextBlock::new(&mut fonts, search_size, search_line);
@@ -2120,6 +2263,10 @@ impl PickerPage {
     /// A key press, already read from winit: what [`Page::key`] does.
     pub fn key_input(&mut self, input: &KeyInput) -> bool {
         let had_notice = self.notice.take().is_some();
+        if let Some(step) = self.zoom_step_for(input) {
+            self.zoom_by(step);
+            return true;
+        }
         let handled = match self.mode {
             PickerMode::Search => self.search_key(input),
             PickerMode::Normal => self.normal_key(input),
@@ -2218,6 +2365,76 @@ mod tests {
         assert!(fuzzy_score("readme", "README.md").is_some());
     }
 
+    fn tier(query: &str, label: &str) -> Option<MatchTier> {
+        rank(query, label, None, true).map(|((tier, _), _)| tier)
+    }
+
+    #[test]
+    fn should_tier_a_file_by_how_closely_its_name_matches() {
+        let label = "docs/plan/Zoom Notes.md";
+        for query in ["zoom notes.md", "Zoom Notes", "docs/plan/zoom notes.md"] {
+            assert_eq!(tier(query, label), Some(MatchTier::Exact), "{query}");
+        }
+        for query in ["zoom", "otes.m"] {
+            assert_eq!(tier(query, label), Some(MatchTier::Title), "{query}");
+        }
+        for query in ["plan", "plan/zoom"] {
+            assert_eq!(tier(query, label), Some(MatchTier::Text), "{query}");
+        }
+        assert_eq!(tier("dpzn", label), Some(MatchTier::Scattered));
+        assert_eq!(tier("xyz", label), None);
+        assert_eq!(
+            tier("a much longer query than the label itself", label),
+            None
+        );
+    }
+
+    #[test]
+    fn should_rank_a_title_hit_above_a_project_hit_for_an_agent_page() {
+        let info = PageInfo {
+            project: Some("limpid".into()),
+            ..PageInfo::default()
+        };
+        let of =
+            |query: &str| rank(query, "Max / zoom", Some(&info), false).map(|((tier, _), _)| tier);
+        assert_eq!(of("MAX / ZOOM"), Some(MatchTier::Exact));
+        assert_eq!(of("max"), Some(MatchTier::Title));
+        assert_eq!(of("limpid"), Some(MatchTier::Text));
+    }
+
+    #[test]
+    fn should_mark_the_whole_match_when_its_letters_also_appear_scattered_earlier() {
+        let label = "zebra of omens zoom.md";
+        let ((tier, _), positions) = rank("zoom", label, None, true).unwrap();
+        assert_eq!(tier, MatchTier::Title);
+        assert_eq!(positions, vec![15, 16, 17, 18]);
+    }
+
+    #[test]
+    fn should_rank_characters_safely_when_text_is_not_ascii() {
+        assert_eq!(tier("ÉTÉ", "café/été.md"), Some(MatchTier::Exact));
+        assert_eq!(tier("é", "日本/é語.md"), Some(MatchTier::Title));
+    }
+
+    #[test]
+    fn should_put_an_exact_file_name_above_looser_recent_files_when_searching() {
+        let mut page = page_with_agent_rows();
+        page.scope = PickerScope::RecentFirst;
+        let recent = page.root.join("notes about a plan.md");
+        let loose = page.root.join("pl/a/n.md");
+        let exact = page.root.join("deep/er/plan.md");
+        page.recent = vec![loose.clone(), recent.clone()];
+        page.files = vec![loose.clone(), recent.clone(), exact.clone()];
+        for query in ["plan", "plan.md"] {
+            page.query = QueryLine::default();
+            page.query.insert(query);
+            page.rebuild();
+            assert_eq!(page.entries[0].path, exact, "{query}");
+            assert_eq!(page.entries[1].path, recent, "{query}");
+            assert_eq!(page.entries[2].path, loose, "{query}");
+        }
+    }
+
     #[test]
     fn should_shorten_a_long_label_from_the_left() {
         assert_eq!(fit("short.md", 20), "short.md");
@@ -2268,6 +2485,8 @@ mod tests {
             aside: None,
             paths: Paths::default(),
             unsent: None,
+            zoom: 1.0,
+            base_font_size: Theme::dark().font_size,
         };
         page.rebuild();
         page
@@ -2403,6 +2622,63 @@ mod tests {
 
     fn key(name: &str) -> KeyInput {
         KeyInput::named(name)
+    }
+
+    #[test]
+    fn should_zoom_with_plain_keys_in_normal_mode_and_ctrl_keys_while_searching() {
+        let mut page = page_with_agent_rows();
+        let base = page.theme.font_size;
+        let ctrl = |name: &str| {
+            let mut input = KeyInput::named(name);
+            input.chord.ctrl = true;
+            input
+        };
+        page.key_input(&key("+"));
+        assert_eq!(page.theme.font_size, base);
+        page.key_input(&ctrl("="));
+        assert!((page.theme.font_size - base * 1.1).abs() < 0.01);
+        page.key_input(&key("escape"));
+        page.key_input(&key("+"));
+        assert!((page.theme.font_size - base * 1.2).abs() < 0.01);
+        page.key_input(&key("-"));
+        page.key_input(&key("-"));
+        assert!((page.theme.font_size - base).abs() < 0.01);
+        for _ in 0..40 {
+            page.key_input(&key("+"));
+        }
+        assert!((page.theme.font_size - base * 3.0).abs() < 0.01);
+        page.key_input(&key("0"));
+        assert!((page.theme.font_size - base).abs() < 0.01);
+    }
+
+    fn paint_at(page: &mut PickerPage, width: u32, height: u32, scale: f32) {
+        let mut pixels = vec![0; width as usize * height as usize];
+        page.paint(&mut Canvas::new(&mut pixels, width, height), scale);
+    }
+
+    #[test]
+    fn should_fill_the_window_width_less_a_small_margin_when_painted() {
+        for (width, scale) in [(600, 1.0), (1400, 1.0), (3400, 1.0), (3400, 2.0)] {
+            let mut page = page_with_agent_rows();
+            paint_at(&mut page, width, 400, scale);
+            let row = page.rows[0].0;
+            let inset = 40.0 * scale;
+            assert!((row.x - inset).abs() < 0.01, "{width} at {scale}: {row:?}");
+            assert!(
+                (row.right() - (width as f32 - inset)).abs() < 0.01,
+                "{width} at {scale}: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_paint_without_panicking_when_zoomed_fully_in_a_tiny_window() {
+        let mut page = page_with_agent_rows();
+        page.key_input(&key("escape"));
+        for _ in 0..40 {
+            page.key_input(&key("+"));
+        }
+        paint_at(&mut page, 40, 40, 1.0);
     }
 
     fn run_typed(page: &mut PickerPage, line: &str) {

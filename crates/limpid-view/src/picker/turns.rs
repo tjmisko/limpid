@@ -4,7 +4,7 @@
 //! in this window; `ctrl+enter` opens it in a window of its own and keeps the
 //! picker.
 
-use super::{FixedList, ListPreview, ListRow, Picked, PickerPage, fuzzy_score, runs};
+use super::{FixedList, ListPreview, ListRow, Picked, PickerPage, fuzzy_score, runs, whole_match};
 use crate::{
     nav::keymap::KeyInput,
     paint::{Canvas, Rect},
@@ -759,12 +759,15 @@ impl TurnPreview {
 }
 
 impl ListPreview for TurnPreview {
-    /// A title hit ranks above a prompt hit, which ranks above a hit in the
-    /// response body; hits in one tier keep the list's order.
+    /// The whole title ranks first, then the query in the title, in the prompt
+    /// and in the response body, and last its letters scattered through the
+    /// title. Prompt and body hits keep the list's order.
     fn score(&self, row: usize, query: &str) -> Option<(i64, Vec<usize>)> {
         let turn = self.index.turns.get(row)?;
-        if let Some((score, positions)) = fuzzy_score(query, &turn.title) {
-            return Some((2_000_000 + score, positions));
+        if let Some((score, positions)) = whole_match(query, &turn.title, 0) {
+            let whole_title = positions.len() == turn.title.chars().count();
+            let tier = if whole_title { 3_000_000 } else { 2_000_000 };
+            return Some((tier + score, positions));
         }
         let order = row as i64;
         if !find_matches(&turn.prompt, query).is_empty() {
@@ -773,7 +776,8 @@ impl ListPreview for TurnPreview {
         if !find_matches(&turn.response, query).is_empty() {
             return Some((-order, Vec::new()));
         }
-        None
+        let (score, positions) = fuzzy_score(query, &turn.title)?;
+        Some((score - 1_000_000, positions))
     }
 
     fn select(&mut self, row: Option<usize>, query: &str) {
@@ -802,6 +806,15 @@ impl ListPreview for TurnPreview {
         }
         self.scroll = next;
         true
+    }
+
+    fn set_font_size(&mut self, font_size: f32) {
+        if self.theme.font_size == font_size {
+            return;
+        }
+        self.theme.font_size = font_size;
+        // Cached layouts are for the old size.
+        self.cache.clear();
     }
 
     fn paint(&mut self, canvas: &mut Canvas, rect: Rect, scale: f32) {
@@ -1156,6 +1169,56 @@ mod tests {
         let (mut page, _) = picker_page(index, Paths::default());
         type_query(&mut page, "deploy");
         assert_eq!(shown_rows(&page), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn should_rank_the_whole_title_first_and_scattered_letters_last() {
+        let index = index_of(&[
+            turn("p", "# Plan\n\nnothing", None),
+            turn("p", "# The plan for zoom\n\nnothing", None),
+            turn("p", "# Other\n\nwe plan ahead", None),
+            turn("p", "# Pickle and nap\n\nnothing", None),
+        ]);
+        let (mut page, _) = picker_page(index, Paths::default());
+        type_query(&mut page, "plan");
+        assert_eq!(shown_rows(&page), vec![3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn should_lay_the_preview_out_again_larger_when_the_font_size_grows() {
+        let mut preview = TurnPreview::new(
+            Rc::new(sample()),
+            Theme::dark(),
+            Rc::new(RefCell::new(Fonts::new())),
+            NOW,
+        );
+        preview.select(Some(0), "");
+        let before = preview.laid(0, 400.0, 1.0).unwrap().height;
+        preview.set_font_size(Theme::dark().font_size * 2.0);
+        assert_eq!(preview.cached(), 0);
+        let after = preview.laid(0, 400.0, 1.0).unwrap().height;
+        assert!(after > before * 1.5, "{before} -> {after}");
+    }
+
+    #[test]
+    fn should_redraw_rows_and_preview_when_the_response_picker_zooms() {
+        let (mut page, _) = picker_page(sample(), Paths::default());
+        let draw = |page: &mut TurnPickerPage| {
+            let mut pixels = vec![0u32; 1600 * 800];
+            page.paint(&mut Canvas::new(&mut pixels, 1600, 800), 1.0);
+            // The pane's own pixels: the picker's chrome zooms regardless.
+            let pane: Vec<u32> = (260..700)
+                .flat_map(|y| pixels[y * 1600 + 700..y * 1600 + 1500].to_vec())
+                .collect();
+            let background = Theme::dark().raised.to_pixel();
+            pane.iter().filter(|&&p| p != background).count()
+        };
+        let before = draw(&mut page);
+        for _ in 0..10 {
+            page.key_input(&key("+"));
+        }
+        let after = draw(&mut page);
+        assert!(after > before, "{before} -> {after}");
     }
 
     #[test]
