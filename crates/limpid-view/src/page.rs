@@ -34,13 +34,15 @@ use crate::{
     window::{Page, PointerEvent, TICK_INTERVAL, WindowRequest},
 };
 use limpid_core::{
-    doc::{Block, Doc, Mode, parse},
+    doc::{Block, BlockKind, Doc, Mode, parse},
     file_refs::Target,
     settings::{RailMode, Settings, ViewTheme},
     transport::{Handoff, Scheme},
 };
 use std::{
     cell::RefCell,
+    collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -211,6 +213,86 @@ fn find_block_like(doc: &Doc, text: &str, near: usize) -> Option<usize> {
     Some(near)
 }
 
+/// A sideways scroll offset kept across a rebuild of the layout, for the
+/// block that was scrolled: found again by its text, its place among the
+/// blocks with the same text, and how many there are. A block whose text
+/// changed, or one of several identical blocks when the count changed, is not
+/// found, so an offset never lands on the wrong block.
+#[derive(Debug, Clone, PartialEq)]
+struct KeptScroll {
+    text: String,
+    occurrence: usize,
+    of: usize,
+    em: f32,
+}
+
+/// The source ranges of every code block and table of `blocks`, at any depth,
+/// in document order.
+fn scroller_sources(blocks: &[Block], out: &mut Vec<Range<usize>>) {
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Code { .. } | BlockKind::Table { .. } => out.push(block.src.clone()),
+            BlockKind::Quote { blocks, .. } | BlockKind::FootnoteDef { blocks, .. } => {
+                scroller_sources(blocks, out)
+            }
+            BlockKind::List { items, .. } => {
+                for item in items {
+                    scroller_sources(&item.blocks, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Name the blocks of `doc` that `offsets` (ems, by source range) belong to.
+fn keep_scrolls(doc: &Doc, offsets: Vec<(Range<usize>, f32)>) -> Vec<KeptScroll> {
+    if offsets.is_empty() {
+        return Vec::new();
+    }
+    let mut sources = Vec::new();
+    scroller_sources(&doc.blocks, &mut sources);
+    let text_of = |src: &Range<usize>| doc.source.get(src.clone()).map(str::trim);
+    offsets
+        .into_iter()
+        .filter_map(|(src, em)| {
+            let text = text_of(&src)?;
+            let same = |other: &&Range<usize>| text_of(other) == Some(text);
+            let at = sources.iter().position(|other| *other == src)?;
+            Some(KeptScroll {
+                text: text.to_owned(),
+                occurrence: sources[..at].iter().filter(same).count(),
+                of: sources.iter().filter(same).count(),
+                em,
+            })
+        })
+        .collect()
+}
+
+/// Where each of `kept` is in `doc`, by source range.
+fn find_kept_scrolls(doc: &Doc, kept: &[KeptScroll]) -> HashMap<Range<usize>, f32> {
+    if kept.is_empty() {
+        return HashMap::new();
+    }
+    let mut sources = Vec::new();
+    scroller_sources(&doc.blocks, &mut sources);
+    let mut found = HashMap::new();
+    for entry in kept {
+        let same: Vec<&Range<usize>> = sources
+            .iter()
+            .filter(|src| {
+                doc.source.get((*src).clone()).map(str::trim) == Some(entry.text.as_str())
+            })
+            .collect();
+        if same.len() == entry.of
+            && let Some(src) = same.get(entry.occurrence)
+        {
+            found.insert((*src).clone(), entry.em);
+        }
+    }
+    found
+}
+
 /// Which kind of input moved last: a key press or the pointer. The rail
 /// follows the focused block after a key and the scroll position after the
 /// pointer, and the focus look quiets down while the pointer leads.
@@ -281,6 +363,8 @@ pub struct DocPage {
     /// Paint the focus band, search highlights and status bar.
     chrome: bool,
     pending_anchor: Option<SourceAnchor>,
+    /// Sideways scroll offsets waiting for the layout to be built again.
+    kept_scrolls: Vec<KeptScroll>,
     clock: Instant,
     /// Replies, comments and the editor box, when the page takes feedback.
     feedback: Option<Rc<RefCell<Feedback>>>,
@@ -554,6 +638,7 @@ impl DocPage {
             zoom_memory: Box::new(NoZoomMemory),
             chrome: false,
             pending_anchor: None,
+            kept_scrolls: Vec::new(),
             clock: Instant::now(),
             feedback: None,
             base_blocks: Vec::new(),
@@ -782,6 +867,7 @@ impl DocPage {
     /// Lay the document out for a window `width` device pixels wide, keeping
     /// the block at the top of the viewport in place.
     fn relayout(&mut self, key: LayoutKey, old_scale: f32) {
+        self.keep_scrolls();
         let from_layout = self.layout.as_ref().and_then(|layout| {
             let index = layout.block_at(self.scroll)?;
             let rect = layout.blocks[index].rect;
@@ -811,8 +897,23 @@ impl DocPage {
             }
         }
         drop(fonts);
+        layout.restore_side_scroll(find_kept_scrolls(
+            &self.doc,
+            &std::mem::take(&mut self.kept_scrolls),
+        ));
         self.layout = Some(layout);
         self.laid_for = Some(key);
+    }
+
+    /// Take the sideways scroll of the layout about to be dropped, so that
+    /// the next one starts the same blocks at the same text. A no-op without
+    /// a layout: what was kept earlier stays kept. Call it before the
+    /// document changes.
+    fn keep_scrolls(&mut self) {
+        let Some(layout) = self.layout.as_mut() else {
+            return;
+        };
+        self.kept_scrolls = keep_scrolls(&self.doc, layout.side_scrolls());
     }
 
     /// Replace the document with `source`, keeping the viewport on the same
@@ -827,6 +928,7 @@ impl DocPage {
     /// on the same part of the text. The window title follows the document.
     fn install_doc(&mut self, new_doc: Doc) {
         self.mouse.interrupt();
+        self.keep_scrolls();
         self.pending_anchor = self.layout.as_ref().and_then(|layout| {
             let index = layout.block_at(self.scroll)?;
             let block = layout.blocks.get(index)?;
@@ -876,6 +978,7 @@ impl DocPage {
         let Some(feedback) = self.feedback.clone() else {
             return;
         };
+        self.keep_scrolls();
         self.pending_anchor = self.layout.as_ref().and_then(|layout| {
             let index = layout.block_at(self.scroll)?;
             let block = layout.blocks.get(index)?;
@@ -4440,5 +4543,260 @@ mod tests {
         page.flash("hi");
         assert_eq!(page.take_message().as_deref(), Some("hi"));
         assert_eq!(page.take_message(), None);
+    }
+
+    // Sideways scroll survives rebuilding the layout.
+
+    fn code_of(width: usize) -> String {
+        format!("```\n{}\n```\n", "w".repeat(width))
+    }
+
+    /// The sideways offsets of every scrolling block laid out, in order.
+    fn offsets(page: &DocPage) -> Vec<f32> {
+        fn collect(block: &crate::layout::LaidBlock, out: &mut Vec<f32>) {
+            for child in block.children() {
+                collect(child, out);
+            }
+            if let Some(at) = block.scroll_x() {
+                out.push(at);
+            }
+        }
+        let mut out = Vec::new();
+        for block in &page.layout().unwrap().blocks {
+            collect(block, &mut out);
+        }
+        out
+    }
+
+    /// Scroll the `n`th scrolling block (in order) sideways to `at`.
+    fn scroll_nth(page: &mut DocPage, n: usize, at: f32) {
+        fn visit(block: &mut crate::layout::LaidBlock, n: &mut usize, at: f32) -> bool {
+            let count = block.children().len();
+            for index in 0..count {
+                let child = match &mut block.content {
+                    crate::layout::Content::Children(children)
+                    | crate::layout::Content::Item { children, .. }
+                    | crate::layout::Content::Quote { children, .. } => &mut children[index],
+                    _ => unreachable!(),
+                };
+                if visit(child, n, at) {
+                    return true;
+                }
+            }
+            if block.scroll_x().is_none() {
+                return false;
+            }
+            if *n == 0 {
+                block.set_scroll_x(at);
+                return true;
+            }
+            *n -= 1;
+            false
+        }
+        let mut n = n;
+        for block in &mut page.layout.as_mut().unwrap().blocks {
+            if visit(block, &mut n, at) {
+                return;
+            }
+        }
+        panic!("no scrolling block {n}");
+    }
+
+    fn assert_offsets(page: &DocPage, want: &[f32]) {
+        let got = offsets(page);
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (got, want) in got.iter().zip(want) {
+            assert!((got - want).abs() < 0.5, "{got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn should_keep_the_offset_when_a_comment_box_opens_on_a_scrolled_code_block() {
+        let path = scratch_file("side-comment", &format!("intro\n\n{}", code_of(400)));
+        let page = DocPage::open(&path, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+        let feedback = Feedback::new(handoff_at(&path, None), page.title(), &Settings::default());
+        let mut page = page.with_feedback(feedback).with_chrome(true);
+        paint(&mut page, 800, 600, 1.0);
+        press(&mut page, "j");
+        scroll_nth(&mut page, 0, 120.0);
+        press(&mut page, "c");
+        page.tick();
+        paint(&mut page, 800, 600, 1.0);
+        assert!(
+            page.feedback().unwrap().open_box().is_some(),
+            "the box opened"
+        );
+        assert_offsets(&page, &[120.0]);
+        press(&mut page, "escape");
+        page.tick();
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[120.0]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn should_keep_the_offset_when_text_is_inserted_above_on_reload() {
+        let mut page = chrome_page(&format!("intro\n\n{}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 120.0);
+        page.replace_source(&format!("new first\n\nintro\n\n{}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[120.0]);
+    }
+
+    #[test]
+    fn should_keep_each_offset_when_two_code_blocks_are_identical() {
+        let two = format!("{}\n{}", code_of(400), code_of(400));
+        let mut page = chrome_page(&two);
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 50.0);
+        scroll_nth(&mut page, 1, 200.0);
+        page.replace_source(&format!("above\n\n{two}"));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[50.0, 200.0]);
+    }
+
+    #[test]
+    fn should_not_move_either_identical_block_when_their_count_changes() {
+        let two = format!("{}\n{}", code_of(400), code_of(400));
+        let mut page = chrome_page(&two);
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 50.0);
+        page.replace_source(&format!("{}\n{two}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn should_start_at_zero_when_the_scrolled_block_changed_on_reload() {
+        let mut page = chrome_page(&format!("{}\n{}", code_of(400), code_of(450)));
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 80.0);
+        scroll_nth(&mut page, 1, 90.0);
+        page.replace_source(&format!("{}\n{}", code_of(420), code_of(450)));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[0.0, 90.0]);
+    }
+
+    #[test]
+    fn should_keep_the_offset_of_a_code_block_nested_in_a_list_and_a_quote() {
+        let source = format!(
+            "- item\n\n  ```\n  {}\n  ```\n\n> quoted\n>\n> ```\n> {}\n> ```\n",
+            "w".repeat(400),
+            "v".repeat(400)
+        );
+        let mut page = chrome_page(&source);
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 70.0);
+        scroll_nth(&mut page, 1, 130.0);
+        page.replace_source(&format!("first\n\n{source}"));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[70.0, 130.0]);
+    }
+
+    #[test]
+    fn should_keep_the_offset_of_a_wide_table() {
+        let table = format!("| a | b |\n|---|---|\n| {} | x |\n", "w".repeat(400));
+        let mut page = chrome_page(&table);
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 60.0);
+        page.replace_source(&format!("above\n\n{table}"));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[60.0]);
+    }
+
+    #[test]
+    fn should_keep_the_same_text_at_the_left_edge_when_zoom_changes() {
+        let mut page = chrome_page(&code_of(400));
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 100.0);
+        press(&mut page, "+");
+        paint(&mut page, 800, 600, 1.0);
+        let zoom = page.zoom;
+        assert!(zoom > 1.0);
+        assert_offsets(&page, &[100.0 * zoom]);
+    }
+
+    #[test]
+    fn should_keep_the_same_text_at_the_left_edge_when_the_display_scale_changes() {
+        let mut page = chrome_page(&code_of(400));
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 100.0);
+        paint(&mut page, 1600, 1200, 2.0);
+        assert_offsets(&page, &[200.0]);
+    }
+
+    #[test]
+    fn should_clamp_the_offset_when_the_window_grows_and_less_is_hidden() {
+        let mut page = chrome_page(&code_of(100));
+        paint(&mut page, 500, 600, 1.0);
+        scroll_nth(&mut page, 0, 1e7);
+        let narrow_max = page.layout().unwrap().blocks[0].max_scroll_x();
+        paint(&mut page, 900, 600, 1.0);
+        let block = &page.layout().unwrap().blocks[0];
+        assert!(block.max_scroll_x() < narrow_max);
+        assert_offsets(&page, &[block.max_scroll_x()]);
+    }
+
+    #[test]
+    fn should_restore_the_offset_when_the_window_narrows_again_after_the_block_fit() {
+        let mut page = chrome_page(&code_of(60));
+        paint(&mut page, 500, 600, 1.0);
+        scroll_nth(&mut page, 0, 40.0);
+        paint(&mut page, 1800, 600, 1.0);
+        assert!(
+            offsets(&page).is_empty(),
+            "the block fits and does not scroll"
+        );
+        paint(&mut page, 500, 600, 1.0);
+        assert_offsets(&page, &[40.0]);
+    }
+
+    #[test]
+    fn should_keep_the_offset_of_a_block_not_laid_out_yet_through_repeated_rebuilds() {
+        let source = format!("{}{}", numbered(300), code_of(400));
+        let mut page = chrome_page(&source);
+        paint(&mut page, 800, 600, 1.0);
+        page.scroll_to(1e9);
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 90.0);
+        page.scroll_to(0.0);
+        let edited = format!("new first\n\n{source}");
+        page.replace_source(&edited);
+        paint(&mut page, 800, 600, 1.0);
+        assert!(page.laid_out_blocks() < 300, "the block is not laid out");
+        // Rebuilt again before it was ever laid out.
+        page.replace_source(&format!("another\n\n{edited}"));
+        paint(&mut page, 800, 600, 1.0);
+        assert!(page.laid_out_blocks() < 300, "still not laid out");
+        page.scroll_to(1e9);
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[90.0]);
+    }
+
+    #[test]
+    fn should_keep_the_offset_when_the_document_is_replaced_twice_before_painting() {
+        let mut page = chrome_page(&format!("x\n\n{}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        scroll_nth(&mut page, 0, 75.0);
+        page.replace_source(&format!("y\n\nx\n\n{}", code_of(400)));
+        page.replace_source(&format!("z\n\ny\n\nx\n\n{}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        assert_offsets(&page, &[75.0]);
+    }
+
+    #[test]
+    fn should_store_nothing_when_no_block_is_scrolled_sideways() {
+        let mut page = chrome_page(&format!("x\n\n{}", code_of(400)));
+        paint(&mut page, 800, 600, 1.0);
+        assert!(page.layout.as_mut().unwrap().side_scrolls().is_empty());
+        scroll_nth(&mut page, 0, 75.0);
+        assert_eq!(page.layout.as_mut().unwrap().side_scrolls().len(), 1);
+        scroll_nth(&mut page, 0, 0.0);
+        assert!(page.layout.as_mut().unwrap().side_scrolls().is_empty());
+        page.replace_source("nothing wide\n");
+        paint(&mut page, 800, 600, 1.0);
+        assert!(page.layout.as_mut().unwrap().side_scrolls().is_empty());
+        assert!(page.kept_scrolls.is_empty());
     }
 }
