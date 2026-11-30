@@ -411,6 +411,7 @@ impl RailLayout {
         theme: &Theme,
         scale: f32,
         active: Option<usize>,
+        visible: f32,
     ) {
         let viewport = canvas.height() as f32;
         let border = scale.round().max(1.0);
@@ -421,11 +422,13 @@ impl RailLayout {
             theme.rule,
         );
 
-        // Keep the active entry on screen when the outline is taller than the window.
-        let reach = viewport - 40.0 * scale;
-        let offset = active
-            .and_then(|index| self.entries.get(index))
-            .map_or(0.0, |entry| (entry.top + entry.height - reach).max(0.0));
+        // Centre the active entry in the part of the rail nothing covers.
+        let visible = if visible > 0.0 {
+            visible.min(viewport)
+        } else {
+            viewport
+        };
+        let offset = active.map_or(0.0, |index| self.offset_for(index, visible));
         self.paint_offset = offset;
 
         let active = active.filter(|&index| index < self.entries.len());
@@ -490,6 +493,21 @@ impl RailLayout {
                 scale,
             );
         }
+    }
+
+    /// How far the rail scrolls so entry `index` sits in the middle of the
+    /// `visible` device pixels from the top, never past either end of the
+    /// list. An entry taller than `visible` shows its top.
+    fn offset_for(&self, index: usize, visible: f32) -> f32 {
+        let (Some(entry), Some(last)) = (self.entries.get(index), self.entries.last()) else {
+            return 0.0;
+        };
+        let end = last.top + last.height;
+        let furthest = (end - visible).max(0.0);
+        if entry.height >= visible {
+            return entry.top.min(furthest);
+        }
+        (entry.top + entry.height / 2.0 - visible / 2.0).clamp(0.0, furthest)
     }
 
     /// The active entry's text in teal, shaped on first use and kept until
@@ -833,5 +851,121 @@ mod tests {
         let left = layout.column_x as usize;
         assert_eq!(pixels[top * 700 + left], theme.bg.to_pixel(), "corner");
         assert_ne!(pixels[top * 700 + left + 300], theme.bg.to_pixel(), "edge");
+    }
+
+    fn outline(count: usize, scale: f32, font_size: f32) -> RailLayout {
+        let source: String = (0..count).map(|n| format!("## H{n}\n\ntext\n\n")).collect();
+        let doc = parse(&source, Mode::File, &Settings::default());
+        let mut theme = Theme::dark();
+        theme.font_size = font_size;
+        build(&doc, 220.0 * scale, &theme, scale, &mut Fonts::new())
+    }
+
+    fn paint_rail(rail: &mut RailLayout, height: usize, active: usize, visible: f32) -> f32 {
+        let theme = Theme::dark();
+        let mut pixels = vec![theme.bg.to_pixel(); 300 * height];
+        let mut canvas = Canvas::new(&mut pixels, 300, height as u32);
+        rail.paint(
+            &mut canvas,
+            &mut Fonts::new(),
+            &theme,
+            1.0,
+            Some(active),
+            visible,
+        );
+        rail.paint_offset
+    }
+
+    fn middle_of(rail: &RailLayout, index: usize, offset: f32) -> f32 {
+        let entry = &rail.entries[index];
+        entry.top - offset + entry.height / 2.0
+    }
+
+    #[test]
+    fn should_centre_the_active_entry_when_it_is_in_the_middle_of_a_long_outline() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let offset = paint_rail(&mut rail, 600, 50, 600.0);
+        assert!((middle_of(&rail, 50, offset) - 300.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn should_centre_in_the_visible_height_when_the_status_bar_covers_the_bottom() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let offset = paint_rail(&mut rail, 600, 50, 570.0);
+        assert!((middle_of(&rail, 50, offset) - 285.0).abs() < 0.5);
+        let entry = &rail.entries[50];
+        assert!(entry.top - offset + entry.height <= 570.0);
+    }
+
+    #[test]
+    fn should_not_scroll_past_the_first_entry_when_the_first_section_is_active() {
+        let mut rail = outline(100, 1.0, 17.0);
+        assert_eq!(paint_rail(&mut rail, 600, 0, 600.0), 0.0);
+        assert_eq!(paint_rail(&mut rail, 600, 3, 600.0), 0.0);
+    }
+
+    #[test]
+    fn should_end_on_the_last_entry_when_the_last_section_is_active() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let offset = paint_rail(&mut rail, 600, 99, 570.0);
+        let last = rail.entries.last().unwrap();
+        assert!((last.top + last.height - offset - 570.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn should_not_scroll_when_the_whole_outline_fits() {
+        let mut rail = outline(5, 1.0, 17.0);
+        assert_eq!(paint_rail(&mut rail, 600, 4, 570.0), 0.0);
+    }
+
+    #[test]
+    fn should_hit_test_with_the_offset_it_painted() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let offset = paint_rail(&mut rail, 600, 50, 570.0);
+        let y = middle_of(&rail, 50, offset);
+        assert_eq!(rail.section_at(20.0, y), rail.entries[50].block_index);
+        let y = middle_of(&rail, 52, offset);
+        assert_eq!(rail.section_at(20.0, y), rail.entries[52].block_index);
+    }
+
+    #[test]
+    fn should_keep_the_offset_when_painting_again_with_the_same_active_entry() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let first = paint_rail(&mut rail, 600, 50, 570.0);
+        assert_eq!(paint_rail(&mut rail, 600, 50, 570.0), first);
+    }
+
+    #[test]
+    fn should_show_the_top_of_the_active_entry_when_the_window_is_tiny() {
+        let mut rail = outline(100, 1.0, 17.0);
+        for (height, visible) in [(1, 1.0), (10, 10.0), (20, 5.0), (30, 0.5)] {
+            let offset = paint_rail(&mut rail, height, 50, visible);
+            assert!(offset.is_finite() && offset >= 0.0);
+            assert_eq!(offset, rail.entries[50].top);
+        }
+    }
+
+    #[test]
+    fn should_centre_the_active_entry_when_zoomed_to_the_maximum_and_scaled() {
+        for (scale, font) in [(1.0, 51.0), (2.0, 51.0), (2.0, 17.0)] {
+            let mut rail = outline(100, scale, font);
+            let theme = Theme::dark();
+            let mut pixels = vec![theme.bg.to_pixel(); 300 * 900];
+            let mut canvas = Canvas::new(&mut pixels, 300, 900);
+            let mut fonts = Fonts::new();
+            rail.paint(&mut canvas, &mut fonts, &theme, scale, Some(40), 860.0);
+            let offset = rail.paint_offset;
+            assert!(
+                (middle_of(&rail, 40, offset) - 430.0).abs() < 0.5,
+                "{scale} {font}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_use_the_whole_canvas_when_no_visible_height_is_given() {
+        let mut rail = outline(100, 1.0, 17.0);
+        let offset = paint_rail(&mut rail, 600, 50, 0.0);
+        assert!((middle_of(&rail, 50, offset) - 300.0).abs() < 0.5);
     }
 }

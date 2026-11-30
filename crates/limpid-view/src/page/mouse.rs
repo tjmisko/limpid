@@ -1163,7 +1163,8 @@ mod tests {
         paint(&mut page, 1400, 600, 1.0);
         let rail = page.layout.as_ref().unwrap().rail.as_ref().unwrap();
         let last = rail.entries.last().unwrap();
-        let offset = (last.top + last.height - (600.0 - 40.0)).max(0.0);
+        let visible = page.viewport_height;
+        let offset = (last.top + last.height - visible).max(0.0);
         let entry = &rail.entries[37];
         let position = (20.0, entry.top - offset + entry.height / 2.0);
         assert!(position.1 > 0.0 && position.1 < page.viewport_height);

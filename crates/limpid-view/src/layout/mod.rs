@@ -262,6 +262,9 @@ pub struct Layout {
     pub compact: Option<rail::Compact>,
     /// What decides the active rail entry.
     pub rail_follow: rail::RailFollow,
+    /// Height of the window the status bar leaves to the rail, device
+    /// pixels; `0.0` for the whole canvas.
+    pub rail_visible: f32,
     pub column_x: f32,
     pub column_width: f32,
     /// See [`Geometry::gutter`].
@@ -347,6 +350,7 @@ pub fn lay_out_in(
         rail,
         compact,
         rail_follow: rail::RailFollow::default(),
+        rail_visible: 0.0,
         column_x: geometry.column_x,
         column_width: geometry.column_width,
         gutter: geometry.gutter,
@@ -614,7 +618,7 @@ impl Layout {
             compact.paint(canvas, fonts, &theme, scale, self.column_x, y, active);
         }
         if let Some(rail) = &mut self.rail {
-            rail.paint(canvas, fonts, &theme, scale, active);
+            rail.paint(canvas, fonts, &theme, scale, active, self.rail_visible);
         }
     }
 

@@ -1622,6 +1622,7 @@ impl DocPage {
                 .and_then(|src| layout.block_for_src(src.start)),
             InputMode::Mouse => None,
         };
+        layout.rail_visible = self.viewport_height;
         layout.rail_follow = match focused {
             Some(block) => RailFollow::Block(block),
             None => RailFollow::Scroll {
