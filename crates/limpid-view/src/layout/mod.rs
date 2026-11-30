@@ -28,7 +28,7 @@ use boxes::BoxEnv;
 use inline::RichText;
 use limpid_core::{doc::Doc, settings::RailMode};
 use rail::RailLayout;
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 /// Layout choices that are not part of the [`Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,42 +182,127 @@ impl LaidBlock {
         }
     }
 
+    /// How far a wide code block or table is scrolled sideways; `None` for
+    /// any other block, or one that fits.
+    pub fn scroll_x(&self) -> Option<f32> {
+        match &self.content {
+            Content::Code {
+                scroll_x,
+                overflow: true,
+                ..
+            } => Some(*scroll_x),
+            Content::Table(table) if table.overflow => Some(table.scroll_x),
+            _ => None,
+        }
+    }
+
+    /// The most [`LaidBlock::scroll_x`] can reach: the block's hidden width.
+    pub fn max_scroll_x(&self) -> f32 {
+        match &self.content {
+            Content::Code {
+                overflow: true,
+                text_width,
+                gutter,
+                border,
+                ..
+            } => (*text_width - (self.rect.w - 2.0 * border - 2.0 * gutter)).max(0.0),
+            Content::Table(table) if table.overflow => table.max_scroll(self.rect.w),
+            _ => 0.0,
+        }
+    }
+
+    /// Set the sideways offset, clamped to the block. Returns whether it moved.
+    pub fn set_scroll_x(&mut self, target: f32) -> bool {
+        let target = target.clamp(0.0, self.max_scroll_x());
+        let current = match &mut self.content {
+            Content::Code {
+                scroll_x,
+                overflow: true,
+                ..
+            } => scroll_x,
+            Content::Table(table) if table.overflow => &mut table.scroll_x,
+            _ => return false,
+        };
+        let moved = (target - *current).abs() > f32::EPSILON;
+        *current = target;
+        moved
+    }
+
+    /// Scroll a wide code block or table sideways by `delta`. Returns whether
+    /// it moved.
+    pub fn scroll_by_x(&mut self, delta: f32) -> bool {
+        match self.scroll_x() {
+            Some(current) => self.set_scroll_x(current + delta),
+            None => false,
+        }
+    }
+
     /// Scroll a wide table sideways. Returns whether it moved.
     pub fn scroll_table_x(&mut self, delta: f32) -> bool {
-        let rect_width = self.rect.w;
-        let Content::Table(table) = &mut self.content else {
-            return false;
-        };
-        if !table.overflow {
-            return false;
-        }
-        let max = table.max_scroll(rect_width);
-        let target = (table.scroll_x + delta).clamp(0.0, max);
-        let moved = (target - table.scroll_x).abs() > f32::EPSILON;
-        table.scroll_x = target;
-        moved
+        matches!(self.content, Content::Table(_)) && self.scroll_by_x(delta)
     }
 
     /// Scroll a wide code block sideways. Returns whether it moved.
     pub fn scroll_code_x(&mut self, delta: f32) -> bool {
-        let rect_width = self.rect.w;
-        let Content::Code {
-            scroll_x,
-            overflow: true,
-            text_width,
-            gutter,
-            border,
-            ..
-        } = &mut self.content
-        else {
-            return false;
+        matches!(self.content, Content::Code { .. }) && self.scroll_by_x(delta)
+    }
+
+    /// Child indices leading to the deepest block that scrolls sideways and
+    /// passes `wanted`, looking only inside blocks that pass `enter`. Empty
+    /// for this block itself.
+    fn scroller_path(
+        &self,
+        enter: &dyn Fn(&LaidBlock) -> bool,
+        wanted: &dyn Fn(&LaidBlock) -> bool,
+    ) -> Option<Vec<usize>> {
+        if !enter(self) {
+            return None;
+        }
+        for (at, child) in self.children().iter().enumerate() {
+            if let Some(mut path) = child.scroller_path(enter, wanted) {
+                path.insert(0, at);
+                return Some(path);
+            }
+        }
+        (self.scroll_x().is_some() && wanted(self)).then(Vec::new)
+    }
+
+    fn descend_mut(&mut self, path: &[usize]) -> &mut LaidBlock {
+        let Some((first, rest)) = path.split_first() else {
+            return self;
         };
-        let visible = rect_width - 2.0 * *border - 2.0 * *gutter;
-        let max = (*text_width - visible).max(0.0);
-        let target = (*scroll_x + delta).clamp(0.0, max);
-        let moved = (target - *scroll_x).abs() > f32::EPSILON;
-        *scroll_x = target;
-        moved
+        let children = match &mut self.content {
+            Content::Children(children)
+            | Content::Item { children, .. }
+            | Content::Quote { children, .. } => children,
+            _ => unreachable!("a path only leads through containers"),
+        };
+        children[*first].descend_mut(rest)
+    }
+
+    /// The deepest descendant (or this block) with `src` that scrolls
+    /// sideways.
+    pub fn scroller_with_src(&mut self, src: &Range<usize>) -> Option<&mut LaidBlock> {
+        let path = self.scroller_path(&|_| true, &|block| block.src == *src)?;
+        Some(self.descend_mut(&path))
+    }
+
+    /// The deepest block under the point that scrolls sideways. `x` and `y`
+    /// are in layout coordinates (x from the column, y from the page top).
+    pub fn scroller_at(&mut self, x: f32, y: f32) -> Option<&mut LaidBlock> {
+        let within = |block: &LaidBlock| {
+            let rect = block.rect;
+            x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+        };
+        let path = self.scroller_path(&within, &|_| true)?;
+        Some(self.descend_mut(&path))
+    }
+
+    /// The first block that scrolls sideways and overlaps `top..bottom`.
+    fn scroller_in(&mut self, top: f32, bottom: f32) -> Option<&mut LaidBlock> {
+        let overlaps = |block: &LaidBlock| block.rect.bottom() > top && block.rect.y <= bottom;
+        let path = self.scroller_path(&overlaps, &|_| true)?;
+        Some(self.descend_mut(&path))
     }
 }
 
@@ -525,6 +610,28 @@ impl Layout {
             .iter_mut()
             .take_while(|block| block.rect.y <= bottom)
             .find(|block| matches!(block.content, Content::Table(ref table) if table.overflow))
+    }
+
+    /// The first code block or table, at any depth, that scrolls sideways
+    /// and overlaps `top..bottom`.
+    pub fn scroller_in(&mut self, top: f32, bottom: f32) -> Option<&mut LaidBlock> {
+        let start = first_visible(&self.blocks, top);
+        self.blocks[start..]
+            .iter_mut()
+            .take_while(|block| block.rect.y <= bottom)
+            .find_map(|block| block.scroller_in(top, bottom))
+    }
+
+    /// The code block or table under the point that scrolls sideways. `x`
+    /// is from the text column, `y` from the page top.
+    pub fn scroller_at(&mut self, x: f32, y: f32) -> Option<&mut LaidBlock> {
+        let at = self.block_at(y)?;
+        self.blocks[at].scroller_at(x, y)
+    }
+
+    /// The scrolling block with source `src` inside top-level block `top`.
+    pub fn scroller_with_src(&mut self, top: usize, src: &Range<usize>) -> Option<&mut LaidBlock> {
+        self.blocks.get_mut(top)?.scroller_with_src(src)
     }
 
     /// Math or Mermaid output for `hashes` has reached the cache: forget the

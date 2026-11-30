@@ -227,7 +227,6 @@ fn paint_square(paint: &PaintCx, canvas: &mut Canvas, fonts: &mut Fonts, block: 
         );
     }
     let body_top = area.y + border + caption_height;
-    let body_height = area.h - 2.0 * border - caption_height;
     if !overflow {
         inline::paint(
             canvas,
@@ -240,14 +239,48 @@ fn paint_square(paint: &PaintCx, canvas: &mut Canvas, fonts: &mut Fonts, block: 
         );
         return;
     }
-    paint_clipped(
-        canvas,
-        fonts,
-        text,
-        Rect::new(inner_x, body_top, inner_width, body_height),
-        (gutter - scroll_x, *pad_y),
-        paint,
-    );
+    let clip = text_clip(area, *gutter, *border, *caption_height);
+    paint_clipped(canvas, fonts, text, clip, (-scroll_x, *pad_y), paint);
+    let max = block.max_scroll_x();
+    let fade = (gutter * 1.5).min(clip.w / 3.0);
+    let (left, right) = (*scroll_x > 0.5, *scroll_x < max - 0.5);
+    if left {
+        paint_fade(canvas, clip, fade, false, theme.code_bg);
+    }
+    if right {
+        paint_fade(canvas, clip, fade, true, theme.code_bg);
+    }
+}
+
+/// Where a code block's text shows: inside the borders and the side padding,
+/// below the caption. Scrolled text is cut here rather than at the border.
+pub fn text_clip(rect: Rect, gutter: f32, border: f32, caption_height: f32) -> Rect {
+    Rect::new(
+        rect.x + border + gutter,
+        rect.y + border + caption_height,
+        (rect.w - 2.0 * border - 2.0 * gutter).max(1.0),
+        (rect.h - 2.0 * border - caption_height).max(0.0),
+    )
+}
+
+/// Dim the `width` pixels at one side of `clip` into `background`, the cue
+/// that text is hidden past that edge.
+fn paint_fade(canvas: &mut Canvas, clip: Rect, width: f32, right: bool, background: Color) {
+    let steps = width.round().max(1.0) as u32;
+    for step in 0..steps {
+        let ratio = 1.0 - step as f32 / steps as f32;
+        let alpha = (ratio * ratio * 235.0) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        let x = if right {
+            clip.right() - 1.0 - step as f32
+        } else {
+            clip.x + step as f32
+        };
+        let color = Color::rgba(background.r, background.g, background.b, alpha);
+        canvas.fill_rect(Rect::new(x, clip.y, 1.0, clip.h), color);
+    }
 }
 
 /// Draw `text` inside `clip` through an off-screen buffer, because the canvas

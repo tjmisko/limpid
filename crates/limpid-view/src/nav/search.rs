@@ -7,7 +7,7 @@
 //! laid out and be located in the layout afterwards.
 
 use crate::{
-    layout::{Content, LaidBlock, Layout, inline::RichText},
+    layout::{Content, LaidBlock, Layout, code, inline::RichText},
     nav::cursor::Env,
     paint::{Canvas, Rect},
     text::{Fonts, TextBlock, TextStyle},
@@ -391,6 +391,8 @@ pub struct Leaf<'a> {
     pub y: f32,
     /// Painting is clipped to this rectangle (document coordinates).
     pub clip: Rect,
+    /// Source range of the block that paints the leaf.
+    pub src: Range<usize>,
 }
 
 /// The text leaves of `block` in document order, with their paint origins.
@@ -403,6 +405,7 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
             x: rect.x,
             y: rect.y,
             clip: rect,
+            src: block.src.clone(),
         }),
         Content::Heading {
             text,
@@ -414,6 +417,7 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
             x: rect.x,
             y: rect.y + if *rule { rule_px } else { 0.0 } + pad_top,
             clip: rect,
+            src: block.src.clone(),
         }),
         Content::Code {
             text,
@@ -425,18 +429,13 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
             border,
             ..
         } => {
-            let inner_x = rect.x + border;
             let shift = if *overflow { *scroll_x } else { 0.0 };
             out.push(Leaf {
                 text,
-                x: inner_x + gutter - shift,
+                x: rect.x + border + gutter - shift,
                 y: rect.y + border + caption_height + pad_y,
-                clip: Rect::new(
-                    inner_x,
-                    rect.y + border + caption_height,
-                    rect.w - 2.0 * border,
-                    rect.h - 2.0 * border - caption_height,
-                ),
+                clip: code::text_clip(rect, *gutter, *border, *caption_height),
+                src: block.src.clone(),
             });
         }
         Content::Pending(pending) => {
@@ -445,6 +444,7 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
                 x: rect.x + rule_px + pending.padding,
                 y: rect.y + rule_px + pending.pad_y,
                 clip: rect,
+                src: block.src.clone(),
             });
             for part in &pending.parts {
                 out.push(Leaf {
@@ -452,6 +452,7 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
                     x: rect.x + rule_px + pending.padding + part.dx,
                     y: rect.y + rule_px + pending.pad_y + part.dy,
                     clip: rect,
+                    src: block.src.clone(),
                 });
             }
         }
@@ -481,6 +482,7 @@ pub fn leaves<'a>(block: &'a LaidBlock, scale: f32, out: &mut Vec<Leaf<'a>>) {
                         x: column_x + table.pad_x,
                         y: origin_y + row.top + table.pad_y,
                         clip,
+                        src: block.src.clone(),
                     });
                     column_x += width;
                 }
@@ -604,6 +606,52 @@ pub fn locate_y(layout: &Layout, query: &Query, hit: Hit) -> Option<f32> {
     // The document text and the laid-out text disagreed; the closest match is
     // the last one.
     last.or(Some(block.rect.y))
+}
+
+/// Scroll the wide code block or table that holds match `hit` sideways until
+/// the match shows, a couple of characters in from the edge it came from.
+/// Returns whether anything moved.
+pub fn reveal_x(layout: &mut Layout, query: &Query, hit: Hit) -> bool {
+    let Some(block) = layout.blocks.get(hit.block) else {
+        return false;
+    };
+    let mut all = Vec::new();
+    leaves(block, layout.scale(), &mut all);
+    let mut remaining = hit.nth;
+    let mut found = None;
+    'leaves: for leaf in &all {
+        for rows in match_segments(leaf.text, query) {
+            if remaining > 0 {
+                remaining -= 1;
+                continue;
+            }
+            let Some(first) = rows.first() else {
+                break 'leaves;
+            };
+            let (x0, x1) = (leaf.x + first.x0, leaf.x + first.x1);
+            found = Some((leaf.src.clone(), leaf.clip, x0, x1, leaf.text.font_size));
+            break 'leaves;
+        }
+    }
+    let Some((src, clip, x0, x1, size)) = found else {
+        return false;
+    };
+    let margin = (2.0 * size).min(clip.w / 4.0);
+    // Past the left edge: bring the start in. Past the right: bring the end
+    // in, but never push the start out the other side.
+    let delta = if x0 - margin < clip.x {
+        x0 - margin - clip.x
+    } else {
+        (x1 + margin - clip.right())
+            .min(x0 - margin - clip.x)
+            .max(0.0)
+    };
+    if delta == 0.0 {
+        return false;
+    }
+    layout
+        .scroller_with_src(hit.block, &src)
+        .is_some_and(|block| block.scroll_by_x(delta))
 }
 
 /// Colours of search highlights.
