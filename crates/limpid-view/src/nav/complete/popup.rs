@@ -2,7 +2,10 @@
 
 use super::{ENTRY_LIMIT, Popup};
 use crate::{
-    nav::command::{BAR_PAD_X, bar_rect, bar_text_size, extent},
+    nav::{
+        command::{BAR_PAD_X, bar_rect, bar_text_size},
+        prompt::extent,
+    },
     paint::{Canvas, Rect},
     text::{Fonts, TextBlock, TextStyle},
     theme::{Color, Theme},

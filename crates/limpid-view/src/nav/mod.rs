@@ -12,6 +12,7 @@ pub mod complete;
 pub mod cursor;
 pub mod help;
 pub mod keymap;
+mod prompt;
 pub mod search;
 pub mod status;
 pub mod yank;

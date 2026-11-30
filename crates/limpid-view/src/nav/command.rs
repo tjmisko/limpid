@@ -1,9 +1,10 @@
 //! The `:` command line: parsing, and the small text editor behind both the
 //! `:` and `/` prompts.
 
+use super::prompt::{self, extent};
 use crate::{
     paint::{Canvas, Rect},
-    text::{Fonts, TextBlock, TextStyle},
+    text::Fonts,
     theme::{Color, Theme},
 };
 
@@ -474,7 +475,8 @@ pub(super) fn bar_text_size(scale: f32) -> f32 {
 
 /// The `:` bar along the bottom, above the bottom `reserved` pixels that
 /// belong to the status bar: a teal `:` already typed, then the line, on the
-/// surface colour inside a teal border.
+/// surface colour inside a teal border. A line too long for the bar shows its
+/// end.
 pub fn paint_bar(
     canvas: &mut Canvas,
     fonts: &mut Fonts,
@@ -491,37 +493,33 @@ pub fn paint_bar(
     let radius = 7.0 * scale;
     canvas.fill_rounded_rect(rect, radius, theme.surface);
     canvas.stroke_rounded_rect(rect, radius, scale.round().max(1.0), theme.teal);
-    let shape = |fonts: &mut Fonts, text: &str, color: Color| {
-        let mut block = TextBlock::new(fonts, size, size * 1.4);
-        block.set_text(fonts, text, TextStyle::mono(color), &theme.families);
-        block.set_width(fonts, None);
-        block
-    };
     let text_y = rect.y + pad_y;
-    let sigil = shape(fonts, ":", theme.teal);
-    canvas.draw_text(fonts, &sigil, rect.x + pad_x, text_y, theme.teal);
-    let x = rect.x + pad_x + extent(&sigil) + 4.0 * scale;
+    let mut paint_text = |text: &str, color: Color, x: f32, room: f32| {
+        let block = prompt::shape_end(fonts, theme, size, text, color, room);
+        canvas.draw_text(fonts, &block, x, text_y, color);
+        x + extent(&block)
+    };
+    let right = rect.right() - pad_x;
+    let sigil_x = rect.x + pad_x;
+    let x = paint_text(":", theme.teal, sigil_x, right - sigil_x) + 4.0 * scale;
+    let caret_width = 2.0 * scale;
     let caret_x = if text.is_empty() {
-        let hint = shape(fonts, COMMAND_PLACEHOLDER, theme.faint);
-        canvas.draw_text(fonts, &hint, x, text_y, theme.faint);
+        // The caret stands on the start of the hint.
+        paint_text(COMMAND_PLACEHOLDER, theme.faint, x, f32::MAX);
         x
     } else {
-        let line = shape(fonts, text, theme.ink);
-        canvas.draw_text(fonts, &line, x, text_y, theme.ink);
-        x + extent(&line) + scale
+        let gap = scale;
+        paint_text(text, theme.ink, x, right - x - gap - caret_width) + gap
     };
-    let caret_x = caret_x.min(rect.right() - pad_x);
     canvas.fill_rect(
-        Rect::new(caret_x, text_y + size * 0.15, 2.0 * scale, size * 1.1),
+        Rect::new(
+            caret_x.min(right - caret_width),
+            text_y + size * 0.15,
+            caret_width,
+            size * 1.1,
+        ),
         theme.teal,
     );
-}
-
-pub(super) fn extent(block: &TextBlock) -> f32 {
-    block
-        .glyphs()
-        .map(|glyph| glyph.x + glyph.width)
-        .fold(0.0, f32::max)
 }
 
 #[cfg(test)]
@@ -918,6 +916,82 @@ mod tests {
             shell_block("```bash\n# go\ncd x \\\n  && make\necho ok\n```").as_deref(),
             Some("cd x && make; echo ok")
         );
+    }
+
+    fn bar_pixels(width: usize, height: usize, scale: f32, text: &str) -> Vec<u32> {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let mut pixels = vec![theme.bg.to_pixel(); width * height];
+        let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32);
+        paint_bar(&mut canvas, &mut fonts, &theme, scale, 0.0, text);
+        pixels
+    }
+
+    #[test]
+    fn should_show_the_end_of_a_line_too_long_for_the_bar() {
+        for scale in [1.0, 1.5, 3.0] {
+            let bar = |text: &str| bar_pixels(800, 400, scale, text);
+            let end = "/the end of it.md";
+            let hidden = |start: &str| format!("e {}{end}", start.repeat(400));
+            assert!(
+                bar(&hidden("x")) == bar(&format!("e yyy{}{end}", "x".repeat(400))),
+                "what is hidden does not show"
+            );
+            let typed = |last: &str| bar(&format!("{}{last}", hidden("x")));
+            assert!(typed("i") != typed("w"), "what is typed last does");
+            assert!(bar(&hidden("x")) != bar(&format!("e {end}")));
+        }
+    }
+
+    #[test]
+    fn should_keep_the_text_the_sigil_and_the_caret_inside_the_bar() {
+        let (width, height) = (500, 300);
+        let teal = Theme::dark().teal.to_pixel();
+        for text in ["x".repeat(400), "日本".repeat(200), "wq".to_owned()] {
+            for scale in [1.0, 2.0] {
+                let empty = bar_pixels(width, height, scale, " ");
+                let pixels = bar_pixels(width, height, scale, &text);
+                let mut canvas_pixels = vec![0; width * height];
+                let canvas = Canvas::new(&mut canvas_pixels, width as u32, height as u32);
+                let rect = bar_rect(&canvas, scale, 0.0).unwrap();
+                let middle = (rect.y + rect.h / 2.0) as usize;
+                let padding = (rect.right() - BAR_PAD_X * scale).ceil() as usize;
+                let text_start = (rect.x + BAR_PAD_X * scale) as usize;
+                for (row, (line, bare)) in pixels.chunks(width).zip(empty.chunks(width)).enumerate()
+                {
+                    assert_eq!(line[padding..], bare[padding..], "row {row} at {scale}");
+                    assert_eq!(line[..text_start], bare[..text_start]);
+                }
+                let sigil = text_start..text_start + (8.0 * scale) as usize;
+                for (line, bare) in pixels.chunks(width).zip(empty.chunks(width)) {
+                    assert_eq!(line[sigil.clone()], bare[sigil.clone()], "the sigil stays");
+                }
+                let caret = pixels[middle * width..][text_start..padding]
+                    .iter()
+                    .rposition(|pixel| *pixel == teal)
+                    .expect("the caret shows");
+                if text.len() > 2 {
+                    let short = (padding - text_start - caret) as f32;
+                    assert!(short < 24.0 * scale, "near the end: {short}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_not_panic_when_the_line_is_huge_or_the_window_tiny() {
+        let texts = [
+            "x".repeat(2_000_000),
+            "\u{1f468}\u{200d}\u{1f469}".repeat(5_000),
+            "e\u{301}".repeat(5_000),
+        ];
+        for (width, height) in [(1, 1), (30, 60), (70, 70), (93, 80), (140, 200), (600, 300)] {
+            for scale in [0.5, 1.0, 1.25, 3.0] {
+                for text in &texts {
+                    bar_pixels(width, height, scale, text);
+                }
+            }
+        }
     }
 
     #[test]

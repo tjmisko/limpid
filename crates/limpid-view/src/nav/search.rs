@@ -8,7 +8,10 @@
 
 use crate::{
     layout::{Content, LaidBlock, Layout, inline::RichText},
-    nav::cursor::Env,
+    nav::{
+        cursor::Env,
+        prompt::{self, extent},
+    },
     paint::{Canvas, Rect},
     text::{Fonts, TextBlock, TextStyle},
     theme::{Color, Theme},
@@ -674,13 +677,6 @@ fn shaped(fonts: &mut Fonts, theme: &Theme, size: f32, text: &str, color: Color)
     block
 }
 
-fn extent(block: &TextBlock) -> f32 {
-    block
-        .glyphs()
-        .map(|glyph| glyph.x + glyph.width)
-        .fold(0.0, f32::max)
-}
-
 /// The search box in the bottom-right corner, above the bottom `reserved`
 /// pixels that belong to the status bar. Amber text on the surface colour
 /// inside a teal border.
@@ -710,7 +706,6 @@ pub fn paint_box(
     let border = scale.round().max(1.0);
     canvas.fill_rounded_rect(rect, radius, theme.surface);
     canvas.stroke_rounded_rect(rect, radius, border, theme.teal);
-    let room = box_width - 2.0 * pad_x - size * 0.6;
     let text_y = rect.y + pad_y;
     if text.is_empty() {
         let hint = shaped(fonts, theme, size, SEARCH_PLACEHOLDER, theme.faint);
@@ -724,16 +719,9 @@ pub fn paint_box(
         canvas.fill_rect(caret, theme.amber);
         return;
     }
-    // A long pattern shows its tail, where the caret is.
-    let mut shown = text;
-    let mut block = shaped(fonts, theme, size, shown, theme.amber);
-    while extent(&block) > room {
-        let Some((at, _)) = shown.char_indices().nth(1) else {
-            break;
-        };
-        shown = &shown[at..];
-        block = shaped(fonts, theme, size, shown, theme.amber);
-    }
+    // A long pattern shows its end, where the caret is.
+    let room = box_width - 2.0 * pad_x - size * 0.6;
+    let block = prompt::shape_end(fonts, theme, size, text, theme.amber, room);
     canvas.draw_text(fonts, &block, rect.x + pad_x, text_y, theme.amber);
     let caret_x = rect.x + pad_x + extent(&block) + 1.0 * scale;
     let caret = Rect::new(caret_x, text_y + size * 0.15, 2.0 * scale, size * 1.1);
@@ -1169,6 +1157,28 @@ mod tests {
             Some(theme.bg.to_pixel()),
             "left of the box is untouched"
         );
+    }
+
+    #[test]
+    fn should_show_the_end_of_a_pattern_too_long_for_the_box() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let mut boxed = |text: &str| {
+            let mut pixels = vec![theme.bg.to_pixel(); 600 * 200];
+            let mut canvas = Canvas::new(&mut pixels, 600, 200);
+            paint_box(&mut canvas, &mut fonts, &theme, 1.0, 10.0, text);
+            pixels
+        };
+        let long = |start: &str, end: &str| format!("{start}{}{end}", "x".repeat(200));
+        assert!(boxed(&long("a", "end")) == boxed(&long("bcd", "end")));
+        assert!(boxed(&long("a", "endi")) != boxed(&long("a", "endw")));
+        let shown = "x".repeat(40);
+        let cue = theme.faint.to_pixel();
+        assert!(
+            boxed(&shown).contains(&cue),
+            "an ellipsis for what is hidden"
+        );
+        assert!(!boxed("xxxx").contains(&cue));
     }
 
     #[test]
