@@ -101,10 +101,27 @@ impl EmptyPage {
                     self.open(&path);
                 }
             }
-            OverlayDone::Command(command) => self.outbox.push(WindowRequest::Command(command)),
+            OverlayDone::Command(command) => {
+                let command = self.expand_arguments(command);
+                self.outbox.push(WindowRequest::Command(command));
+            }
         }
         self.ensure_overlay();
         true
+    }
+
+    /// The window keeps an argument's path as given, so it is resolved here.
+    fn expand_arguments(&self, command: BufferCommand) -> BufferCommand {
+        let expand = |typed: &str| {
+            super::expand_path(typed, &self.root, None)
+                .to_string_lossy()
+                .into_owned()
+        };
+        match command {
+            BufferCommand::ArgAdd(path) => BufferCommand::ArgAdd(expand(&path)),
+            BufferCommand::ArgDelete(path) => BufferCommand::ArgDelete(expand(&path)),
+            other => other,
+        }
     }
 
     fn open(&mut self, path: &std::path::Path) {
@@ -321,6 +338,28 @@ mod tests {
             "{requests:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn should_resolve_argument_paths_from_its_directory() {
+        let dir = std::env::temp_dir().join(format!("limpid-empty-args-{}", std::process::id()));
+        let mut page = empty();
+        page.set_working_dir(&dir);
+        let expanded = dir.join("plan.md").to_string_lossy().into_owned();
+        for (typed, wanted) in [
+            (
+                BufferCommand::ArgAdd("plan.md".into()),
+                BufferCommand::ArgAdd(expanded.clone()),
+            ),
+            (
+                BufferCommand::ArgDelete("plan.md".into()),
+                BufferCommand::ArgDelete(expanded.clone()),
+            ),
+        ] {
+            page.overlay.finish_with(Picked::Command(typed));
+            page.poll_overlay();
+            assert_eq!(page.take_requests(), vec![WindowRequest::Command(wanted)]);
+        }
     }
 
     #[test]
