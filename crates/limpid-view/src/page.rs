@@ -4147,6 +4147,24 @@ mod tests {
     }
 
     #[test]
+    fn should_accept_the_directory_tab_completed_when_a_slash_is_typed() {
+        let current = scratch_file("complete-slash", "# From\n");
+        let dir = current.parent().unwrap();
+        std::fs::create_dir(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/inner.md"), "# Inner\n").unwrap();
+        let mut page = page("# Hello\n");
+        page.set_working_dir(dir);
+        paint(&mut page, 600, 400, 1.0);
+        press(&mut page, ":");
+        type_line(&mut page, "e do");
+        assert_eq!(complete(&mut page), "e docs/");
+        type_line(&mut page, "/");
+        assert_eq!(page.nav.command_box(), Some("e docs/"));
+        assert_eq!(complete(&mut page), "e docs/inner.md");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn should_paint_the_candidates_above_the_command_line() {
         let mut page = page("# Hello\n");
         page.chrome = true;

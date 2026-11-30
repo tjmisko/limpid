@@ -384,6 +384,8 @@ struct Menu {
     found: Found,
     /// The name on the line; `None` while it is what was typed.
     at: Option<usize>,
+    /// Whether Tab put the directory that ends `typed` there.
+    typed_placed: bool,
 }
 
 impl Menu {
@@ -400,6 +402,14 @@ impl Menu {
             Some(at) => format!("{}{}", &self.typed[..self.start], self.found.names[at]),
             None => self.typed.clone(),
         };
+    }
+
+    /// Whether the line ends with a directory Tab put there.
+    fn placed(&self) -> bool {
+        match self.at {
+            Some(at) => self.found.names[at].ends_with('/'),
+            None => self.typed_placed && self.line == self.typed,
+        }
     }
 
     /// Extend what was typed as far as every name agrees. False when that adds
@@ -449,6 +459,9 @@ pub struct Completer {
     lister: Arc<dyn Lister>,
     readers: Readers,
     state: State,
+    /// The line, while its last directory's `/` came from Tab rather than
+    /// from the user. Outlives the menu, so `/` is accepted after it too.
+    placed: Option<String>,
 }
 
 impl Default for Completer {
@@ -459,6 +472,7 @@ impl Default for Completer {
             lister: Arc::new(FsLister),
             readers: Readers::shared(),
             state: State::Idle,
+            placed: None,
         }
     }
 }
@@ -493,12 +507,29 @@ impl Completer {
     /// Forget any completion under way, as when the line closes.
     pub fn reset(&mut self) {
         self.state = State::Idle;
+        self.placed = None;
+    }
+
+    /// Type `text` on `line`. A separator right after a directory Tab put
+    /// there accepts the directory, which already ends in one.
+    pub fn insert(&mut self, line: &mut LineEditor, text: &str) {
+        let mut typed = text.chars();
+        let separator = typed.next().is_some_and(is_separator) && typed.next().is_none();
+        if separator && self.placed.as_deref() == Some(line.text()) {
+            self.reset();
+            return;
+        }
+        line.insert(text);
+        self.line_changed(line.text());
     }
 
     /// The line after a key that was not Tab: an edit ends the completion.
     pub fn line_changed(&mut self, line: &str) {
         if self.line().is_some_and(|own| own != line) {
-            self.reset();
+            self.state = State::Idle;
+        }
+        if self.placed.as_deref() != Some(line) {
+            self.placed = None;
         }
     }
 
@@ -521,13 +552,14 @@ impl Completer {
             State::Menu(menu) => {
                 menu.step(backward);
                 line.set_text(&menu.line);
+                self.placed = menu.placed().then(|| menu.line.clone());
             }
             State::Idle | State::Notice { .. } => self.begin(line, backward),
         }
     }
 
     fn begin(&mut self, line: &mut LineEditor, backward: bool) {
-        self.reset();
+        self.state = State::Idle;
         let (argument, kind) = match line_context(line.text()) {
             LineContext::Other => return,
             LineContext::Name { start } => {
@@ -538,6 +570,7 @@ impl Completer {
         };
         if &line.text()[argument..] == "~" && self.base.home.is_some() {
             line.insert("/");
+            self.placed = Some(line.text().to_owned());
             return;
         }
         let request = PathRequest::new(line.text(), argument, kind, &self.base);
@@ -561,7 +594,7 @@ impl Completer {
     /// Put what was found to use on `line`, which has not changed since.
     fn settle(&mut self, line: &mut LineEditor, start: usize, found: Found, backward: bool) {
         let typed = line.text().to_owned();
-        self.reset();
+        self.state = State::Idle;
         if found.names.is_empty() {
             let text = if found.truncated {
                 NO_MATCHES_READ
@@ -574,9 +607,11 @@ impl Completer {
         // Not known to be the only one when entries were left unread.
         if let ([only], false) = (found.names.as_slice(), found.truncated) {
             line.set_text(&format!("{}{only}", &typed[..start]));
+            self.placed = only.ends_with('/').then(|| line.text().to_owned());
             return;
         }
         let mut menu = Menu {
+            typed_placed: self.placed.as_deref() == Some(typed.as_str()),
             line: typed.clone(),
             typed,
             start,
@@ -587,6 +622,7 @@ impl Completer {
             menu.step(backward);
         }
         line.set_text(&menu.line);
+        self.placed = menu.placed().then(|| menu.line.clone());
         self.state = State::Menu(menu);
     }
 

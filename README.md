@@ -91,7 +91,8 @@ in, or the one `limpid DIR` named. `:e PATH` and `:!cmd` start there and
 picker over that directory alone. `:cd DIR` moves the window (`:cd` alone goes home,
 `:cd -` back), and `:pwd` shows where it is. On the `:` line, `Tab` completes
 command names and the paths of `:e`, `:argadd`, `:argdelete` and `:cd`: first as
-far as the matches agree, then through each in turn (`Shift-Tab` backwards).
+far as the matches agree, then through each in turn (`Shift-Tab` backwards). `/`
+after a completed directory accepts it, so the next `Tab` looks inside.
 `--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`

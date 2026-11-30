@@ -1300,7 +1300,7 @@ impl PickerPage {
                 }
             }
             _ => match &input.text {
-                Some(text) if !chord.alt => self.line.insert(text),
+                Some(text) if !chord.alt => self.completer.insert(&mut self.line, text),
                 _ => return false,
             },
         }
@@ -2880,6 +2880,10 @@ mod tests {
         }
         assert!(!page.wants_ticks());
         assert_eq!(page.line.text(), "cd plans/");
+        page.command_key(&key("/"));
+        assert_eq!(page.line.text(), "cd plans/", "`/` accepts the directory");
+        page.command_key(&key("/"));
+        assert_eq!(page.line.text(), "cd plans//");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

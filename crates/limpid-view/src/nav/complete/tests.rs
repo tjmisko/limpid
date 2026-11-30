@@ -120,6 +120,11 @@ impl Line {
         self
     }
 
+    /// A key that types `text`.
+    fn key(&mut self, text: &str) {
+        self.completer.insert(&mut self.line, text);
+    }
+
     /// Wait for the answer of a lister that will give one.
     fn settle(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -217,6 +222,141 @@ fn should_cycle_at_once_when_the_prefix_cannot_grow() {
             ..
         })
     ));
+}
+
+/// Every key that types a separator here: `\\` is one only on Windows.
+fn separators() -> impl Iterator<Item = &'static str> {
+    ["/", "\\"]
+        .into_iter()
+        .filter(|key| key.chars().all(is_separator))
+}
+
+fn nested() -> Fake {
+    Fake::new(&[
+        ("/work", &["docs/", "done/", "dune.md"]),
+        ("/work/docs", &["a.md", "b.md"]),
+        ("/work/done", &[]),
+    ])
+}
+
+#[test]
+fn should_accept_a_cycled_directory_when_a_separator_is_typed() {
+    for separator in separators() {
+        let mut line = Line::new(nested());
+        assert_eq!(line.set("e d").tab(), "e docs/");
+        line.key(separator);
+        assert_eq!(line.line.text(), "e docs/");
+        assert_eq!(line.popup(), None, "the cycle is over");
+        assert_eq!(line.tab(), "e docs/a.md", "Tab descends");
+        line.set("e d").back();
+        line.press(true);
+        assert_eq!(line.back(), "e docs/", "backwards too");
+        line.key(separator);
+        assert_eq!(line.line.text(), "e docs/");
+    }
+}
+
+#[test]
+fn should_accept_a_single_directory_once_when_a_separator_is_typed() {
+    for separator in separators() {
+        for (typed, completed) in [
+            ("e doc", "e docs/"),
+            ("cd doc", "cd docs/"),
+            ("arga doc", "arga docs/"),
+            ("cd ~", "cd ~/"),
+            ("cd ..", "cd ../"),
+            ("e docs/..", "e docs/../"),
+        ] {
+            let mut line = Line::new(nested());
+            assert_eq!(line.set(typed).tab(), completed);
+            line.key(separator);
+            assert_eq!(line.line.text(), completed);
+            line.key(separator);
+            assert_eq!(line.line.text(), format!("{completed}{separator}"));
+        }
+    }
+}
+
+#[test]
+fn should_still_accept_the_directory_when_the_next_tab_found_nothing_or_is_reading() {
+    let mut line = Line::new(nested());
+    assert_eq!(line.set("e don").tab(), "e done/");
+    line.tab();
+    assert_eq!(line.popup(), Some(Popup::Notice("no matches")));
+    line.key("/");
+    assert_eq!(line.line.text(), "e done/");
+    assert_eq!(line.popup(), None);
+
+    let stalled = Arc::new(Stalled::default());
+    let mut line = Line::shared(stalled.clone());
+    assert_eq!(line.set("cd ~").tab(), "cd ~/");
+    line.completer.tab(&mut line.line, false);
+    line.key("/");
+    assert_eq!(line.line.text(), "cd ~/");
+    assert_eq!(line.completer.tick_period(), None);
+    stalled.release();
+}
+
+#[test]
+fn should_accept_the_directory_when_the_cycle_inside_it_came_back_round() {
+    let mut line = Line::new(nested());
+    assert_eq!(line.set("e doc").tab(), "e docs/");
+    for wanted in ["e docs/a.md", "e docs/b.md", "e docs/"] {
+        assert_eq!(line.tab(), wanted);
+    }
+    line.key("/");
+    assert_eq!(line.line.text(), "e docs/");
+}
+
+#[test]
+fn should_type_a_separator_that_follows_anything_but_a_completed_directory() {
+    let mut line = Line::new(nested());
+    for (start, wanted) in [
+        ("e ", "e //x"),
+        ("e docs/", "e docs///x"),
+        ("cd ../", "cd ..///x"),
+    ] {
+        line.set(start);
+        for key in ["/", "/", "x"] {
+            line.key(key);
+        }
+        assert_eq!(line.line.text(), wanted);
+    }
+    assert_eq!(line.set("e du").tab(), "e dune.md");
+    line.key("/");
+    assert_eq!(line.line.text(), "e dune.md/", "after a file");
+
+    // Cycling back to a directory the user typed.
+    line.set("e docs/");
+    for wanted in ["e docs/a.md", "e docs/b.md", "e docs/"] {
+        assert_eq!(line.tab(), wanted);
+    }
+    line.key("/");
+    assert_eq!(line.line.text(), "e docs//");
+
+    // Deleting the separator and typing it again makes it the user's.
+    assert_eq!(line.set("e doc").tab(), "e docs/");
+    line.set("e docs");
+    line.key("/");
+    line.key("/");
+    assert_eq!(line.line.text(), "e docs//");
+
+    // As does the line closing and the same text being pasted.
+    assert_eq!(line.set("e doc").tab(), "e docs/");
+    line.completer.reset();
+    line.line.set_text("e docs/");
+    line.key("/");
+    assert_eq!(line.line.text(), "e docs//");
+
+    assert_eq!(line.set("e doc").tab(), "e docs/");
+    line.key("x");
+    assert_eq!(line.line.text(), "e docs/x", "other keys type");
+    #[cfg(unix)]
+    {
+        assert_eq!(line.set("e doc").tab(), "e docs/");
+        line.key("\\");
+        assert_eq!(line.line.text(), "e docs/\\", "not a separator here");
+    }
 }
 
 #[test]

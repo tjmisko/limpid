@@ -986,8 +986,12 @@ impl Nav {
         if chord.ctrl || chord.alt {
             return;
         }
-        if let Some(text) = &input.text {
-            self.line.insert(text);
+        let Some(text) = &input.text else {
+            return;
+        };
+        match self.mode {
+            Mode::Command => self.completer.insert(&mut self.line, text),
+            _ => self.line.insert(text),
         }
     }
 
