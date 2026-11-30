@@ -217,6 +217,8 @@ mode. To its left is where the window is in the document, as in vim: `Top` at
 the very top, `Bottom` once the end is in view, `All` when the whole document
 fits, and 1% to 99% in between. Narrow windows drop that label, then the icon.
 
+`F11` toggles fullscreen from any page, list or editor. It cannot be remapped.
+
 Agent pages save replies beside their cached page. Replies to a markdown file
 are stored as HTML comments in that file. limpid refuses to write an annotation
 if the file changed since it was rendered.

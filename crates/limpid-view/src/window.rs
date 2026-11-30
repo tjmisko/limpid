@@ -27,8 +27,8 @@ use winit::{
     dpi::LogicalSize,
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, OwnedDisplayHandle},
-    keyboard::ModifiersState,
-    window::{CursorIcon, Window, WindowId},
+    keyboard::{Key, ModifiersState, NamedKey},
+    window::{CursorIcon, Fullscreen, Window, WindowId},
 };
 
 /// Set the Wayland app id and X11 class, which compositor rules match on.
@@ -291,11 +291,27 @@ struct OpenWindow {
     redraw_queued: bool,
     /// The title last given to the window.
     title: String,
-    /// Whether shift is held, which turns the wheel sideways.
-    shift: bool,
+    /// The modifiers held; shift turns the wheel sideways.
+    modifiers: ModifiersState,
+}
+
+/// `F11` alone belongs to the window, whatever page, prompt or editor has the
+/// keyboard. With a modifier it is left to the page.
+fn is_fullscreen_key(key: &Key, modifiers: ModifiersState) -> bool {
+    modifiers.is_empty() && *key == Key::Named(NamedKey::F11)
 }
 
 impl OpenWindow {
+    /// Fill the screen, or go back. The window's own state decides, so a
+    /// change the compositor made counts.
+    fn toggle_fullscreen(&self) {
+        let target = match self.window.fullscreen() {
+            Some(_) => None,
+            None => Some(Fullscreen::Borderless(None)),
+        };
+        self.window.set_fullscreen(target);
+    }
+
     fn page(&mut self) -> &mut dyn Page {
         self.buffers.current_mut()
     }
@@ -529,7 +545,7 @@ impl App {
                 .with_working_dir(dir),
             redraw_queued: false,
             title,
-            shift: false,
+            modifiers: ModifiersState::empty(),
         };
         open.request_redraw();
         self.windows.insert(window.id(), open);
@@ -826,8 +842,16 @@ impl App {
                 open.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
-                open.shift = modifiers.state().shift_key();
+                open.modifiers = modifiers.state();
                 open.buffers.modifiers_changed(modifiers.state());
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if is_fullscreen_key(&event.logical_key, open.modifiers) =>
+            {
+                // Held down, the key must not flicker in and out.
+                if event.state == ElementState::Pressed && !event.repeat {
+                    open.toggle_fullscreen();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let changed = open.page().key(&event);
@@ -852,7 +876,7 @@ impl App {
                 open.window.set_cursor(icon);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let event = PointerEvent::from_scroll(delta, open.shift);
+                let event = PointerEvent::from_scroll(delta, open.modifiers.shift_key());
                 if open.page().pointer(event) {
                     open.request_redraw();
                 }
@@ -894,6 +918,27 @@ mod tests {
     use limpid_core::{settings::Settings, transport::Scheme};
     use std::cell::RefCell;
     use winit::dpi::PhysicalPosition;
+
+    #[test]
+    fn should_take_f11_for_fullscreen_only_when_no_modifier_is_held() {
+        let f11 = Key::Named(NamedKey::F11);
+        assert!(is_fullscreen_key(&f11, ModifiersState::empty()));
+        for held in [
+            ModifiersState::SHIFT,
+            ModifiersState::CONTROL,
+            ModifiersState::ALT,
+            ModifiersState::SUPER,
+        ] {
+            assert!(!is_fullscreen_key(&f11, held), "{held:?}");
+        }
+        for other in [
+            Key::Named(NamedKey::F10),
+            Key::Named(NamedKey::Escape),
+            Key::Character("f".into()),
+        ] {
+            assert!(!is_fullscreen_key(&other, ModifiersState::empty()));
+        }
+    }
 
     fn assert_scroll_direction(down: MouseScrollDelta, up: MouseScrollDelta) {
         let source: String = (0..100).map(|n| format!("paragraph {n}\n\n")).collect();

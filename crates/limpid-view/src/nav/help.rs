@@ -176,6 +176,10 @@ pub fn rows(keymap: &Keymap) -> Vec<Row> {
         });
     }
     rows.push(Row {
+        keys: "F11".into(),
+        what: "Toggle fullscreen",
+    });
+    rows.push(Row {
         keys: "1-9".into(),
         what: describe(Action::PickOption(1)),
     });
