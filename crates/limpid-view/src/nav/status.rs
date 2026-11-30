@@ -109,7 +109,14 @@ pub struct StatusView {
     pub right: String,
     /// Shown left of `right` for as long as the page holds it.
     pub notice: Option<Notice>,
+    /// Whole percent of the document above the window, at the far right.
+    /// Dropped before anything else when the bar is too narrow for it.
+    pub progress: Option<u8>,
 }
+
+/// The widest figure the bar shows, which sets the width its slot keeps so
+/// that what is left of it does not shift as the digits change.
+const WIDEST_PROGRESS: &str = "100%";
 
 /// Height of the bar in device pixels.
 pub fn height(theme: &Theme, scale: f32) -> f32 {
@@ -188,6 +195,32 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     canvas.draw_text(fonts, &tag, pad, text_y, tag_color);
     let x = pad + text_width(&tag) + 14.0 * scale;
 
+    let mut edge = width - pad;
+    let mut room_to = width;
+    let gap = 14.0 * scale;
+    if let Some(percent) = view.progress {
+        let slot = text_width(&shape(
+            fonts,
+            theme,
+            scale,
+            WIDEST_PROGRESS,
+            TextStyle::mono(theme.muted),
+        ));
+        if edge - slot >= x {
+            let figure = shape(
+                fonts,
+                theme,
+                scale,
+                &format!("{}%", percent.min(100)),
+                TextStyle::mono(theme.muted),
+            );
+            let at = edge - text_width(&figure);
+            canvas.draw_text(fonts, &figure, at, text_y, theme.muted);
+            edge -= slot + gap;
+            room_to = edge;
+        }
+    }
+
     let right = (!view.right.is_empty()).then(|| {
         shape(
             fonts,
@@ -199,21 +232,18 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     });
     let right_left = right
         .as_ref()
-        .map_or(width, |block| width - pad - text_width(block));
+        .map_or(room_to, |block| edge - text_width(block));
     let notice = view.notice.as_ref().map(|notice| {
         let color = notice_color(theme, notice.tone);
         let block = shape(fonts, theme, scale, &notice.text, TextStyle::mono(color));
         (block, color)
     });
-    let notice_left = notice.as_ref().map_or(right_left, |(block, _)| {
-        let gap = if right.is_some() { 14.0 * scale } else { 0.0 };
-        let edge = if right.is_some() {
-            right_left
-        } else {
-            width - pad
-        };
-        edge - gap - text_width(block)
-    });
+    let notice_left = notice
+        .as_ref()
+        .map_or(right_left, |(block, _)| match right {
+            Some(_) => right_left - gap - text_width(block),
+            None => edge - text_width(block),
+        });
 
     if let Some(prompt) = &view.prompt {
         let line = format!("{}{}", prompt.sigil, prompt.text);
@@ -317,6 +347,7 @@ mod tests {
             prompt: None,
             right: "[1/3]".into(),
             notice: None,
+            progress: None,
         }
     }
 
@@ -454,5 +485,68 @@ mod tests {
             2.0,
             &long,
         );
+    }
+
+    fn painted_at(theme: &Theme, view: &StatusView, width: u32, scale: f32) -> Vec<u32> {
+        let mut pixels = vec![0u32; (width * 120) as usize];
+        paint(
+            &mut Canvas::new(&mut pixels, width, 120),
+            &mut Fonts::new(),
+            theme,
+            scale,
+            view,
+        );
+        pixels
+    }
+
+    #[test]
+    fn should_not_move_its_neighbours_when_the_figure_changes_width() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for scale in [1.0, 2.0] {
+                let mut shown = view(StateName::Page);
+                shown.progress = Some(5);
+                let five = painted_at(&theme, &shown, 600, scale);
+                shown.progress = Some(100);
+                let full = painted_at(&theme, &shown, 600, scale);
+                shown.progress = Some(42);
+                let mid = painted_at(&theme, &shown, 600, scale);
+                let left = (600.0 - 12.0 * scale - 130.0 * scale) as usize;
+                for (row, ((a, b), c)) in five
+                    .chunks(600)
+                    .zip(full.chunks(600))
+                    .zip(mid.chunks(600))
+                    .enumerate()
+                {
+                    assert_eq!(a[..left], b[..left], "row {row} at {scale}");
+                    assert_eq!(a[..left], c[..left], "row {row} at {scale}");
+                }
+                assert_ne!(five, full, "the figure itself is drawn");
+                assert_ne!(
+                    five,
+                    painted_at(&theme, &view(StateName::Page), 600, scale),
+                    "and 5% differs from none"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_drop_the_figure_when_it_would_reach_the_state_label() {
+        let theme = Theme::dark();
+        let mut bare = view(StateName::Page);
+        bare.message.clear();
+        bare.right.clear();
+        let mut with = bare.clone();
+        with.progress = Some(50);
+        for scale in [1.0, 2.0] {
+            for width in [0u32, 1, 40, 80, 100] {
+                assert!(
+                    painted_at(&theme, &with, width, scale)
+                        == painted_at(&theme, &bare, width, scale),
+                    "{width} at {scale}"
+                );
+            }
+            assert!(painted_at(&theme, &with, 400, scale) != painted_at(&theme, &bare, 400, scale));
+        }
     }
 }
