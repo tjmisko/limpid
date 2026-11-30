@@ -2874,7 +2874,7 @@ mod tests {
         for _ in 0..200 {
             press(&mut page, "+");
         }
-        assert!((page.font_size() / base - 2.0).abs() < 0.01);
+        assert!((page.font_size() / base - 3.0).abs() < 0.01);
         for _ in 0..400 {
             press(&mut page, "-");
         }
@@ -2934,7 +2934,7 @@ mod tests {
         let base = page.font_size();
         let mut high = chrome_page("text\n").with_zoom(5.0);
         paint(&mut high, 600, 400, 1.0);
-        assert!((high.font_size() / base - 2.0).abs() < 1e-4);
+        assert!((high.font_size() / base - 3.0).abs() < 1e-4);
         let mut low = chrome_page("text\n").with_zoom(0.1);
         paint(&mut low, 600, 400, 1.0);
         assert!((low.font_size() / base - 0.5).abs() < 1e-4);
@@ -2970,7 +2970,7 @@ mod tests {
         assert!(log.borrow().is_empty());
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let mut page = chrome_page("text\n")
-            .with_zoom(2.0)
+            .with_zoom(3.0)
             .with_zoom_memory(Box::new(Remembers(log.clone())));
         paint(&mut page, 600, 400, 1.0);
         press(&mut page, "+");
