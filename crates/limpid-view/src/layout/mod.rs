@@ -28,7 +28,7 @@ use boxes::BoxEnv;
 use inline::RichText;
 use limpid_core::{doc::Doc, settings::RailMode};
 use rail::RailLayout;
-use std::{ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 /// Layout choices that are not part of the [`Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +247,26 @@ impl LaidBlock {
         matches!(self.content, Content::Code { .. }) && self.scroll_by_x(delta)
     }
 
+    fn children_mut(&mut self) -> &mut [LaidBlock] {
+        match &mut self.content {
+            Content::Children(children)
+            | Content::Item { children, .. }
+            | Content::Quote { children, .. } => children,
+            _ => &mut [],
+        }
+    }
+
+    /// Call `visit` on every code block or table at or under this block that
+    /// scrolls sideways.
+    fn for_each_scroller(&mut self, visit: &mut dyn FnMut(&mut LaidBlock)) {
+        for child in self.children_mut() {
+            child.for_each_scroller(visit);
+        }
+        if self.scroll_x().is_some() {
+            visit(self);
+        }
+    }
+
     /// Child indices leading to the deepest block that scrolls sideways and
     /// passes `wanted`, looking only inside blocks that pass `enter`. Empty
     /// for this block itself.
@@ -336,6 +356,10 @@ struct State {
     /// Where the first block starts.
     first_top: f32,
     complete: bool,
+    /// Sideways offsets, in ems, of blocks (by source range) that are not
+    /// laid out yet or were laid out before and will be again. Offsets of
+    /// laid blocks live in the blocks; see [`Layout::side_scrolls`].
+    side: HashMap<Range<usize>, f32>,
 }
 
 pub struct Layout {
@@ -452,6 +476,7 @@ pub fn lay_out_in(
             bottom: top,
             first_top: top,
             complete: false,
+            side: HashMap::new(),
         },
     };
     if doc.blocks.is_empty() {
@@ -559,6 +584,7 @@ impl Layout {
         self.state.margins.push(margin_bottom);
         self.state.next += 1;
         self.blocks.push(laid);
+        self.restore_side_scroll_in_last();
         self.height = self.state.bottom;
         if self.state.next >= doc.blocks.len() {
             self.finish();
@@ -653,6 +679,7 @@ impl Layout {
         else {
             return false;
         };
+        self.remember_side_scroll(first);
         self.blocks.truncate(first);
         self.state.margins.truncate(first);
         self.state.next = first;
@@ -668,6 +695,81 @@ impl Layout {
         self.state.complete = false;
         self.height = self.state.bottom;
         true
+    }
+
+    /// What one em is for sideways offsets: the body font at this scale.
+    /// Offsets kept in ems keep the same text at the left edge when the zoom
+    /// or the display scale changes.
+    fn side_unit(&self) -> f32 {
+        (self.state.theme.font_size * self.state.scale).max(f32::EPSILON)
+    }
+
+    /// Copy the offsets of the laid blocks from top-level block `from` on
+    /// into the kept ones: an offset above zero is kept, a block back at
+    /// zero forgets its entry. A block that fits (no sideways scroll at this
+    /// width) keeps what it had, so a narrower window brings it back.
+    fn remember_side_scroll(&mut self, from: usize) {
+        let unit = self.side_unit();
+        let mut seen = Vec::new();
+        for block in self.blocks.iter_mut().skip(from) {
+            block.for_each_scroller(&mut |block| {
+                seen.push((block.src.clone(), block.scroll_x().unwrap_or(0.0)));
+            });
+        }
+        for (src, at) in seen {
+            if at > 0.0 {
+                self.state.side.insert(src, at / unit);
+            } else {
+                self.state.side.remove(&src);
+            }
+        }
+    }
+
+    /// Every sideways offset above zero, by the source range of its block,
+    /// in ems: those of laid blocks and those kept for blocks not laid yet.
+    pub fn side_scrolls(&mut self) -> Vec<(Range<usize>, f32)> {
+        self.remember_side_scroll(0);
+        self.state
+            .side
+            .iter()
+            .map(|(src, em)| (src.clone(), *em))
+            .collect()
+    }
+
+    /// Offset the blocks whose source range is in `kept` (ems) sideways, now
+    /// for those laid out and as each of the others is laid. Replaces what was
+    /// kept before.
+    pub fn restore_side_scroll(&mut self, kept: HashMap<Range<usize>, f32>) {
+        self.state.side = kept;
+        if self.state.side.is_empty() {
+            return;
+        }
+        let unit = self.side_unit();
+        let side = &self.state.side;
+        for block in &mut self.blocks {
+            block.for_each_scroller(&mut |block| {
+                if let Some(em) = side.get(&block.src) {
+                    block.set_scroll_x(em * unit);
+                }
+            });
+        }
+    }
+
+    /// Offset the scrolling blocks of the block just laid, if offsets are kept
+    /// for them.
+    fn restore_side_scroll_in_last(&mut self) {
+        if self.state.side.is_empty() {
+            return;
+        }
+        let unit = self.side_unit();
+        let side = &self.state.side;
+        if let Some(block) = self.blocks.last_mut() {
+            block.for_each_scroller(&mut |block| {
+                if let Some(em) = side.get(&block.src) {
+                    block.set_scroll_x(em * unit);
+                }
+            });
+        }
     }
 
     /// Whether top-level block `index` is a reply laid inside the question box
@@ -949,6 +1051,18 @@ mod tests {
             _ => None,
         }
         .expect("the block shows display math")
+    }
+
+    #[test]
+    fn should_keep_the_sideways_offset_when_a_math_result_lays_the_blocks_out_again() {
+        let markdown = format!("$$x^2$$\n\n```\n{}\n```\n", "w".repeat(400));
+        let (doc, mut layout, mut fonts) = laid(&markdown, 900.0);
+        assert!(layout.blocks[1].set_scroll_x(80.0));
+        let hash = pending_hash(&layout.blocks[0]);
+        assert!(layout.refresh_pending(&[hash]));
+        assert!(layout.blocks.is_empty(), "the code block is laid again too");
+        layout.ensure_block(1, &doc, &mut fonts);
+        assert_eq!(layout.blocks[1].scroll_x(), Some(80.0));
     }
 
     #[test]
