@@ -148,8 +148,20 @@ pub(super) fn shape_start(
     color: Color,
     room: f32,
 ) -> TextBlock {
+    shape_start_in(fonts, theme, (size, size * 1.4), text, color, room)
+}
+
+/// [`shape_start`] with the line height given: `(size, line height)`.
+pub(super) fn shape_start_in(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    (size, line): (f32, f32),
+    text: &str,
+    color: Color,
+    room: f32,
+) -> TextBlock {
     let mut shape = |head: &str, hidden: &str| {
-        let mut block = TextBlock::new(fonts, size, size * 1.4);
+        let mut block = TextBlock::new(fonts, size, line);
         let spans = [
             Span {
                 text: head,

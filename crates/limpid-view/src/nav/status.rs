@@ -1,6 +1,7 @@
 //! The one-line status bar: the state name, flashes, the `/` and `:` prompts
 //! and the keys typed so far.
 
+use super::prompt;
 use crate::{
     paint::{Canvas, Rect},
     text::{Fonts, TextBlock, TextStyle},
@@ -312,70 +313,16 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
     canvas.draw_text(fonts, &tag, pad, text_y, tag_color);
     let x = pad + text_width(&tag) + 14.0 * scale;
 
-    let mut edge = width - pad;
-    let mut room_to = width;
-    let gap = 14.0 * scale;
-    // Right to left: the mode icon, the figure, then the rest. Each is
-    // dropped, the figure first, when it would reach the state label.
-    let icon_room = icon_size(theme, scale);
+    let right = place_right(fonts, theme, scale, view, x, width - pad);
     let middle = text_y + size * 0.62;
-    let icon = view.input.filter(|_| edge - icon_room.keys_width >= x);
-    if let Some(icon) = icon {
+    let icon_room = icon_size(theme, scale);
+    if let Some((icon, edge)) = right.icon {
         paint_icon(canvas, icon, &icon_room, edge, middle, theme.muted);
-        edge -= icon_room.keys_width + gap;
-        room_to = edge;
     }
-    if let Some(place) = view.progress {
-        let slot = text_width(&shape(
-            fonts,
-            theme,
-            scale,
-            WIDEST_PROGRESS,
-            TextStyle::mono(theme.muted),
-        ));
-        let fits = if view.input.is_some() {
-            icon.is_some() && edge - slot >= x
-        } else {
-            edge - slot >= x
-        };
-        if fits {
-            let figure = shape(
-                fonts,
-                theme,
-                scale,
-                &place.label(),
-                TextStyle::mono(theme.muted),
-            );
-            let at = edge - text_width(&figure);
-            canvas.draw_text(fonts, &figure, at, text_y, theme.muted);
-            edge -= slot + gap;
-            room_to = edge;
-        }
+    if let Some((figure, at)) = &right.figure {
+        canvas.draw_text(fonts, figure, *at, text_y, theme.muted);
     }
-
-    let right = (!view.right.is_empty()).then(|| {
-        shape(
-            fonts,
-            theme,
-            scale,
-            &view.right,
-            TextStyle::mono(theme.muted),
-        )
-    });
-    let right_left = right
-        .as_ref()
-        .map_or(room_to, |block| edge - text_width(block));
-    let notice = view.notice.as_ref().map(|notice| {
-        let color = notice_color(theme, notice.tone);
-        let block = shape(fonts, theme, scale, &notice.text, TextStyle::mono(color));
-        (block, color)
-    });
-    let notice_left = notice
-        .as_ref()
-        .map_or(right_left, |(block, _)| match right {
-            Some(_) => right_left - gap - text_width(block),
-            None => edge - text_width(block),
-        });
+    let notice_left = right.notice_left;
 
     if let Some(prompt) = &view.prompt {
         let line = format!("{}{}", prompt.sigil, prompt.text);
@@ -413,12 +360,180 @@ pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, 
         canvas.draw_text(fonts, &message, x, text_y, theme.ink);
     }
 
-    if let Some((notice, color)) = notice {
-        canvas.draw_text(fonts, &notice, notice_left, text_y, color);
+    if let Some((notice, color, at)) = &right.notice {
+        canvas.draw_text(fonts, notice, *at, text_y, *color);
     }
-    if let Some(right) = right {
-        canvas.draw_text(fonts, &right, right_left, text_y, theme.muted);
+    if let Some((text, at)) = &right.text {
+        canvas.draw_text(fonts, text, *at, text_y, theme.muted);
     }
+}
+
+/// What the right side of the bar shows and where, left to right.
+struct RightSide {
+    /// The mode icon and its right edge.
+    icon: Option<(InputIcon, f32)>,
+    figure: Option<(TextBlock, f32)>,
+    text: Option<(TextBlock, f32)>,
+    notice: Option<(TextBlock, Color, f32)>,
+    /// Where the notice, else the text, else the icon or figure starts: the
+    /// limit for a prompt's caret.
+    notice_left: f32,
+    /// The left and right edge of everything laid out, for tests.
+    #[cfg(test)]
+    extents: Vec<(f32, f32)>,
+}
+
+/// Lay out the right side in `from..to`, the room the state label and its
+/// gap leave. All of it fits with a gap between neighbours, or the figure
+/// goes, then the icon; and if the text and notice still do not fit, the
+/// text is cut with an ellipsis (dropped if nothing of it fits), and so is
+/// the notice, which keeps its place the longest. Nothing is left of `from`.
+fn place_right(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    scale: f32,
+    view: &StatusView,
+    from: f32,
+    to: f32,
+) -> RightSide {
+    let gap = 14.0 * scale;
+    let size = font_size(theme) * scale;
+    let room = (to - from).max(0.0);
+    let icon_w = icon_size(theme, scale).keys_width;
+    let slot = view.progress.map_or(0.0, |_| {
+        text_width(&shape(
+            fonts,
+            theme,
+            scale,
+            WIDEST_PROGRESS,
+            TextStyle::mono(theme.muted),
+        ))
+    });
+    let text = (!view.right.is_empty()).then(|| {
+        shape(
+            fonts,
+            theme,
+            scale,
+            &view.right,
+            TextStyle::mono(theme.muted),
+        )
+    });
+    let notice = view.notice.as_ref().map(|notice| {
+        let color = notice_color(theme, notice.tone);
+        (
+            shape(fonts, theme, scale, &notice.text, TextStyle::mono(color)),
+            color,
+        )
+    });
+    let text_w = text.as_ref().map_or(0.0, text_width);
+    let notice_w = notice.as_ref().map_or(0.0, |(block, _)| text_width(block));
+    let words = [notice_w, text_w].iter().filter(|w| **w > 0.0).count();
+    let words_w = notice_w + text_w + gap * words.saturating_sub(1) as f32;
+    let (has_icon, has_figure) = (view.input.is_some(), view.progress.is_some());
+    // The widest first: icon and figure, icon alone, neither.
+    let stages = [(has_icon, has_figure), (has_icon, false), (false, false)];
+    let mut chosen = (false, false);
+    for (icon, figure) in stages {
+        let mut parts = Vec::new();
+        if icon {
+            parts.push(icon_w);
+        }
+        if figure {
+            parts.push(slot);
+        }
+        if words > 0 {
+            parts.push(words_w);
+        }
+        let total: f32 = parts.iter().sum::<f32>() + gap * parts.len().saturating_sub(1) as f32;
+        if total <= room {
+            chosen = (icon, figure);
+            break;
+        }
+    }
+    let mut side = RightSide {
+        icon: None,
+        figure: None,
+        text: None,
+        notice: None,
+        notice_left: to,
+        #[cfg(test)]
+        extents: Vec::new(),
+    };
+    let mut edge = to;
+    if chosen.0 {
+        let icon = view.input.expect("an icon was chosen");
+        side.icon = Some((icon, edge));
+        #[cfg(test)]
+        side.extents.push((edge - icon_w, edge));
+        edge -= icon_w + gap;
+        side.notice_left = edge;
+    }
+    if chosen.1
+        && let Some(place) = view.progress
+    {
+        let figure = shape(
+            fonts,
+            theme,
+            scale,
+            &place.label(),
+            TextStyle::mono(theme.muted),
+        );
+        let at = edge - text_width(&figure);
+        #[cfg(test)]
+        side.extents.push((at, edge));
+        side.figure = Some((figure, at));
+        edge -= slot + gap;
+        side.notice_left = edge;
+    }
+    // What is left for the text and notice. Cut to this when too wide.
+    let left = (edge - from).max(0.0);
+    let cut = |fonts: &mut Fonts, text: &str, color: Color, room: f32| {
+        let block = prompt::shape_start_in(fonts, theme, (size, size * 1.3), text, color, room);
+        (text_width(&block) > 0.0).then_some(block)
+    };
+    let mut notice_block = notice;
+    if let Some((block, color)) = &mut notice_block
+        && text_width(block) > left
+    {
+        let source = view.notice.as_ref().map_or("", |n| n.text.as_str());
+        match cut(fonts, source, *color, left) {
+            Some(cut_block) => *block = cut_block,
+            None => notice_block = None,
+        }
+    }
+    let notice_w = notice_block
+        .as_ref()
+        .map_or(0.0, |(block, _)| text_width(block));
+    let after_notice = if notice_w > 0.0 {
+        left - notice_w - gap
+    } else {
+        left
+    };
+    let text_block = text.and_then(|block| {
+        if text_width(&block) <= after_notice {
+            return Some(block);
+        }
+        if after_notice <= 0.0 {
+            return None;
+        }
+        cut(fonts, &view.right, theme.muted, after_notice)
+    });
+    if let Some(block) = text_block {
+        let at = edge - text_width(&block);
+        #[cfg(test)]
+        side.extents.push((at, edge));
+        side.notice_left = at;
+        edge = at - gap;
+        side.text = Some((block, at));
+    }
+    if let Some((block, color)) = notice_block {
+        let at = edge - text_width(&block);
+        #[cfg(test)]
+        side.extents.push((at, at + text_width(&block)));
+        side.notice_left = at;
+        side.notice = Some((block, color, at));
+    }
+    side
 }
 
 #[cfg(test)]
@@ -803,5 +918,108 @@ mod tests {
         assert_eq!(Place::Percent(100).label(), "99%", "never 100%");
         assert_eq!(Place::Top.rank(), 0);
         assert_eq!(Place::Bottom.rank(), 100);
+    }
+
+    fn crowded() -> StatusView {
+        let mut crowded = view(StateName::Page);
+        crowded.message.clear();
+        crowded.right = "[12/34] /a long search query that goes on and on".into();
+        crowded.notice = Some(Notice {
+            text: "disconnected from agent session, retrying".into(),
+            tone: NoticeTone::Error,
+        });
+        crowded.progress = Some(Place::Percent(37));
+        crowded.input = Some(InputIcon::Mouse);
+        crowded
+    }
+
+    #[test]
+    fn should_never_paint_over_the_state_label_when_the_bar_is_narrow() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for scale in [1.0, 1.5, 2.0, 3.0] {
+                let mut bare = view(StateName::Page);
+                bare.message.clear();
+                bare.right.clear();
+                let tag = shape(
+                    &mut Fonts::new(),
+                    &theme,
+                    scale,
+                    "PAGE",
+                    TextStyle::mono(theme.muted).bold(),
+                );
+                let reach = (12.0 * scale + text_width(&tag) + 14.0 * scale).floor() as usize;
+                for width in (40..=1200u32).step_by(7) {
+                    let plain = painted_at(&theme, &bare, width, scale);
+                    let full = painted_at(&theme, &crowded(), width, scale);
+                    for (row, (a, b)) in plain
+                        .chunks(width as usize)
+                        .zip(full.chunks(width as usize))
+                        .enumerate()
+                    {
+                        let reach = reach.min(width as usize);
+                        assert_eq!(a[..reach], b[..reach], "row {row}, width {width}, {scale}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_keep_the_right_side_apart_and_inside_its_room_when_laying_it_out() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let (from, gap) = (100.0 * scale, 14.0 * scale);
+            for width in (40..=1200u32).step_by(7) {
+                let to = width as f32 - 12.0 * scale;
+                for view in [crowded(), {
+                    let mut no_notice = crowded();
+                    no_notice.notice = None;
+                    no_notice
+                }] {
+                    let side = place_right(&mut fonts, &theme, scale, &view, from, to);
+                    let mut spans = side.extents.clone();
+                    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    for (left, right) in &spans {
+                        assert!(*left >= from - 0.01, "{left} < {from} at {width}, {scale}");
+                        assert!(*right <= to + 0.01, "{right} > {to} at {width}, {scale}");
+                    }
+                    for pair in spans.windows(2) {
+                        assert!(
+                            pair[0].1 + gap - 0.01 <= pair[1].0,
+                            "{pair:?} touch at {width}, {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_show_everything_when_there_is_room_and_cut_the_text_last_when_not() {
+        let theme = Theme::dark();
+        let mut fonts = Fonts::new();
+        let wide = place_right(&mut fonts, &theme, 1.0, &crowded(), 60.0, 1200.0);
+        assert_eq!(wide.extents.len(), 4, "icon, figure, text and notice");
+        let mut seen = Vec::new();
+        for to in (80..=700).step_by(4) {
+            let side = place_right(&mut fonts, &theme, 1.0, &crowded(), 60.0, to as f32);
+            seen.push((
+                side.icon.is_some(),
+                side.figure.is_some(),
+                side.text.is_some(),
+            ));
+        }
+        for pair in seen.windows(2) {
+            assert!(
+                (pair[0].0 <= pair[1].0) && (pair[0].1 <= pair[1].1),
+                "the figure goes before the icon, and neither returns: {pair:?}"
+            );
+        }
+        assert!(
+            seen.iter()
+                .any(|(icon, figure, text)| !icon && !figure && *text),
+            "text is cut rather than the icon kept: {seen:?}"
+        );
     }
 }
