@@ -89,7 +89,10 @@ Each window has a working directory, as Vim does: the directory `limpid` ran
 in, or the one `limpid DIR` named. `:e PATH` and `:!cmd` start there and
 `:open` searches under it. `:e DIR` (`:e .`, `:e ~/Projects`) opens the
 picker over that directory alone. `:cd DIR` moves the window (`:cd` alone goes home,
-`:cd -` back), and `:pwd` shows where it is. `--out` writes a
+`:cd -` back), and `:pwd` shows where it is. On the `:` line, `Tab` completes
+command names and the paths of `:e`, `:argadd`, `:argdelete` and `:cd`: first as
+far as the matches agree, then through each in turn (`Shift-Tab` backwards).
+`--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`
 and `--light` select separate viewers. The native viewer listens on
