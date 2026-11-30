@@ -737,17 +737,14 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// Loading the fonts costs more than painting a bar, and the sweeps
+        /// paint thousands, so each test thread loads them once.
+        static FONTS: std::cell::RefCell<Fonts> = std::cell::RefCell::new(Fonts::new());
+    }
+
     fn painted(theme: &Theme, view: &StatusView) -> Vec<u32> {
-        let (width, canvas_height) = (600u32, 120u32);
-        let mut pixels = vec![0u32; (width * canvas_height) as usize];
-        paint(
-            &mut Canvas::new(&mut pixels, width, canvas_height),
-            &mut Fonts::new(),
-            theme,
-            1.0,
-            view,
-        );
-        pixels
+        painted_at(theme, view, 600, 1.0)
     }
 
     #[test]
@@ -874,15 +871,7 @@ mod tests {
     }
 
     fn painted_at(theme: &Theme, view: &StatusView, width: u32, scale: f32) -> Vec<u32> {
-        let mut pixels = vec![0u32; (width * 120) as usize];
-        paint(
-            &mut Canvas::new(&mut pixels, width, 120),
-            &mut Fonts::new(),
-            theme,
-            scale,
-            view,
-        );
-        pixels
+        FONTS.with_borrow_mut(|fonts| painted_with(fonts, theme, view, width, scale))
     }
 
     #[test]
@@ -1078,13 +1067,15 @@ mod tests {
                 let mut bare = view(StateName::Page);
                 bare.message.clear();
                 bare.right.clear();
-                let tag = shape(
-                    &mut Fonts::new(),
-                    &theme,
-                    scale,
-                    "PAGE",
-                    TextStyle::mono(theme.muted).bold(),
-                );
+                let tag = FONTS.with_borrow_mut(|fonts| {
+                    shape(
+                        fonts,
+                        &theme,
+                        scale,
+                        "PAGE",
+                        TextStyle::mono(theme.muted).bold(),
+                    )
+                });
                 let reach = (12.0 * scale + text_width(&tag) + 14.0 * scale).floor() as usize;
                 for width in (40..=1200u32).step_by(7) {
                     let plain = painted_at(&theme, &bare, width, scale);
