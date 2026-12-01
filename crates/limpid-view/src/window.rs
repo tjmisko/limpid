@@ -158,6 +158,9 @@ pub trait Page {
     /// Whether the bar along the top that names the page's file shows. The
     /// window tells every page, so that it stays as it is across buffers.
     fn set_path_bar(&mut self, _shown: bool) {}
+    /// Whether this page is fleeting: shown to be read and gone soon, so
+    /// that `q` and Esc close its buffer rather than the window.
+    fn set_fleeting(&mut self, _fleeting: bool) {}
     /// Whether this is the empty page of a window opened with no document,
     /// which counts as no buffer and gives way to the first page opened.
     fn is_placeholder(&self) -> bool {
@@ -170,6 +173,9 @@ pub trait Page {
 pub enum WindowRequest {
     /// Show this page, as a new buffer or the one that already has it.
     Open(Handoff),
+    /// Show this page as a fleeting buffer: a message or output to read,
+    /// which `q` and Esc close without closing the window.
+    Fleeting(Handoff),
     Command(BufferCommand),
     /// A row was chosen from the list the window drew with [`Page::show_list`].
     Chose(ListKind, usize),

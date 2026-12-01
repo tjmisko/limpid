@@ -236,6 +236,8 @@ pub struct Nav {
     status: Status,
     mode: Mode,
     line: LineEditor,
+    /// A page to read and be rid of: `q` and Esc close its buffer only.
+    fleeting: bool,
     /// Tab on the `:` line.
     completer: Completer,
     visual_anchor: Option<Range<usize>>,
@@ -267,6 +269,7 @@ impl Nav {
             status: Status::default(),
             mode: Mode::Page,
             line: LineEditor::default(),
+            fleeting: false,
             completer: Completer::default(),
             visual_anchor: None,
             jumps: Vec::new(),
@@ -507,6 +510,23 @@ impl Nav {
     /// above the status bar.
     pub fn command_box(&self) -> Option<&str> {
         (self.mode == Mode::Command).then(|| self.line.text())
+    }
+
+    pub fn set_fleeting(&mut self, fleeting: bool) {
+        self.fleeting = fleeting;
+    }
+
+    /// Ask the window to close this page's buffer, leaving the window open.
+    fn close_fleeting(&mut self, out: &mut Outcome) {
+        out.requests.push(Request::Buffer(BufferCommand::Delete {
+            target: None,
+            force: true,
+        }));
+    }
+
+    /// The caret of the open `:` or `/` line, as a byte offset into its text.
+    pub fn line_cursor(&self) -> usize {
+        self.line.cursor()
     }
 
     /// Where the paths on the `:` line start, for completion.
@@ -798,6 +818,7 @@ impl Nav {
                 let text = io.actions.yank_document(env.doc).page_text();
                 self.copy(&text, "page", now_ms, io);
             }
+            Action::Clear if self.fleeting && !self.clear() => self.close_fleeting(out),
             Action::Clear => out.redraw = self.clear(),
             Action::OpenReply => self.feedback(FeedbackAction::OpenReply, now_ms, io),
             Action::OpenComment => self.feedback(FeedbackAction::OpenComment, now_ms, io),
@@ -872,6 +893,9 @@ impl Nav {
     /// otherwise the window closes, which sends saved feedback. `force` is
     /// `:q!`, which drops unsaved changes first.
     fn quit(&mut self, force: bool, now_ms: u64, io: &mut Io, out: &mut Outcome) {
+        if self.fleeting {
+            return self.close_fleeting(out);
+        }
         if !force && io.actions.has_unsaved() {
             self.flash(UNSAVED_REFUSAL, now_ms);
             return;
@@ -973,18 +997,16 @@ impl Nav {
             "escape" => return self.close_prompt(),
             "c" if chord.ctrl => return self.close_prompt(),
             "enter" if !chord.ctrl => return self.submit(!chord.shift, now_ms, env, io, out),
-            "backspace" => {
+            "backspace" if !chord.ctrl && !chord.alt => {
                 if !self.line.backspace() {
                     self.close_prompt();
                 }
                 return;
             }
-            "u" if chord.ctrl => return self.line.clear(),
-            "w" if chord.ctrl => return self.line.delete_word(),
             "v" if chord.ctrl && !chord.alt => return self.paste_into_line(now_ms, io),
             _ => {}
         }
-        if chord.ctrl || chord.alt {
+        if self.line.edit(chord) || chord.ctrl || chord.alt {
             return;
         }
         let Some(text) = &input.text else {

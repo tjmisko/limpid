@@ -1334,7 +1334,7 @@ impl DocPage {
         }
     }
 
-    /// `:!cmd`: run `cmd` in the user's shell; the output opens in a new page.
+    /// `:!cmd`: run `cmd` in the user's shell; the output opens in a fleeting buffer.
     fn start_shell(&mut self, command: &str) {
         self.shell.start(command, &self.working_dir);
         self.flash(format!("!{command}"));
@@ -1400,7 +1400,7 @@ impl DocPage {
         self.outbox.push(WindowRequest::Open(handoff));
     }
 
-    /// Open a page for every shell command that has finished.
+    /// Show a fleeting buffer for every shell command that has finished.
     fn poll_shell(&mut self) -> bool {
         let runs = self.shell.poll();
         let mut opened = false;
@@ -1418,10 +1418,8 @@ impl DocPage {
                 args: Vec::new(),
                 cwd: None,
             };
-            opened |= self
-                .closer
-                .as_ref()
-                .is_some_and(|closer| closer.open(&handoff));
+            self.outbox.push(WindowRequest::Fleeting(handoff));
+            opened = true;
         }
         opened
     }
@@ -1590,6 +1588,10 @@ impl Page for DocPage {
 
     fn set_path_bar(&mut self, shown: bool) {
         self.show_path_bar(shown);
+    }
+
+    fn set_fleeting(&mut self, fleeting: bool) {
+        self.nav.set_fleeting(fleeting);
     }
 
     fn take_requests(&mut self) -> Vec<WindowRequest> {
@@ -1931,11 +1933,25 @@ impl DocPage {
         });
         if let Some(text) = self.nav.search_box() {
             let mut fonts = self.fonts.borrow_mut();
-            search::paint_box(canvas, &mut fonts, &self.theme, scale, bar, text);
+            search::paint_box_at(
+                canvas,
+                &mut fonts,
+                &self.theme,
+                scale,
+                bar,
+                (text, self.nav.line_cursor()),
+            );
         }
         if let Some(text) = self.nav.command_box() {
             let mut fonts = self.fonts.borrow_mut();
-            crate::nav::command::paint_bar(canvas, &mut fonts, &self.theme, scale, bar, text);
+            crate::nav::command::paint_bar_at(
+                canvas,
+                &mut fonts,
+                &self.theme,
+                scale,
+                bar,
+                (text, self.nav.line_cursor()),
+            );
             if let Some(popup) = self.nav.completion_popup() {
                 complete::popup::paint(canvas, &mut fonts, &self.theme, scale, bar, popup);
             }
@@ -3684,31 +3700,40 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    struct Opened(Rc<Cell<usize>>);
-
-    impl Closer for Opened {
-        fn close(&self, _kind: CloseKind) -> bool {
-            false
-        }
-
-        fn open(&self, _handoff: &Handoff) -> bool {
-            self.0.set(self.0.get() + 1);
-            true
-        }
-    }
-
     #[test]
-    fn should_open_a_page_when_a_shell_command_finishes() {
-        let opened = Rc::new(Cell::new(0));
-        let mut page = chrome_page("text\n").with_closer(Box::new(Opened(opened.clone())));
+    fn should_ask_for_a_fleeting_buffer_when_a_shell_command_finishes() {
+        let mut page = chrome_page("text\n");
         paint(&mut page, 500, 300, 1.0);
         page.shell.start("echo hi", Path::new("/"));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while opened.get() == 0 && Instant::now() < deadline {
+        let mut requests = Vec::new();
+        while requests.is_empty() && Instant::now() < deadline {
             page.tick();
+            requests = page.take_requests();
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(opened.get(), 1);
+        assert!(
+            matches!(&requests[..], [WindowRequest::Fleeting(_)]),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn should_close_only_the_buffer_when_q_or_escape_is_pressed_on_a_fleeting_page() {
+        for key in ["q", "escape"] {
+            let mut page = chrome_page("text\n");
+            page.set_fleeting(true);
+            paint(&mut page, 500, 300, 1.0);
+            press(&mut page, key);
+            let requests = page.take_requests();
+            assert!(
+                requests.iter().any(|request| matches!(
+                    request,
+                    WindowRequest::Command(BufferCommand::Delete { target: None, .. })
+                )),
+                "{key}: {requests:?}"
+            );
+        }
     }
 
     // Yank and actions through the page.

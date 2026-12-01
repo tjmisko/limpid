@@ -742,6 +742,17 @@ impl Buffers {
                 }
                 true
             }
+            WindowRequest::Fleeting(handoff) => {
+                match self.open(&handoff, factory) {
+                    Ok(id) => {
+                        if let Some(buffer) = self.get_mut(id) {
+                            buffer.page.set_fleeting(true);
+                        }
+                    }
+                    Err(error) => self.message(format!("Could not open the page: {error}")),
+                }
+                true
+            }
             WindowRequest::Command(command) => self.command(command, factory),
             WindowRequest::Chose(ListKind::Buffers, row) => {
                 let Some(id) = self.real().get(row).map(|buffer| buffer.id) else {

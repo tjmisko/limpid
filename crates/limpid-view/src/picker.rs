@@ -1277,16 +1277,18 @@ impl PickerPage {
         if chord.ctrl {
             match chord.key.as_str() {
                 "c" | "q" => return self.cancel(),
-                "w" => self.line.delete_word(),
                 "v" if !chord.alt => {
                     let Ok(text) = SystemClipboard.paste() else {
                         return false;
                     };
                     self.line.paste(&text, false);
                 }
-                _ => return false,
+                _ => return self.line.edit(chord),
             }
             return true;
+        }
+        if chord.alt {
+            return self.line.edit(chord);
         }
         match chord.key.as_str() {
             "escape" => {
@@ -1299,6 +1301,7 @@ impl PickerPage {
                     self.mode = PickerMode::Normal;
                 }
             }
+            _ if self.line.edit(chord) => {}
             _ => match &input.text {
                 Some(text) if !chord.alt => self.completer.insert(&mut self.line, text),
                 _ => return false,
@@ -2260,13 +2263,13 @@ impl Page for PickerPage {
 
         if self.mode == PickerMode::Command {
             let mut fonts = self.fonts.borrow_mut();
-            command::paint_bar(
+            command::paint_bar_at(
                 canvas,
                 &mut fonts,
                 &self.theme,
                 scale,
                 0.0,
-                self.line.text(),
+                (self.line.text(), self.line.cursor()),
             );
             if let Some(popup) = self.completer.popup(self.line.text()) {
                 complete::popup::paint(canvas, &mut fonts, &self.theme, scale, 0.0, popup);

@@ -736,6 +736,18 @@ pub fn paint_box(
     reserved: f32,
     text: &str,
 ) {
+    paint_box_at(canvas, fonts, theme, scale, reserved, (text, text.len()));
+}
+
+/// [`paint_box`] with the caret at the byte `cursor` of the pattern.
+pub fn paint_box_at(
+    canvas: &mut Canvas,
+    fonts: &mut Fonts,
+    theme: &Theme,
+    scale: f32,
+    reserved: f32,
+    (text, cursor): (&str, usize),
+) {
     let (width, total) = (canvas.width() as f32, canvas.height() as f32 - reserved);
     let size = (14.0 * scale).round().max(8.0);
     let (pad_x, pad_y) = (12.0 * scale, 8.0 * scale);
@@ -767,12 +779,21 @@ pub fn paint_box(
         canvas.fill_rect(caret, theme.amber);
         return;
     }
-    // A long pattern shows its end, where the caret is.
+    // A long pattern shows the stretch around the caret.
     let room = box_width - 2.0 * pad_x - size * 0.6;
-    let block = prompt::shape_end(fonts, theme, size, text, theme.amber, room);
-    canvas.draw_text(fonts, &block, rect.x + pad_x, text_y, theme.amber);
-    let caret_x = rect.x + pad_x + extent(&block) + 1.0 * scale;
-    let caret = Rect::new(caret_x, text_y + size * 0.15, 2.0 * scale, size * 1.1);
+    let (before, after) =
+        prompt::shape_around_cursor(fonts, theme, size, (text, cursor), theme.amber, room);
+    canvas.draw_text(fonts, &before, rect.x + pad_x, text_y, theme.amber);
+    let caret_x = rect.x + pad_x + extent(&before) + 1.0 * scale;
+    let caret_width = 2.0 * scale;
+    canvas.draw_text(
+        fonts,
+        &after,
+        caret_x + caret_width + 1.0 * scale,
+        text_y,
+        theme.amber,
+    );
+    let caret = Rect::new(caret_x, text_y + size * 0.15, caret_width, size * 1.1);
     canvas.fill_rect(caret, theme.amber);
 }
 

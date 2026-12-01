@@ -145,6 +145,39 @@ pub(super) fn shape_end_split_in(
     shape("", "", "")
 }
 
+/// `text` split at the byte `cursor` and shaped on one line at most `room`
+/// wide, as `(before, after)`. The text before the cursor shows its end, the
+/// text after it shows its start, and a line too long for `room` gives the
+/// cursor's side at least half of it.
+pub(super) fn shape_around_cursor(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    size: f32,
+    (text, cursor): (&str, usize),
+    color: Color,
+    room: f32,
+) -> (TextBlock, TextBlock) {
+    let cursor = cursor.min(text.len());
+    let (head, tail) = text.split_at(cursor);
+    let tail_whole = extent(&shape_start(fonts, theme, size, tail, color, f32::MAX));
+    let head_whole = extent(&shape_end(fonts, theme, size, head, color, f32::MAX));
+    let head_room = if head_whole + tail_whole <= room {
+        room
+    } else {
+        (room - tail_whole).max(room * 0.5)
+    };
+    let before = shape_end(fonts, theme, size, head, color, head_room);
+    let after = shape_start(
+        fonts,
+        theme,
+        size,
+        tail,
+        color,
+        (room - extent(&before)).max(0.0),
+    );
+    (before, after)
+}
+
 /// The longest start of `text` whose glyphs in `block` fit in `room`, in
 /// whole characters, as a byte length.
 fn fitting_head(block: &TextBlock, text: &str, room: f32) -> usize {

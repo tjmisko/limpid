@@ -5,7 +5,7 @@ use super::prompt::{self, extent};
 use crate::{
     paint::{Canvas, Rect},
     text::Fonts,
-    theme::{Color, Theme},
+    theme::Theme,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,16 +340,23 @@ pub fn path_argument(line: &str) -> Option<(PathKind, String)> {
 pub const COMMAND_PLACEHOLDER: &str =
     "q    w    wq    wa    e    ls    b N    b#    bd    open    recent    cd    q!    qa    !cmd";
 
-/// The text being typed on a prompt line. Edits happen at the end of the line
-/// only, as in a shell without cursor keys.
+/// The text being typed on a prompt line, with a cursor that moves by
+/// character and word as in a shell (readline keys).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineEditor {
     text: String,
+    /// Byte offset into `text`, always on a character boundary.
+    cursor: usize,
 }
 
 impl LineEditor {
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The cursor as a byte offset into [`LineEditor::text`].
+    pub fn cursor(&self) -> usize {
+        self.cursor
     }
 
     pub fn is_empty(&self) -> bool {
@@ -358,21 +365,27 @@ impl LineEditor {
 
     pub fn clear(&mut self) {
         self.text.clear();
+        self.cursor = 0;
     }
 
-    /// Replace the whole line, as completion does.
+    /// Replace the whole line, as completion does. The cursor goes to the end.
     pub fn set_text(&mut self, text: &str) {
         self.clear();
         self.insert(text);
     }
 
-    /// Append typed characters. Control characters and newlines are dropped.
+    /// Insert typed characters at the cursor. Control characters and newlines
+    /// are dropped.
     pub fn insert(&mut self, typed: &str) {
-        self.text
-            .extend(typed.chars().filter(|character| !character.is_control()));
+        let clean: String = typed
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect();
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
     }
 
-    /// Append pasted text. A prompt is one line, so line breaks are folded:
+    /// Insert pasted text. A prompt is one line, so line breaks are folded:
     /// a trailing `\` continues onto the next line, blank lines go, and for a
     /// shell command (`shell`) whole-line `#` comments go and the remaining
     /// lines are joined with `; ` as the shell would run them. Elsewhere lines
@@ -381,18 +394,156 @@ impl LineEditor {
         self.insert(&fold_lines(pasted, shell));
     }
 
-    /// Remove the last character. Returns false when the line was empty, which
-    /// is how Backspace on an empty prompt closes it.
+    /// Remove the character before the cursor. Returns false when there was
+    /// none, which is how Backspace on an empty prompt closes it.
     pub fn backspace(&mut self) -> bool {
-        self.text.pop().is_some()
+        let Some(start) = self.before(self.cursor) else {
+            return false;
+        };
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        true
     }
 
-    /// Remove the last word and the space before it (Ctrl-w).
+    /// Remove the character under the cursor (Delete, Ctrl-d).
+    pub fn delete(&mut self) -> bool {
+        let Some(end) = self.after(self.cursor) else {
+            return false;
+        };
+        self.text.replace_range(self.cursor..end, "");
+        true
+    }
+
+    /// Remove the word before the cursor and the space before it (Ctrl-w).
     pub fn delete_word(&mut self) {
-        let trimmed = self.text.trim_end().len();
-        self.text.truncate(trimmed);
-        let keep = self.text.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-        self.text.truncate(keep);
+        let start = self.word_start();
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+    }
+
+    /// Remove from the cursor to the end of the next word (Alt-d).
+    pub fn delete_word_forward(&mut self) {
+        let end = self.word_end();
+        self.text.replace_range(self.cursor..end, "");
+    }
+
+    /// Remove everything before the cursor (Ctrl-u).
+    pub fn delete_to_start(&mut self) {
+        self.text.replace_range(..self.cursor, "");
+        self.cursor = 0;
+    }
+
+    /// Remove everything from the cursor on (Ctrl-k).
+    pub fn delete_to_end(&mut self) {
+        self.text.truncate(self.cursor);
+    }
+
+    pub fn left(&mut self) {
+        self.cursor = self.before(self.cursor).unwrap_or(0);
+    }
+
+    pub fn right(&mut self) {
+        self.cursor = self.after(self.cursor).unwrap_or(self.text.len());
+    }
+
+    pub fn word_left(&mut self) {
+        self.cursor = self.word_start();
+    }
+
+    pub fn word_right(&mut self) {
+        self.cursor = self.word_end();
+    }
+
+    pub fn home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn end(&mut self) {
+        self.cursor = self.text.len();
+    }
+
+    /// Apply a cursor-motion or deletion key, in readline's bindings. Returns
+    /// false for a key it does not own, which the caller may then try.
+    /// Backspace is left to the caller, which decides what it does on an
+    /// empty line.
+    pub fn edit(&mut self, chord: &super::keymap::Chord) -> bool {
+        let key = chord.key.as_str();
+        if chord.ctrl && !chord.alt {
+            match key {
+                "a" | "home" => self.home(),
+                "e" | "end" => self.end(),
+                "b" => self.left(),
+                "f" => self.right(),
+                "left" => self.word_left(),
+                "right" => self.word_right(),
+                "d" | "delete" => {
+                    self.delete();
+                }
+                "h" => {
+                    self.backspace();
+                }
+                "k" => self.delete_to_end(),
+                "u" => self.delete_to_start(),
+                "w" | "backspace" => self.delete_word(),
+                _ => return false,
+            }
+            return true;
+        }
+        if chord.alt && !chord.ctrl {
+            match key {
+                "b" | "left" => self.word_left(),
+                "f" | "right" => self.word_right(),
+                "d" | "delete" => self.delete_word_forward(),
+                "backspace" => self.delete_word(),
+                _ => return false,
+            }
+            return true;
+        }
+        if chord.ctrl || chord.alt {
+            return false;
+        }
+        match key {
+            "left" => self.left(),
+            "right" => self.right(),
+            "home" => self.home(),
+            "end" => self.end(),
+            "delete" => {
+                self.delete();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The start of the character ending at `at`.
+    fn before(&self, at: usize) -> Option<usize> {
+        self.text[..at].char_indices().next_back().map(|(start, _)| start)
+    }
+
+    /// The end of the character starting at `at`.
+    fn after(&self, at: usize) -> Option<usize> {
+        self.text[at..]
+            .chars()
+            .next()
+            .map(|character| at + character.len_utf8())
+    }
+
+    /// The start of the word at or before the cursor.
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.cursor];
+        let trimmed = before.trim_end_matches(char::is_whitespace);
+        trimmed.rfind(char::is_whitespace).map_or(0, |at| {
+            at + trimmed[at..].chars().next().map_or(1, char::len_utf8)
+        })
+    }
+
+    /// The end of the word at or after the cursor.
+    fn word_end(&self) -> usize {
+        let after = &self.text[self.cursor..];
+        let skipped = after.len() - after.trim_start_matches(char::is_whitespace).len();
+        let word = &after[skipped..];
+        let length = word.find(char::is_whitespace).unwrap_or(word.len());
+        self.cursor + skipped + length
     }
 }
 
@@ -488,6 +639,18 @@ pub fn paint_bar(
     reserved: f32,
     text: &str,
 ) {
+    paint_bar_at(canvas, fonts, theme, scale, reserved, (text, text.len()));
+}
+
+/// [`paint_bar`] with the caret at the byte `cursor` of the line.
+pub fn paint_bar_at(
+    canvas: &mut Canvas,
+    fonts: &mut Fonts,
+    theme: &Theme,
+    scale: f32,
+    reserved: f32,
+    (text, cursor): (&str, usize),
+) {
     let Some(rect) = bar_rect(canvas, scale, reserved) else {
         return;
     };
@@ -497,14 +660,11 @@ pub fn paint_bar(
     canvas.fill_rounded_rect(rect, radius, theme.surface);
     canvas.stroke_rounded_rect(rect, radius, scale.round().max(1.0), theme.teal);
     let text_y = rect.y + pad_y;
-    let mut paint_text = |text: &str, color: Color, x: f32, room: f32| {
-        let block = prompt::shape_end(fonts, theme, size, text, color, room);
-        canvas.draw_text(fonts, &block, x, text_y, color);
-        x + extent(&block)
-    };
     let right = rect.right() - pad_x;
     let sigil_x = rect.x + pad_x;
-    let x = paint_text(":", theme.teal, sigil_x, right - sigil_x) + 4.0 * scale;
+    let sigil = prompt::shape_end(fonts, theme, size, ":", theme.teal, right - sigil_x);
+    canvas.draw_text(fonts, &sigil, sigil_x, text_y, theme.teal);
+    let x = sigil_x + extent(&sigil) + 4.0 * scale;
     let caret_width = 2.0 * scale;
     let caret_x = if text.is_empty() {
         // The caret stands on the start of the hint.
@@ -520,7 +680,13 @@ pub fn paint_bar(
         x
     } else {
         let gap = scale;
-        paint_text(text, theme.ink, x, right - x - gap - caret_width) + gap
+        let room = right - x - 2.0 * gap - caret_width;
+        let (before, after) =
+            prompt::shape_around_cursor(fonts, theme, size, (text, cursor), theme.ink, room);
+        canvas.draw_text(fonts, &before, x, text_y, theme.ink);
+        let caret_x = x + extent(&before) + gap;
+        canvas.draw_text(fonts, &after, caret_x + caret_width + gap, text_y, theme.ink);
+        caret_x
     };
     canvas.fill_rect(
         Rect::new(
@@ -1057,5 +1223,66 @@ mod tests {
             theme.bg.to_pixel(),
             "nothing in the gap above the status bar"
         );
+    }
+
+    #[test]
+    fn should_insert_and_delete_at_the_cursor_when_it_is_mid_line() {
+        let mut line = LineEditor::default();
+        line.insert("hello world");
+        line.home();
+        line.right();
+        line.insert("X");
+        assert_eq!(line.text(), "hXello world");
+        assert!(line.backspace());
+        assert!(line.delete());
+        assert_eq!(line.text(), "hllo world");
+        line.end();
+        assert!(!line.delete(), "nothing under the cursor at the end");
+    }
+
+    #[test]
+    fn should_move_and_delete_by_word_when_ctrl_or_alt_keys_are_used() {
+        let key = |ctrl, alt, key: &str| super::super::keymap::Chord {
+            ctrl,
+            alt,
+            shift: false,
+            key: key.to_owned(),
+        };
+        let mut line = LineEditor::default();
+        line.insert("one two three");
+        assert!(line.edit(&key(true, false, "left")));
+        assert_eq!(line.cursor(), 8);
+        assert!(line.edit(&key(true, false, "left")));
+        assert_eq!(line.cursor(), 4);
+        assert!(line.edit(&key(true, false, "right")));
+        assert_eq!(line.cursor(), 7);
+        assert!(line.edit(&key(false, true, "d")));
+        assert_eq!(line.text(), "one two");
+        assert!(line.edit(&key(true, false, "u")));
+        assert_eq!(line.text(), "");
+        line.insert("abc def");
+        line.left();
+        line.left();
+        line.left();
+        assert!(line.edit(&key(true, false, "k")));
+        assert_eq!(line.text(), "abc ");
+        assert!(line.edit(&key(true, false, "a")));
+        assert_eq!(line.cursor(), 0);
+        assert!(line.edit(&key(true, false, "e")));
+        assert_eq!(line.cursor(), 4);
+        assert!(!line.edit(&key(true, false, "z")), "unowned keys fall through");
+    }
+
+    #[test]
+    fn should_keep_the_cursor_on_character_boundaries_when_text_is_multibyte() {
+        let mut line = LineEditor::default();
+        line.insert("caf\u{e9} \u{754c}");
+        line.left();
+        line.left();
+        line.left();
+        assert_eq!(&line.text()[line.cursor()..], "\u{e9} \u{754c}");
+        line.delete_word();
+        assert_eq!(line.text(), "\u{e9} \u{754c}");
+        assert_eq!(line.cursor(), 0);
     }
 }
