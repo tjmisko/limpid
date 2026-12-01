@@ -438,7 +438,7 @@ fn claude_message_turns(value: &Value) -> Result<Vec<limpid_core::codex::Turn>, 
     Ok(limpid_core::claude::collect_turns(&messages))
 }
 
-/// `/fread`: index every response of the session for the turn picker and
+/// `/read ?`: index every response of the session for the turn picker and
 /// print the index's path. Reads the same stdin as `limpid-core claude`.
 fn agent_index(agent: &'static str, paths: &Paths) -> Result<(), Box<dyn Error>> {
     let mut input = String::new();
@@ -1011,7 +1011,7 @@ mod tests {
                 {"role": "assistant", "text": "stdin one"},
                 {"role": "user", "text": "second"},
                 {"role": "assistant", "text": "stdin two"},
-                {"role": "user", "text": "<command-name>/fread</command-name>"},
+                {"role": "user", "text": "<command-name>/read</command-name><command-args>?</command-args>"},
             ],
         })
     }

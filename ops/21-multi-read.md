@@ -1,3 +1,6 @@
+> Since 2026-12-01 the picker is `/read ?`; the `/fread` command this spec
+> describes is gone.
+
 # 21 — Several reads per session: reliable feedback, a delivery log, and `/fread`
 
 Branch: `feat/multi-read` (worktree `~/.worktrees/limpid/feat/multi-read`).

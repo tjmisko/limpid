@@ -140,7 +140,8 @@ In Claude Code, `0` is the latest nonempty assistant response and `1` is the
 previous one. Each visible assistant message counts, including progress text
 before tool calls and follow-ups after background agents finish. Several
 responses to the same prompt stay separately readable. Tool output, empty
-messages, and `/read` commands do not consume an index.
+messages, and `/read` commands do not consume an index. `/read ?` opens a
+picker over every response in the conversation, with a preview.
 
 ## Answer from the keyboard
 

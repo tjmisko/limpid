@@ -1,4 +1,4 @@
-//! The index `/fread` picks from: every response of a session, newest first,
+//! The index `/read ?` picks from: every response of a session, newest first,
 //! written once to `<cache>/<agent>-<session-hash>-index.json`. Picking a row
 //! renders that turn's page from this snapshot, so the numbers never shift
 //! under the user while the session moves on.

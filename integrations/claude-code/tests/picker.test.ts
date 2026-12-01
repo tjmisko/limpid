@@ -5,6 +5,7 @@ type Run = { argv: string[], stdin?: string }
 type Result = { exitCode: number, stdout: string, stderr: string }
 
 type State = {
+  registered: string[]
   runs: Run[]
   // What each binary answers, by its name (the last path segment of argv[0]).
   // A missing entry answers success with no output; `missing` names binaries
@@ -16,7 +17,10 @@ type State = {
 // Stands in for the engine: one session with a working directory, a listener
 // that never exits, and limpid-core / limpid runs that are recorded.
 function engine(on: On, state: State) {
-  on('command.register', () => ({ value: { command: 'read' } }))
+  on('command.register', (_, e) => {
+    state.registered.push(e.name)
+    return { value: { command: e.name } }
+  })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('session.id', () => ({ value: 'first' }))
@@ -40,6 +44,7 @@ function engine(on: On, state: State) {
 
 function fresh(): State {
   return {
+    registered: [],
     runs: [],
     answers: new Map([['limpid-core', { exitCode: 0, stdout: '/cache/claude-abc-index.json\n', stderr: '' }]]),
     missing: new Set(),
@@ -51,16 +56,16 @@ function limpidRuns(state: State): Run[] {
   return state.runs.filter(run => /(^|\/)limpid(-core)?$/.test(run.argv[0] ?? ''))
 }
 
-async function fread($: Parameters<Parameters<typeof test>[1]>[0]): Promise<unknown> {
-  return $.command.run({ command: 'fread', args: '' } as never)
+async function openPicker($: Parameters<Parameters<typeof test>[1]>[0], args = '?'): Promise<unknown> {
+  return $.command.run({ command: 'read', args } as never)
 }
 
-test('should index the session and open the turn picker when /fread runs', async ($, on) => {
+test('should index the session and open the turn picker when /read ? runs', async ($, on) => {
   const state = fresh()
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  const result = await fread($)
+  const result = await openPicker($)
 
   const runs = limpidRuns(state)
   expect(runs.map(run => run.argv)).toEqual([
@@ -77,13 +82,46 @@ test('should index the session and open the turn picker when /fread runs', async
   expect(JSON.stringify(result)).toContain('response picker')
 })
 
+test('should open the turn picker when ? has whitespace around it', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
+
+  await openPicker($, '  ? ')
+
+  expect(limpidRuns(state).map(run => run.argv)).toEqual([
+    ['limpid-core', 'claude-index'],
+    ['limpid', '--turns', '/cache/claude-abc-index.json'],
+  ])
+})
+
+test('should pass the spec to limpid-core when ? is not the whole argument', async ($, on) => {
+  const state = fresh()
+  state.answers.set('limpid-core', { exitCode: 1, stdout: '', stderr: 'limpid-core: Invalid argument\n' })
+  engine(on, state)
+  await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
+
+  const result = await openPicker($, '? 2')
+
+  expect(limpidRuns(state).map(run => run.argv)).toEqual([['limpid-core', 'claude', '? 2']])
+  expect(JSON.stringify(result)).toContain('Invalid argument')
+})
+
+test('should register /read alone when the session starts', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
+
+  expect(state.registered).toEqual(['read'])
+})
+
 test('should report the first stderr line when claude-index fails', async ($, on) => {
   const state = fresh()
   state.answers.set('limpid-core', { exitCode: 1, stdout: '', stderr: 'limpid-core: no assistant responses in this session\nsecond line\n' })
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  const result = await fread($)
+  const result = await openPicker($)
 
   expect(JSON.stringify(result)).toContain('limpid-core: no assistant responses in this session')
   expect(JSON.stringify(result)).not.toContain('second line')
@@ -96,7 +134,7 @@ test('should report the exit code when claude-index fails without stderr', async
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  expect(JSON.stringify(await fread($))).toContain('limpid-core exited with 3')
+  expect(JSON.stringify(await openPicker($))).toContain('limpid-core exited with 3')
 })
 
 test('should report a missing index path when claude-index prints nothing', async ($, on) => {
@@ -105,7 +143,7 @@ test('should report a missing index path when claude-index prints nothing', asyn
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  expect(JSON.stringify(await fread($))).toContain('limpid-core did not return an index path')
+  expect(JSON.stringify(await openPicker($))).toContain('limpid-core did not return an index path')
   expect(limpidRuns(state).map(run => run.argv[0])).toEqual(['limpid-core'])
 })
 
@@ -115,7 +153,7 @@ test('should fall back to ~/.local/bin when neither binary is on PATH', async ($
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  await fread($)
+  await openPicker($)
 
   expect(limpidRuns(state).map(run => run.argv)).toEqual([
     ['/home/test/.local/bin/limpid-core', 'claude-index'],
@@ -129,7 +167,7 @@ test('should say limpid-core was not found when it is missing everywhere', async
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  expect(JSON.stringify(await fread($))).toContain('limpid-core was not found')
+  expect(JSON.stringify(await openPicker($))).toContain('limpid-core was not found')
   expect(limpidRuns(state)).toEqual([])
 })
 
@@ -139,7 +177,7 @@ test('should report the first stderr line when limpid --turns fails', async ($, 
   engine(on, state)
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
 
-  const result = JSON.stringify(await fread($))
+  const result = JSON.stringify(await openPicker($))
 
   expect(result).toContain('limpid: the turns index is malformed')
   expect(result).not.toContain('response picker')

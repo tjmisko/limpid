@@ -1,4 +1,4 @@
-//! The turn picker `/fread` opens (`limpid --turns INDEX`): every response of
+//! The turn picker `/read ?` opens (`limpid --turns INDEX`): every response of
 //! a session, newest first, with a plain-text preview of the selected one.
 //! `enter` writes the chosen turn's page from the index snapshot and opens it
 //! in this window; `ctrl+enter` opens it in a window of its own and keeps the
