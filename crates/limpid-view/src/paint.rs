@@ -137,6 +137,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The canvas without its top `rows` rows, drawn on as one of its own
+    /// whose `(0, 0)` is the pixel `rows` down here. Empty when `rows` is
+    /// all of it or more.
+    pub fn below(&mut self, rows: u32) -> Canvas<'_> {
+        let rows = rows.min(self.height);
+        let skipped = rows as usize * self.width as usize;
+        let used = self.width as usize * self.height as usize;
+        Canvas {
+            pixels: &mut self.pixels[skipped..used],
+            width: self.width,
+            height: self.height - rows,
+        }
+    }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -521,6 +535,38 @@ mod tests {
 
     fn buffer(width: u32, height: u32) -> Vec<u32> {
         vec![0; (width * height) as usize]
+    }
+
+    #[test]
+    fn should_draw_below_the_skipped_rows_when_taking_the_canvas_below() {
+        let mut pixels = buffer(4, 6);
+        let mut canvas = Canvas::new(&mut pixels, 4, 6);
+        {
+            let mut below = canvas.below(2);
+            assert_eq!((below.width(), below.height()), (4, 4));
+            below.fill_rect(Rect::new(0.0, 0.0, 4.0, 1.0), WHITE);
+            below.fill_rect(Rect::new(0.0, 3.0, 4.0, 5.0), RED);
+        }
+        let row = |y: i32| canvas.pixel(1, y).unwrap();
+        assert_eq!((row(0), row(1)), (0, 0), "the skipped rows are untouched");
+        assert_eq!(row(2), WHITE.to_pixel());
+        assert_eq!(row(3), 0);
+        assert_eq!(row(5), RED.to_pixel());
+    }
+
+    #[test]
+    fn should_be_empty_when_taking_the_canvas_below_all_of_it() {
+        let mut pixels = buffer(3, 3);
+        let mut canvas = Canvas::new(&mut pixels, 3, 3);
+        for rows in [3, 4, u32::MAX] {
+            let mut below = canvas.below(rows);
+            assert_eq!(below.height(), 0);
+            below.clear(RED);
+            below.fill_rect(Rect::new(0.0, 0.0, 3.0, 3.0), RED);
+        }
+        assert_eq!(canvas.pixel(0, 0), Some(0));
+        let whole = canvas.below(0);
+        assert_eq!((whole.width(), whole.height()), (3, 3));
     }
 
     #[test]

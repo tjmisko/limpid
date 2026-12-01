@@ -75,54 +75,74 @@ pub(super) fn shape_end(
 pub(super) fn shape_end_in(
     fonts: &mut Fonts,
     theme: &Theme,
-    (size, line): (f32, f32),
+    line: (f32, f32),
     text: &str,
     color: Color,
     room: f32,
 ) -> TextBlock {
-    let mut shape = |hidden: &str, text: &str| {
+    shape_end_split_in(fonts, theme, line, (text, 0), (color, color), room)
+}
+
+/// [`shape_end_in`] for text of two colours: `text` is shaped as the head in
+/// the first colour up to the byte `split`, then the rest in the second. When
+/// the start is cut off, what is left keeps its own colours.
+pub(super) fn shape_end_split_in(
+    fonts: &mut Fonts,
+    theme: &Theme,
+    (size, line): (f32, f32),
+    (text, split): (&str, usize),
+    (head_color, tail_color): (Color, Color),
+    room: f32,
+) -> TextBlock {
+    let mut shape = |hidden: &str, head: &str, tail: &str| {
         let mut block = TextBlock::new(fonts, size, line);
         let spans = [
-            Span {
-                text: hidden,
-                style: TextStyle::mono(theme.faint),
-            },
-            Span {
-                text,
-                style: TextStyle::mono(color),
-            },
-        ];
-        let spans = if hidden.is_empty() {
-            &spans[1..]
-        } else {
-            &spans[..]
-        };
-        block.set_spans(fonts, spans, TextStyle::mono(color), &theme.families);
+            (hidden, theme.faint),
+            (head, head_color),
+            (tail, tail_color),
+        ]
+        .map(|(text, color)| Span {
+            text,
+            style: TextStyle::mono(color),
+        });
+        let kept: Vec<Span> = spans
+            .into_iter()
+            .filter(|span| !span.text.is_empty())
+            .collect();
+        block.set_spans(fonts, &kept, TextStyle::mono(tail_color), &theme.families);
         block.set_width(fonts, None);
         block
     };
-    let tail = tail_within(text, size, room);
-    let whole = tail.len() == text.len();
+    let shown = tail_within(text, size, room);
+    let whole = shown.len() == text.len();
+    // Where the colours change inside what is shown.
+    let split = split
+        .saturating_sub(text.len() - shown.len())
+        .min(shown.len());
     // The only characters a prompt can hold that would start another line.
-    let tail = tail.replace(['\u{2028}', '\u{2029}'], " ");
-    let block = shape("", &tail);
+    let flat = |text: &str| text.replace(['\u{2028}', '\u{2029}'], " ");
+    let (head, tail) = (flat(&shown[..split]), flat(&shown[split..]));
+    let shown = format!("{head}{tail}");
+    let split = head.len();
+    let block = shape("", &head, &tail);
     if whole && extent(&block) <= room {
         return block;
     }
-    let ellipsis = extent(&shape(HIDDEN, ""));
-    let mut start = fitting_start(&block, &tail, room - ellipsis);
+    let ellipsis = extent(&shape(HIDDEN, "", ""));
+    let mut start = fitting_start(&block, &shown, room - ellipsis);
     // Shaping the end alone can come out wider, as when a ligature splits.
     for _ in 0..4 {
-        let block = shape(HIDDEN, &tail[start..]);
+        let at = split.max(start);
+        let block = shape(HIDDEN, &shown[start..at], &shown[at..]);
         if extent(&block) <= room {
             return block;
         }
-        start += tail[start..].graphemes(true).next().map_or(0, str::len);
+        start += shown[start..].graphemes(true).next().map_or(0, str::len);
     }
     if ellipsis <= room {
-        return shape(HIDDEN, "");
+        return shape(HIDDEN, "", "");
     }
-    shape("", "")
+    shape("", "", "")
 }
 
 /// The longest start of `text` whose glyphs in `block` fit in `room`, in
@@ -296,6 +316,64 @@ mod tests {
         assert!(tail.len() >= (1000.0 / SIZE) as usize * 3);
         assert_eq!(tail_within("short", SIZE, 1000.0), "short");
         assert_eq!(tail_within("", SIZE, -1.0), "");
+    }
+
+    fn shaped_split(text: &str, split: usize, room: f32) -> TextBlock {
+        let theme = Theme::dark();
+        shape_end_split_in(
+            &mut Fonts::new(),
+            &theme,
+            (SIZE, SIZE * 1.4),
+            (text, split),
+            (theme.muted, theme.ink),
+            room,
+        )
+    }
+
+    #[test]
+    fn should_keep_the_whole_name_and_cut_the_directory_when_the_room_is_short() {
+        let advance = extent(&shaped("x", 100.0));
+        let text = "/aaaa/bbbb/name.md";
+        let split = text.rfind('/').unwrap() + 1;
+        let block = shaped_split(text, split, advance * 8.5);
+        assert_eq!(characters(&block), 8, "an ellipsis and `name.md`");
+        let whole = shaped_split(text, split, 1000.0);
+        assert_eq!(characters(&whole), text.len());
+    }
+
+    #[test]
+    fn should_show_the_end_of_the_name_when_not_even_the_name_fits() {
+        let advance = extent(&shaped("x", 100.0));
+        let text = "/a/very-long-file-name.md";
+        let block = shaped_split(text, 3, advance * 4.5);
+        assert_eq!(characters(&block), 4, "an ellipsis and the last three");
+    }
+
+    #[test]
+    fn should_shape_as_one_colour_text_when_the_split_is_at_the_start() {
+        let advance = extent(&shaped("x", 100.0));
+        let text = "x".repeat(40);
+        let room = advance * 10.5;
+        assert_eq!(
+            characters(&shaped_split(&text, 0, room)),
+            characters(&shaped(&text, room))
+        );
+    }
+
+    #[test]
+    fn should_never_be_wider_than_the_room_when_the_split_lands_anywhere() {
+        let text = "/home/\u{65e5}\u{672c}/e\u{301}e\u{301}/\u{1f468}\u{200d}\u{1f469}.md";
+        for split in [0, 1, 6, 9, text.len() - 3, text.len(), text.len() + 40] {
+            for room in [-3.0, 0.0, 4.0, 15.0, 60.0, 150.0, 5000.0] {
+                let split = split.min(text.len());
+                if !text.is_char_boundary(split) {
+                    continue;
+                }
+                let block = shaped_split(text, split, room);
+                assert!(extent(&block) <= room.max(0.0), "{split} in {room}");
+                assert!(block.line_count() <= 1);
+            }
+        }
     }
 
     fn shaped_start(text: &str, room: f32) -> TextBlock {

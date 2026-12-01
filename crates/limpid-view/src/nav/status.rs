@@ -162,6 +162,9 @@ impl Place {
 /// that what is left of it does not shift as the label changes.
 const WIDEST_PROGRESS: &str = "Bottom";
 
+/// Space left and right of a bar's text, in px at scale 1.
+pub(super) const BAR_PAD: f32 = 12.0;
+
 /// Height of the bar in device pixels.
 pub fn height(theme: &Theme, scale: f32) -> f32 {
     let scale = if scale.is_finite() && scale > 0.0 {
@@ -172,7 +175,53 @@ pub fn height(theme: &Theme, scale: f32) -> f32 {
     (font_size(theme) * 1.6 + 8.0).round() * scale
 }
 
-fn font_size(theme: &Theme) -> f32 {
+/// Whole pixel rows a bar takes at `scale`, so that a bar painted into rows
+/// of its own never ends part way through one.
+pub fn rows(theme: &Theme, scale: f32) -> u32 {
+    height(theme, scale).round().max(1.0) as u32
+}
+
+/// The side the one-pixel rule is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// The bar is along the bottom: the rule is its upper edge.
+    Above,
+    /// The bar is along the top: the rule is its lower edge.
+    Below,
+}
+
+/// The scale as the bars take it: finite and above zero, else 1.
+pub(super) fn sane_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// Fill the bar `top..top + bar_height` of `canvas` with its surface and its
+/// rule, and return where its text starts so that it sits in the middle. The
+/// status bar and the path bar both look like this.
+pub(super) fn paint_surface(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    scale: f32,
+    top: f32,
+    bar_height: f32,
+    rule: Rule,
+) -> f32 {
+    let width = canvas.width() as f32;
+    let thickness = scale.round().max(1.0);
+    canvas.fill_rect(Rect::new(0.0, top, width, bar_height), theme.surface);
+    let rule_y = match rule {
+        Rule::Above => top,
+        Rule::Below => top + bar_height - thickness,
+    };
+    canvas.fill_rect(Rect::new(0.0, rule_y, width, thickness), theme.rule);
+    top + (bar_height - font_size(theme) * scale * 1.3) / 2.0
+}
+
+pub(super) fn font_size(theme: &Theme) -> f32 {
     (theme.font_size * 0.8).round().max(8.0)
 }
 
@@ -185,7 +234,7 @@ fn notice_color(theme: &Theme, tone: NoticeTone) -> Color {
     }
 }
 
-fn text_width(block: &TextBlock) -> f32 {
+pub(super) fn text_width(block: &TextBlock) -> f32 {
     block
         .glyphs()
         .map(|glyph| glyph.x + glyph.width)
@@ -276,26 +325,17 @@ fn paint_icon(
 
 /// Paint the bar along the bottom edge of `canvas`.
 pub fn paint(canvas: &mut Canvas, fonts: &mut Fonts, theme: &Theme, scale: f32, view: &StatusView) {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
+    let scale = sane_scale(scale);
     let bar_height = height(theme, scale);
     let (width, total) = (canvas.width() as f32, canvas.height() as f32);
     if bar_height >= total {
         return;
     }
     let top = total - bar_height;
-    canvas.fill_rect(Rect::new(0.0, top, width, bar_height), theme.surface);
-    canvas.fill_rect(
-        Rect::new(0.0, top, width, scale.round().max(1.0)),
-        theme.rule,
-    );
+    let text_y = paint_surface(canvas, theme, scale, top, bar_height, Rule::Above);
 
-    let pad = 12.0 * scale;
+    let pad = BAR_PAD * scale;
     let size = font_size(theme) * scale;
-    let text_y = top + (bar_height - size * 1.3) / 2.0;
 
     let tag_color = match view.state {
         StateName::Page => theme.muted,
@@ -713,6 +753,16 @@ mod tests {
         assert_eq!(StateName::Visual.label(), "VISUAL");
         assert_eq!(StateName::Editor.label(), "EDITOR");
         assert_eq!(StateName::Review.label(), "REVIEW");
+    }
+
+    #[test]
+    fn should_take_whole_rows_for_the_bar_when_the_scale_is_fractional() {
+        let theme = Theme::dark();
+        for scale in [0.5, 1.0, 1.25, 1.5, 2.0, 2.75, 3.0, f32::NAN, -1.0, 0.0] {
+            let rows = rows(&theme, scale) as f32;
+            assert!(rows >= 1.0);
+            assert!((rows - height(&theme, scale)).abs() <= 0.5, "scale {scale}");
+        }
     }
 
     #[test]
