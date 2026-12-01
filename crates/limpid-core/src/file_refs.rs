@@ -550,7 +550,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// `~/rest` for a path under home, else the path itself.
-fn absolute_label(path: &Path, home: Option<&Path>) -> String {
+pub fn absolute_label(path: &Path, home: Option<&Path>) -> String {
     if let Some(home) = home
         && let Ok(rest) = path.strip_prefix(home)
         && !rest.as_os_str().is_empty()

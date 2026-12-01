@@ -548,6 +548,19 @@ impl DocPage {
         }
     }
 
+    /// Whether the pointer was last seen over the path bar, above the document.
+    pub(super) fn mouse_over_path_bar(&self) -> bool {
+        self.mouse.position.is_some_and(|(_, y)| y < 0.0)
+    }
+
+    /// The path bar grew by `rows`: the pointer, which has not moved on the
+    /// screen, is that much further from the top of the document.
+    pub(super) fn path_bar_grew(&mut self, rows: f32) {
+        if let Some((_, y)) = self.mouse.position.as_mut() {
+            *y -= rows;
+        }
+    }
+
     pub(super) fn pointer_source(&self) -> Option<Range<usize>> {
         let (x, y) = self.mouse.position?;
         self.block_at_pointer(x, y)

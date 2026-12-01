@@ -155,6 +155,9 @@ pub trait Page {
     /// The window's working directory, which `:e`, `:open` and `:!` work
     /// in; `:cd` changes it for every page of the window.
     fn set_working_dir(&mut self, _dir: &Path) {}
+    /// Whether the bar along the top that names the page's file shows. The
+    /// window tells every page, so that it stays as it is across buffers.
+    fn set_path_bar(&mut self, _shown: bool) {}
     /// Whether this is the empty page of a window opened with no document,
     /// which counts as no buffer and gives way to the first page opened.
     fn is_placeholder(&self) -> bool {

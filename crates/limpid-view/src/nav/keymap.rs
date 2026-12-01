@@ -49,6 +49,8 @@ pub enum Action {
     Review,
     FirstUnanswered,
     ToggleRail,
+    /// Show or hide the bar along the top that names the file.
+    TogglePathBar,
     GotoFile,
     SearchOpen,
     SearchNext,
@@ -106,6 +108,7 @@ const TABLE: &[(Action, &str, &str)] = &[
     (Action::Review, "review", "shift+s"),
     (Action::FirstUnanswered, "first_unanswered", "shift+q"),
     (Action::ToggleRail, "toggle_rail", "t, f1"),
+    (Action::TogglePathBar, "toggle_path_bar", "f2"),
     (Action::GotoFile, "goto_file", "g f"),
     (Action::SearchOpen, "search_open", "/"),
     (Action::SearchNext, "search_next", "n"),
@@ -790,6 +793,7 @@ mod tests {
         assert_eq!(press(&mut map, "ctrl+down", 0), action(Action::SectionNext));
         assert_eq!(press(&mut map, "}", 0), action(Action::SectionNext));
         assert_eq!(press(&mut map, "f1", 0), action(Action::ToggleRail));
+        assert_eq!(press(&mut map, "f2", 0), action(Action::TogglePathBar));
         assert_eq!(press(&mut map, "0", 0), action(Action::ZoomReset));
         assert_eq!(press(&mut map, "o", 0), action(Action::OpenComment));
         assert_eq!(press(&mut map, "c", 0), action(Action::OpenComment));

@@ -7,6 +7,7 @@ use self::load::{Input, Loader, Waker};
 pub mod empty;
 mod mouse;
 pub mod overlay;
+mod top_bar;
 use self::overlay::{Overlay, OverlayDone};
 use crate::{
     feedback::{
@@ -23,6 +24,7 @@ use crate::{
         cursor::{self, Env, StopKind},
         help,
         keymap::{KeyInput, Keymap},
+        path_bar::{self, PathLabel},
         search, selection_tint, status,
         yank::{Clipboard, NoClipboard, Paste, ReplyCommand, SystemClipboard},
     },
@@ -99,10 +101,26 @@ pub fn options_for(settings: &Settings) -> LayoutOptions {
 /// Whether the sidecar meta of the page at `path` marks it as imported over
 /// the bridge.
 fn is_remote_page(path: &Path) -> bool {
-    std::fs::read(path.with_extension("meta.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|meta| meta.get("remote").is_some_and(|remote| !remote.is_null()))
+    remote_meta(path).is_some()
+}
+
+/// The `remote` entry of the sidecar meta of the page at `path`.
+fn remote_meta(path: &Path) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(path.with_extension("meta.json")).ok()?;
+    let meta = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    meta.get("remote")
+        .filter(|remote| !remote.is_null())
+        .cloned()
+}
+
+/// What the path bar says of the page at `path`: the file itself, except for
+/// a page imported over the bridge, whose file is on another machine.
+fn path_label_of(path: &Path) -> PathLabel {
+    let Some(remote) = remote_meta(path) else {
+        return PathLabel::of_file(path, limpid_platform::dirs::home().as_deref());
+    };
+    let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
+    PathLabel::of_remote(text("instance"), text("page_id"))
 }
 
 /// How the page named by `handoff` is parsed. An agent page is the Markdown
@@ -340,6 +358,17 @@ pub struct DocPage {
     menu: Option<mouse::ContextMenu>,
     settings: Settings,
     path: Option<PathBuf>,
+    /// Whether the bar along the top names the file; the window decides,
+    /// and every page of it is told.
+    path_bar: bool,
+    /// What the bar says, for a page that is a file.
+    path_label: Option<PathLabel>,
+    /// Rows the path bar took at the last paint; the pointer is measured
+    /// from below them.
+    top_rows: u32,
+    /// The bar was just shown or hidden: the next paint moves the document
+    /// so that the same text stays where it is on screen.
+    path_bar_shifting: bool,
     /// The window's working directory, where `:e`, `:open` and `:!` start.
     working_dir: PathBuf,
     fonts: SharedFonts,
@@ -623,6 +652,10 @@ impl DocPage {
             menu: None,
             settings: settings.clone(),
             path: None,
+            path_bar: settings.view.path_bar,
+            path_label: None,
+            top_rows: 0,
+            path_bar_shifting: false,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             fonts,
             layout: None,
@@ -678,6 +711,7 @@ impl DocPage {
         self.mouse_clipboard = Box::new(SystemClipboard);
         self.paste = Box::new(SystemClipboard);
         self.remote_page = path.as_deref().is_some_and(is_remote_page);
+        self.path_label = path.as_deref().map(path_label_of);
         self.path = path;
         self
     }
@@ -1199,6 +1233,12 @@ impl DocPage {
             Request::Reload => self.reload(),
             Request::Zoom(step) => self.zoom_by(step),
             Request::ToggleRail => self.toggle_rail(),
+            Request::TogglePathBar => {
+                self.show_path_bar(!self.path_bar);
+                // The window carries it to its other pages.
+                let command = BufferCommand::PathBar(self.path_bar);
+                self.outbox.push(WindowRequest::Command(command));
+            }
             Request::GotoFile(range) => self.goto_file(range),
             Request::Shell(command) => self.start_shell(&command),
             Request::Pick(scope) => self.start_picker(scope),
@@ -1534,7 +1574,15 @@ impl Page for DocPage {
             let changed = self.overlay.pointer(event);
             return self.poll_overlay() || changed;
         }
+        let event = self.below_path_bar(event);
+        if self.pressed_on_path_bar(&event) {
+            return false;
+        }
         self.pointer_at(event, self.now_ms())
+    }
+
+    fn set_path_bar(&mut self, shown: bool) {
+        self.show_path_bar(shown);
     }
 
     fn take_requests(&mut self) -> Vec<WindowRequest> {
@@ -1682,12 +1730,38 @@ impl Page for DocPage {
 
 impl DocPage {
     fn paint_document(&mut self, canvas: &mut Canvas, scale: f32) {
-        self.viewport_width = canvas.width() as f32;
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
         } else {
             1.0
         };
+        let top = self.path_bar_rows(canvas.height(), scale);
+        if std::mem::take(&mut self.path_bar_shifting) {
+            // The bar came or went: the document moves with it, so the text
+            // stays where it was on screen.
+            let grew = top as f32 - self.top_rows as f32;
+            // A page at its top stays there: the first line is not hidden.
+            if self.scroll > 0.0 {
+                self.scroll = (self.scroll + grew).max(0.0);
+            }
+            self.path_bar_grew(grew);
+        }
+        self.top_rows = top;
+        self.paint_below_path_bar(&mut canvas.below(top), scale);
+        if top == 0 {
+            return;
+        }
+        let Some(label) = &self.path_label else {
+            return;
+        };
+        let mut fonts = self.fonts.borrow_mut();
+        path_bar::paint(canvas, &mut fonts, &self.theme, scale, top, label);
+    }
+
+    /// Everything but the path bar, painted in the canvas below it, whose
+    /// top is where the document starts.
+    fn paint_below_path_bar(&mut self, canvas: &mut Canvas, scale: f32) {
+        self.viewport_width = canvas.width() as f32;
         let total_height = canvas.height() as f32;
         let bar = if self.chrome {
             status::height(&self.theme, scale)
@@ -3776,9 +3850,11 @@ mod tests {
     fn should_open_and_paint_the_background_when_the_parse_is_slow() {
         let path = scratch_file("slow", "# Heading\n\nbody\n");
         let begun = Instant::now();
+        let mut settings = Settings::default();
+        settings.view.path_bar = false;
         let mut page = DocPage::open_async_with(
             &path,
-            &Settings::default(),
+            &settings,
             Scheme::Dark,
             fonts(),
             slow_loader(Mode::File, Duration::from_millis(500)),

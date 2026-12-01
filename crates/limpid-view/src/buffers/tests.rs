@@ -31,6 +31,7 @@ struct Log {
     jumps: Vec<Position>,
     arg_position: Option<(usize, usize)>,
     working_dir: Option<PathBuf>,
+    path_bar: Option<bool>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -103,6 +104,9 @@ impl Page for Fake {
     }
     fn set_working_dir(&mut self, dir: &Path) {
         self.log.borrow_mut().working_dir = Some(dir.to_path_buf());
+    }
+    fn set_path_bar(&mut self, shown: bool) {
+        self.log.borrow_mut().path_bar = Some(shown);
     }
     fn take_jumps(&mut self) -> Vec<Position> {
         std::mem::take(&mut self.log.borrow_mut().jumps)
@@ -1502,6 +1506,49 @@ fn should_refuse_to_cd_into_a_missing_directory_or_a_file() {
         assert!(error.contains(typed), "{error}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn should_give_every_page_the_path_bar_state_when_the_window_toggles_it() {
+    let mut world = World::new();
+    world.open("/nowhere/b.md");
+    assert_eq!(
+        world.first.borrow().path_bar,
+        None,
+        "settings decide at first"
+    );
+    world.run(BufferCommand::PathBar(false));
+    assert_eq!(world.first.borrow().path_bar, Some(false));
+    assert_eq!(world.log("/nowhere/b.md").borrow().path_bar, Some(false));
+    world.run(BufferCommand::PathBar(true));
+    assert_eq!(
+        world.first.borrow().path_bar,
+        Some(true),
+        "hidden pages too"
+    );
+    assert_eq!(world.log("/nowhere/b.md").borrow().path_bar, Some(true));
+}
+
+#[test]
+fn should_start_a_page_opened_later_in_the_state_the_window_is_in() {
+    let mut world = World::new();
+    world.run(BufferCommand::PathBar(false));
+    world.open("/nowhere/c.md");
+    assert_eq!(world.log("/nowhere/c.md").borrow().path_bar, Some(false));
+    world.run(BufferCommand::PathBar(true));
+    world.open("/nowhere/d.md");
+    assert_eq!(world.log("/nowhere/d.md").borrow().path_bar, Some(true));
+}
+
+#[test]
+fn should_keep_the_path_bar_state_across_buffer_switches() {
+    let mut world = World::new();
+    let second = world.open("/nowhere/b.md");
+    world.run(BufferCommand::PathBar(false));
+    world.run(BufferCommand::Go(BufferTarget::Alternate));
+    world.run(BufferCommand::Go(BufferTarget::Number(second)));
+    assert_eq!(world.log("/nowhere/b.md").borrow().path_bar, Some(false));
+    assert_eq!(world.first.borrow().path_bar, Some(false));
 }
 
 #[test]

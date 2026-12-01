@@ -70,6 +70,7 @@ fn describe(action: Action) -> &'static str {
         Action::Review => "Review the composed reply",
         Action::FirstUnanswered => "First unanswered question",
         Action::ToggleRail => "Toggle the rail",
+        Action::TogglePathBar => "Toggle the file path bar",
         Action::GotoFile => "Open the file named here (selection or block)",
         Action::SearchOpen => "Search",
         Action::SearchNext => "Next match",

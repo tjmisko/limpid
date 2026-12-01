@@ -78,6 +78,9 @@ pub struct Buffers {
     working_dir: PathBuf,
     /// Where `:cd -` goes back to.
     working_dir_previous: Option<PathBuf>,
+    /// Whether the path bar shows, once the window has toggled it; until
+    /// then each page starts as the settings say.
+    path_bar: Option<bool>,
 }
 
 /// Where `:cd ARGUMENT` goes from `current`: home with no argument, the
@@ -147,6 +150,7 @@ impl Buffers {
             modifiers: ModifiersState::empty(),
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             working_dir_previous: None,
+            path_bar: None,
         }
     }
 
@@ -165,6 +169,14 @@ impl Buffers {
     fn sync_working_dir(&mut self) {
         for buffer in &mut self.list {
             buffer.page.set_working_dir(&self.working_dir);
+        }
+    }
+
+    /// Show or hide the path bar on every page of the window.
+    fn set_path_bar(&mut self, shown: bool) {
+        self.path_bar = Some(shown);
+        for buffer in &mut self.list {
+            buffer.page.set_path_bar(shown);
         }
     }
 
@@ -352,6 +364,9 @@ impl Buffers {
         let mut page = page;
         page.set_arg_position(self.args.position());
         page.set_working_dir(&self.working_dir);
+        if let Some(shown) = self.path_bar {
+            page.set_path_bar(shown);
+        }
         self.list.push(Buffer {
             id,
             page,
@@ -412,6 +427,9 @@ impl Buffers {
         let id = self.current;
         page.set_arg_position(self.args.position());
         page.set_working_dir(&self.working_dir);
+        if let Some(shown) = self.path_bar {
+            page.set_path_bar(shown);
+        }
         page.modifiers_changed(self.modifiers);
         let path = page
             .buffer_path()
@@ -806,6 +824,7 @@ impl Buffers {
             BufferCommand::WriteQuitAll => self.app_requests.push(AppRequest::WriteQuitAll),
             BufferCommand::Cd(argument) => self.change_dir(argument.as_deref()),
             BufferCommand::Pwd => self.message(self.working_dir.display().to_string()),
+            BufferCommand::PathBar(shown) => self.set_path_bar(shown),
         }
         true
     }

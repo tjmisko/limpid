@@ -12,6 +12,7 @@ pub mod complete;
 pub mod cursor;
 pub mod help;
 pub mod keymap;
+pub mod path_bar;
 pub mod progress;
 mod prompt;
 pub mod search;
@@ -88,6 +89,7 @@ pub enum Request {
     Reload,
     Zoom(ZoomStep),
     ToggleRail,
+    TogglePathBar,
     /// `gf`: open the files named in this source range.
     GotoFile(Range<usize>),
     /// `:!cmd`: run `cmd` in the user's shell.
@@ -747,6 +749,7 @@ impl Nav {
             Action::ScrollLeft => out.redraw = self.scroll_code(env, -1.0),
             Action::ScrollRight => out.redraw = self.scroll_code(env, 1.0),
             Action::ToggleRail => out.requests.push(Request::ToggleRail),
+            Action::TogglePathBar => out.requests.push(Request::TogglePathBar),
             Action::GotoFile => {
                 let range = match self.selection_range(env.layout) {
                     Some(range) => Some(range),
@@ -1496,6 +1499,7 @@ mod tests {
             vec![Request::Zoom(ZoomStep::Reset)]
         );
         assert_eq!(world.press("t").requests, vec![Request::ToggleRail]);
+        assert_eq!(world.press("f2").requests, vec![Request::TogglePathBar]);
     }
 
     #[test]
@@ -1960,18 +1964,42 @@ mod tests {
     #[test]
     fn should_show_a_remapped_key_in_the_reference_when_the_keymap_has_overrides() {
         let mut keys = BTreeMap::new();
-        keys.insert("help".to_owned(), "f2".to_owned());
+        keys.insert("help".to_owned(), "f3".to_owned());
         let mut world = World::with_keys("a\n", 600.0, &keys);
-        world.press("f2");
+        world.press("f3");
         let (rows, _) = world.nav.help_view().unwrap();
         let row = rows
             .iter()
             .find(|row| row.what == "Toggle this keymap")
             .unwrap();
-        assert_eq!(row.keys, "F2");
-        assert_eq!(world.nav.help_hint(), "F2 or Esc to close");
-        world.press("f2");
+        assert_eq!(row.keys, "F3");
+        assert_eq!(world.nav.help_hint(), "F3 or Esc to close");
+        world.press("f3");
         assert_eq!(world.nav.state(), StateName::Page);
+    }
+
+    #[test]
+    fn should_ask_to_toggle_the_path_bar_when_its_remapped_key_is_pressed() {
+        let mut keys = BTreeMap::new();
+        keys.insert("toggle_path_bar".to_owned(), "f9".to_owned());
+        let mut world = World::with_keys("a\n", 600.0, &keys);
+        assert_eq!(world.press("f9").requests, vec![Request::TogglePathBar]);
+        assert!(
+            world.press("f2").requests.is_empty(),
+            "the default key is replaced"
+        );
+    }
+
+    #[test]
+    fn should_list_the_path_bar_key_in_the_reference_when_the_help_opens() {
+        let mut world = World::new("a\n", 600.0);
+        world.press("?");
+        let (rows, _) = world.nav.help_view().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.what == "Toggle the file path bar")
+            .expect("a row for the path bar");
+        assert_eq!(row.keys, "F2");
     }
 
     #[test]

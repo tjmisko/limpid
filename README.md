@@ -188,7 +188,7 @@ window closes anyway, keeps them on disk for `limpid recover`, and says they
 were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
 limpid window. `/` searches; `n` and `N` center the current
 match like Vim's `nzz`. `v` and `y` select and copy, `Y` copies the page,
-`t` or `F1` toggles the contents rail, `r` reloads, and `+`, `-` and `0` zoom.
+`t` or `F1` toggles the contents rail, `F2` the bar along the top that shows the file's full path (`~` for home; cut from the left when the window is narrow), `r` reloads, and `+`, `-` and `0` zoom.
 `gf` opens the file a block (or the visual selection) names: Markdown opens as a buffer, anything else runs `[view] open_command`, and several matches show a picker.
 `h` / `l` (or Left / Right) scroll the focused table or code block sideways, or
 the first wide one in view when the focus is elsewhere. With the mouse, a
@@ -286,6 +286,7 @@ line_height = 1.65
 content_width = 860          # px, the page column
 rail_width = 220             # px
 rail = "auto"                # auto | on | off
+path_bar = true              # show the open file's path on a bar along the top; F2 toggles it per window
 code_wrap = false            # wrap long code lines instead of scrolling
 theme = "auto"               # auto | dark | light
 scroll_fraction = 0.5        # Ctrl-d / Ctrl-u move this fraction of the window

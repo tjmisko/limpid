@@ -322,6 +322,10 @@ impl Page for WatchedPage {
         self.page.set_arg_position(position);
     }
 
+    fn set_path_bar(&mut self, shown: bool) {
+        self.page.set_path_bar(shown);
+    }
+
     fn set_working_dir(&mut self, dir: &Path) {
         self.page.set_working_dir(dir);
     }

@@ -129,6 +129,9 @@ pub enum BufferCommand {
     Cd(Option<String>),
     /// `:pwd`
     Pwd,
+    /// The path bar was toggled in this window: show or hide it on every
+    /// page of the window.
+    PathBar(bool),
 }
 
 /// `:b`'s argument: `#`, a number, or a name.
