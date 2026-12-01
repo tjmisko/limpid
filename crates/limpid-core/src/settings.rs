@@ -203,7 +203,7 @@ impl Default for View {
             content_width: 860,
             rail_width: 220,
             rail: RailMode::Auto,
-            path_bar: true,
+            path_bar: false,
             code_wrap: false,
             theme: ViewTheme::Auto,
             scroll_fraction: 0.5,
@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(settings.view.content_width, 860);
         assert_eq!(settings.view.rail_width, 220);
         assert_eq!(settings.view.rail, RailMode::Auto);
-        assert!(settings.view.path_bar);
+        assert!(!settings.view.path_bar);
         assert!(!settings.view.code_wrap);
         assert_eq!(settings.view.theme, ViewTheme::Auto);
         assert_eq!(settings.view.scroll_fraction, 0.5);
@@ -671,9 +671,9 @@ mod tests {
     }
 
     #[test]
-    fn should_start_without_the_path_bar_when_the_setting_is_false() {
-        let settings = Settings::parse("[view]\npath_bar = false\n").unwrap();
-        assert!(!settings.view.path_bar);
+    fn should_start_with_the_path_bar_when_the_setting_is_true() {
+        let settings = Settings::parse("[view]\npath_bar = true\n").unwrap();
+        assert!(settings.view.path_bar);
     }
 
     #[test]

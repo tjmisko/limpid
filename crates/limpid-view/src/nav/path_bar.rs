@@ -14,6 +14,15 @@ pub struct PathLabel {
     /// Everything up to and including the last `/`.
     pub dir: String,
     pub name: String,
+    /// What an agent page is called, shown ahead of its path.
+    pub about: Option<About>,
+}
+
+/// The title of an agent page and the project it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub title: String,
+    pub project: Option<String>,
 }
 
 /// A character made visible: one that draws nothing or moves the text about
@@ -54,7 +63,17 @@ impl PathLabel {
         Self {
             dir: visible(&text[..split]),
             name: visible(&text[split..]),
+            about: None,
         }
+    }
+
+    /// The same, for an agent page with this title and project.
+    pub fn with_about(mut self, title: &str, project: Option<&str>) -> Self {
+        self.about = Some(About {
+            title: visible(title),
+            project: project.map(visible),
+        });
+        self
     }
 
     /// A page imported over the bridge: the file it was made from is on
@@ -65,18 +84,24 @@ impl PathLabel {
             (Some(instance), Some(page_id)) => Self {
                 dir: visible(&format!("remote {instance} \u{b7} ")),
                 name: visible(page_id),
+                about: None,
             },
             (None, Some(page_id)) | (Some(page_id), None) => Self {
                 dir: "remote \u{b7} ".to_owned(),
                 name: visible(page_id),
+                about: None,
             },
             (None, None) => Self {
                 dir: String::new(),
                 name: "remote page".to_owned(),
+                about: None,
             },
         }
     }
 }
+
+/// Ems of room below which a path after a title is left out.
+const LEAST_PATH: f32 = 6.0;
 
 /// Paint the bar into the top `rows` pixel rows of `canvas`.
 pub fn paint(
@@ -98,16 +123,42 @@ pub fn paint(
         return;
     }
     let size = status::font_size(theme) * scale;
+    let line = (size, size * 1.3);
+    let mut x = pad;
+    let mut room = room;
+    // The path's cut end never hides the title: it has what the title and
+    // project leave, and goes when that is too little to read.
+    if let Some(about) = &label.about {
+        let gap = 2.0 * pad;
+        let mut draw = |text: &str, color| {
+            let block = prompt::shape_start_in(fonts, theme, line, text, color, room);
+            canvas.draw_text(fonts, &block, x, text_y, color);
+            let used = prompt::extent(&block) + gap;
+            x += used;
+            room -= used;
+        };
+        draw(&about.title, theme.ink);
+        if let Some(project) = &about.project {
+            draw(project, theme.teal);
+        }
+        if room < LEAST_PATH * size {
+            return;
+        }
+    }
+    let name_color = match label.about {
+        Some(_) => theme.muted,
+        None => theme.ink,
+    };
     let text = format!("{}{}", label.dir, label.name);
     let block = prompt::shape_end_split_in(
         fonts,
         theme,
-        (size, size * 1.3),
+        line,
         (&text, label.dir.len()),
-        (theme.muted, theme.ink),
+        (theme.muted, name_color),
         room,
     );
-    canvas.draw_text(fonts, &block, pad, text_y, theme.ink);
+    canvas.draw_text(fonts, &block, x, text_y, name_color);
 }
 
 #[cfg(test)]
@@ -224,6 +275,47 @@ mod tests {
             );
             assert!(ink_last > muted_last);
             assert!(muted_first >= 12, "the bar's own padding");
+        }
+    }
+
+    fn agent_label() -> PathLabel {
+        label("/home/me/.cache/limpid/0c9f.md", Some("/home/me"))
+            .with_about("Max zoom\nsetting", Some("limpid"))
+    }
+
+    #[test]
+    fn should_paint_title_then_project_then_path_when_the_page_is_an_agents() {
+        for theme in [Theme::dark(), Theme::light()] {
+            let label = agent_label();
+            assert_eq!(label.about.as_ref().unwrap().title, "Max zoom\\u{a}setting");
+            let pixels = painted(&label, 900, 1.0, &theme);
+            let of = |color: crate::theme::Color| {
+                first_and_last(&pixels, color.to_pixel(), 900).expect("text")
+            };
+            let (title, project, path) = (of(theme.ink), of(theme.teal), of(theme.muted));
+            assert!(title.1 < project.0, "{title:?} {project:?}");
+            assert!(project.1 < path.0, "{project:?} {path:?}");
+            assert!(first_and_last(&pixels, theme.faint.to_pixel(), 900).is_none());
+        }
+    }
+
+    #[test]
+    fn should_give_up_the_path_then_the_project_before_the_title_when_narrow() {
+        let theme = Theme::dark();
+        let shows = |width: u32, color: crate::theme::Color| {
+            let pixels = painted(&agent_label(), width, 1.0, &theme);
+            let found = first_and_last(&pixels, color.to_pixel(), width);
+            assert!(found.is_none_or(|(_, last)| last < width - 11), "{width}");
+            found.is_some()
+        };
+        assert!(shows(420, theme.muted), "a cut path");
+        assert!(shows(420, theme.faint), "its ellipsis");
+        assert!(shows(300, theme.teal));
+        assert!(!shows(300, theme.muted));
+        assert!(shows(120, theme.ink));
+        assert!(!shows(120, theme.teal));
+        for width in 0..300 {
+            painted(&agent_label(), width, 1.0, &theme);
         }
     }
 

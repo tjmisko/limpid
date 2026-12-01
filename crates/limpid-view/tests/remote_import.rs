@@ -113,9 +113,7 @@ fn replies_of(open: &OpenPage) -> AgentReplies {
 #[test]
 fn should_render_identically_to_a_local_agent_page_when_the_page_is_imported() {
     let root = scratch("render");
-    // The path bar names the page, which differs by design; the rest must not.
-    let mut settings = Settings::default();
-    settings.view.path_bar = false;
+    let settings = Settings::default();
     let sent = open_page(MARKDOWN, annotations());
     let imported = import_page(&root.join("receiver"), &sent).unwrap();
     let local = local_agent_page(&root, MARKDOWN, &replies_of(&sent));

@@ -86,7 +86,9 @@ mod tests {
     }
 
     fn bar_page(source: &str) -> DocPage {
-        page_with(source, &Settings::default())
+        let mut settings = Settings::default();
+        settings.view.path_bar = true;
+        page_with(source, &settings)
     }
 
     fn shot(page: &mut DocPage, width: u32, height: u32, scale: f32) -> Vec<u32> {
@@ -536,6 +538,15 @@ mod tests {
             "p.md",
             "an agent page is its file"
         );
+        assert_eq!(path_label_of(&file).about, None, "a page with no title");
+        std::fs::write(
+            dir.join("p.meta.json"),
+            r#"{"agent":"claude","title":"Max zoom","cwd":"/work/limpid"}"#,
+        )
+        .unwrap();
+        let label = path_label_of(&file);
+        assert_eq!(label.about.unwrap().title, "Max zoom");
+        assert_eq!(label.name, "p.md");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

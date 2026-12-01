@@ -141,9 +141,7 @@ fn world_from(
     let dir = scratch(name);
     let file = dir.join("questions.md");
     std::fs::write(&file, source).unwrap();
-    let mut settings = Settings::parse(settings).unwrap();
-    // These tests press coordinates measured from the top of the window.
-    settings.view.path_bar = false;
+    let settings = Settings::parse(settings).unwrap();
     let script = Rc::new(RefCell::new(Script::default()));
     let handoff = Handoff {
         path: file.clone(),
@@ -244,8 +242,7 @@ fn edit_only_pages_review_export_and_submit_the_diff_as_an_edit() {
         assert_eq!(saved.edits[0].before, "original wording\n");
         assert_eq!(saved.edits[0].after, "revised wording\n");
         // Reopen from disk: the edit marker and original wording survive.
-        let mut settings = Settings::parse(&config).unwrap();
-        settings.view.path_bar = false;
+        let settings = Settings::parse(&config).unwrap();
         let handoff = Handoff {
             path: world.file.clone(),
             theme: Scheme::Dark,

@@ -37,6 +37,7 @@ use crate::{
 };
 use limpid_core::{
     doc::{Block, BlockKind, Doc, Mode, parse},
+    page_meta,
     file_refs::Target,
     settings::{RailMode, Settings, ViewTheme},
     transport::{Handoff, Scheme},
@@ -113,11 +114,17 @@ fn remote_meta(path: &Path) -> Option<serde_json::Value> {
         .cloned()
 }
 
-/// What the path bar says of the page at `path`: the file itself, except for
-/// a page imported over the bridge, whose file is on another machine.
+/// What the path bar says of the page at `path`: the file itself, after the
+/// title and project of an agent page, except for a page imported over the
+/// bridge, whose file is on another machine.
 fn path_label_of(path: &Path) -> PathLabel {
     let Some(remote) = remote_meta(path) else {
-        return PathLabel::of_file(path, limpid_platform::dirs::home().as_deref());
+        let home = limpid_platform::dirs::home();
+        let label = PathLabel::of_file(path, home.as_deref());
+        return match page_meta::page_info(path, home.as_deref()) {
+            Some(info) => label.with_about(&info.title, info.project.as_deref()),
+            None => label,
+        };
     };
     let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
     PathLabel::of_remote(text("instance"), text("page_id"))
