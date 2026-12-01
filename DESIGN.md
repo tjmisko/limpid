@@ -140,7 +140,7 @@ line_height = 1.65
 content_width = 860            # px
 rail_width = 220               # px
 rail = "auto"                  # auto | on | off
-path_bar = false               # path of the open file on a bar along the top; F2 toggles it per window
+path_bar = false               # path of the open file on a bar along the top; F8 toggles it per window
 code_wrap = false
 theme = "auto"                 # auto | dark | light
 scroll_fraction = 0.5
@@ -307,7 +307,7 @@ Code blocks carry a hover copy button.
 | `S` | Show the composed reply message for review |
 | `Ctrl-Enter` (in review) | Send the reply |
 | `t` or `F1` | Toggle the rail |
-| `F2` | Toggle the path bar (`toggle_path_bar`) |
+| `F8` | Toggle the path bar (`toggle_path_bar`) |
 | `gf` | Open the file named in the focused block or visual selection (picker when several) |
 
 Key ownership is one explicit state, shown in the status line: the page, an

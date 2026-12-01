@@ -247,14 +247,14 @@ mod tests {
     fn should_toggle_and_ask_the_window_to_carry_it_when_f2_is_pressed() {
         let mut page = bar_page("one\n\ntwo\n");
         shot(&mut page, 800, 600, 1.0);
-        assert!(page.handle_input(&KeyInput::named("f2")));
+        assert!(page.handle_input(&KeyInput::named("f8")));
         assert_eq!(
             page.take_requests(),
             vec![WindowRequest::Command(BufferCommand::PathBar(false))]
         );
         let pixels = shot(&mut page, 800, 600, 1.0);
         assert_eq!(at(&pixels, 800, 790, 0), theme().bg.to_pixel());
-        page.handle_input(&KeyInput::named("f2"));
+        page.handle_input(&KeyInput::named("f8"));
         assert_eq!(
             page.take_requests(),
             vec![WindowRequest::Command(BufferCommand::PathBar(true))]

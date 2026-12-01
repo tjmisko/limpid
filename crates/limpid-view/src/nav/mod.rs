@@ -1499,7 +1499,7 @@ mod tests {
             vec![Request::Zoom(ZoomStep::Reset)]
         );
         assert_eq!(world.press("t").requests, vec![Request::ToggleRail]);
-        assert_eq!(world.press("f2").requests, vec![Request::TogglePathBar]);
+        assert_eq!(world.press("f8").requests, vec![Request::TogglePathBar]);
     }
 
     #[test]
@@ -1985,7 +1985,7 @@ mod tests {
         let mut world = World::with_keys("a\n", 600.0, &keys);
         assert_eq!(world.press("f9").requests, vec![Request::TogglePathBar]);
         assert!(
-            world.press("f2").requests.is_empty(),
+            world.press("f8").requests.is_empty(),
             "the default key is replaced"
         );
     }
@@ -1999,7 +1999,7 @@ mod tests {
             .iter()
             .find(|row| row.what == "Toggle the file path bar")
             .expect("a row for the path bar");
-        assert_eq!(row.keys, "F2");
+        assert_eq!(row.keys, "F8");
     }
 
     #[test]

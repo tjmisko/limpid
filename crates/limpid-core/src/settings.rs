@@ -126,7 +126,7 @@ pub struct View {
     pub rail_width: u32,
     pub rail: RailMode,
     /// Show the open file's path on a bar along the top edge to start with.
-    /// `f2` toggles it for the window.
+    /// `f8` toggles it for the window.
     pub path_bar: bool,
     /// Wrap long code lines instead of scrolling the block.
     pub code_wrap: bool,
