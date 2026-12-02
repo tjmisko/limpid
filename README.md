@@ -1,3 +1,8 @@
+---
+name: limpid
+canonical: Limpid
+---
+
 # limpid
 
 Limpid renders Markdown as clean, clear, keyboard-navigable pages in a small
