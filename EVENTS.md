@@ -1,0 +1,54 @@
+# Lifecycle events, wire v1
+
+`limpid-view` can tell other programs which pages its windows show. It sends
+each event as one unix datagram to every path in `[events] sockets`:
+
+```toml
+[events]
+sockets = ["$XDG_RUNTIME_DIR/some-tool/events.sock"]
+```
+
+The default is an empty list, so nothing is sent. A leading `~` or
+`$XDG_RUNTIME_DIR` in a path is expanded. Sends are non-blocking and errors are
+ignored. Nothing is sent on Windows.
+
+## Format
+
+All integers are little-endian. One datagram is at most 2048 bytes (the macOS
+default send buffer).
+
+| offset | size | field |
+|-------:|-----:|-------|
+| 0  | 4 | magic `b"LMPD"` |
+| 4  | 1 | version = 1 |
+| 5  | 1 | kind (below) |
+| 6  | 2 | flags = 0 (receivers ignore unknown bits) |
+| 8  | 4 | pid (u32, the `limpid-view` process) |
+| 12 | 4 | window (u32, limpid's own counter, starts at 1, never reused in a process; 0 for `exit`) |
+| 16 | 8 | at (i64, unix ms) |
+| 24 | .. | body, only for `show` |
+
+Kinds: 1 `open`, 2 `close`, 3 `focus`, 4 `blur`, 5 `show`, 6 `exit`.
+
+The `show` body is four strings, each a u16 byte length then UTF-8 bytes, in
+order: `page` (path of the shown file), `title`, `agent`, `session`. Empty
+means unknown. `agent` and `session` come from the page's `.meta.json`
+(`agent`, `session_id`). Limits: page up to 1024 bytes (longer is sent empty),
+title 256, agent 64, session 256 (longer is truncated at a char boundary).
+
+## When limpid sends
+
+- `open` when a window is created, `close` when it closes, `exit` when the
+  process exits normally.
+- `show` when a window's current buffer changes, including the first page.
+- `focus` and `blur` when the window gains or loses OS focus.
+- A heartbeat every 60 s: `show` for every open window, then `focus` for the
+  focused window if limpid has focus. A receiver that restarts has the full
+  state within 60 s.
+
+## Receiving
+
+Receivers must drop, without panicking: bad magic, an unknown version or
+kind, a truncated header or body, string lengths that run past the end,
+invalid UTF-8, and bytes after the body. `decode` in
+`crates/limpid-view/src/events.rs` does this.

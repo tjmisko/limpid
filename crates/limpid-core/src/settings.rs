@@ -16,6 +16,7 @@ pub struct Settings {
     pub math: Math,
     pub mermaid: Mermaid,
     pub switchboard: Switchboard,
+    pub events: Events,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -341,6 +342,12 @@ impl Default for Switchboard {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Events {
+    pub sockets: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Mermaid {
@@ -627,6 +634,23 @@ mod tests {
     fn should_not_announce_when_announce_is_false() {
         let settings = Settings::parse("[switchboard]\nannounce = false\n").unwrap();
         assert!(!settings.switchboard.announce);
+    }
+
+    #[test]
+    fn should_send_events_to_no_socket_when_the_section_is_absent() {
+        assert!(Settings::parse("").unwrap().events.sockets.is_empty());
+    }
+
+    #[test]
+    fn should_keep_every_socket_in_order_when_events_lists_several() {
+        let settings =
+            Settings::parse("[events]\nsockets = ['~/a.sock', '/run/b.sock']\n").unwrap();
+        assert_eq!(settings.events.sockets, ["~/a.sock", "/run/b.sock"]);
+    }
+
+    #[test]
+    fn should_refuse_an_unknown_key_when_it_is_in_events() {
+        assert!(Settings::parse("[events]\nsocket = '/run/a.sock'\n").is_err());
     }
 
     #[test]
