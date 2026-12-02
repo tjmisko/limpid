@@ -13,6 +13,9 @@ A running host keeps the old binary. Save open pages (`:wq`), then
 
 Every pull request body has a `## Review focus` section in the format of
 `.github/pull_request_template.md`. `gh pr create --body` skips the template,
-so add it yourself: `### Core` and `### Peripheral`, one repo-relative path
-per bullet, in backticks, with an optional reason after " — ". Core is the
-files whose logic must be right, usually 1 to 5.
+so add it yourself. List every changed file under `### Core` or
+`### Peripheral`, one bullet each: the repo-relative path in backticks, then
+" — " and one short sentence on what you were trying to get done in that file,
+not what the diff does. Core is the files whose logic must be right, usually 1
+to 5, most important first. A large generated or vendored set may be one glob
+bullet.
