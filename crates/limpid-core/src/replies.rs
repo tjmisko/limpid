@@ -1283,12 +1283,33 @@ pub fn copy_feedback_text(request: &Handoff, title: &str) -> Result<String, Box<
     if !saved.has_feedback() {
         return Err("no feedback to copy".into());
     }
+    copied_feedback(request, title, &saved)
+}
+
+/// `replies` composed as they are sent, led by a link to the original file.
+/// An agent page's message already leads with a link to the response, so it
+/// gets no second one.
+fn copied_feedback(
+    request: &Handoff,
+    title: &str,
+    replies: &AgentReplies,
+) -> Result<String, Box<dyn Error>> {
+    let composed = compose_for_page(request, title, replies)?;
+    // An agent page's message already leads with a link to the response.
+    if is_agent_page(request)? {
+        return Ok(composed);
+    }
     let base = request.source.as_ref().unwrap_or(&request.path);
-    Ok(format!(
-        "{}\n\n{}",
-        file_link(base),
-        compose_for_page(request, title, &saved)?,
-    ))
+    Ok(format!("{}\n\n{composed}", file_link(base)))
+}
+
+fn is_agent_page(request: &Handoff) -> Result<bool, Box<dyn Error>> {
+    let meta = page_meta(request)?;
+    let agent = meta
+        .get("agent")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("file");
+    Ok(agent != "file")
 }
 
 /// A Markdown link to `path`, its text the path itself, for the head of
@@ -1300,23 +1321,7 @@ pub fn file_link(path: &Path) -> String {
         .replace('\\', "\\\\")
         .replace('[', "\\[")
         .replace(']', "\\]");
-    format!("[{text}]({})", file_url(path))
-}
-
-/// A `file://` URL for `path`, percent-encoding every byte outside RFC 3986's
-/// unreserved set and `/`, so spaces and brackets cannot break the link.
-fn file_url(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
-    let mut url = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                url.push(byte as char)
-            }
-            _ => url.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    url
+    format!("[{text}]({})", crate::page_meta::file_url(path))
 }
 
 pub fn replies_from_value(value: &serde_json::Value) -> Result<AgentReplies, Box<dyn Error>> {
@@ -1599,14 +1604,14 @@ mod tests {
     #[test]
     fn should_percent_encode_spaces_brackets_and_unicode_when_building_a_file_url() {
         assert_eq!(
-            file_url(Path::new("/a/b-c_d.e~f.md")),
+            crate::page_meta::file_url(Path::new("/a/b-c_d.e~f.md")),
             "file:///a/b-c_d.e~f.md"
         );
         assert_eq!(
-            file_url(Path::new("/my notes/[draft] (1).md")),
+            crate::page_meta::file_url(Path::new("/my notes/[draft] (1).md")),
             "file:///my%20notes/%5Bdraft%5D%20%281%29.md"
         );
-        assert_eq!(file_url(Path::new("/café.md")), "file:///caf%C3%A9.md");
+        assert_eq!(crate::page_meta::file_url(Path::new("/café.md")), "file:///caf%C3%A9.md");
     }
 
     #[test]
@@ -2031,6 +2036,22 @@ mod tests {
                 "[turn 3 · response #12 · \"First line of it…\"]({url})\nre: Plan (claude, turn 3)\nq1: SQLite"
             )
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn should_lead_copied_feedback_with_one_link_when_the_page_is_an_agent_page() {
+        let directory = scratch_dir("copy-agent-link");
+        let page = directory.join("claude-cd34.html");
+        fs::write(&page, "<html></html>").unwrap();
+        fs::write(
+            page.with_extension("meta.json"),
+            r#"{"agent":"claude","turn_spec":"1","turn_ordinal":4,"session_id":"s"}"#,
+        )
+        .unwrap();
+        let text = copied_feedback(&compose_handoff(&page), "Plan", &one_reply()).unwrap();
+        assert_eq!(text.matches("file://").count(), 1, "{text}");
+        assert!(text.starts_with("[turn 1 · response #4"), "{text}");
         fs::remove_dir_all(directory).unwrap();
     }
 
