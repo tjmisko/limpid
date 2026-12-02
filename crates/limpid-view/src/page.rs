@@ -397,6 +397,8 @@ pub struct DocPage {
     mouse_clipboard: Box<dyn Clipboard>,
     /// What Ctrl-v on the `:` and `/` prompts reads.
     paste: Box<dyn Paste>,
+    /// The `:` line's earlier lines.
+    command_history: Box<dyn crate::nav::history::CommandHistory>,
     closer: Option<Box<dyn Closer>>,
     zoom_memory: Box<dyn ZoomMemory>,
     /// Paint the focus band, search highlights and status bar.
@@ -678,6 +680,7 @@ impl DocPage {
             clipboard: Box::new(NoClipboard),
             mouse_clipboard: Box::new(NoClipboard),
             paste: Box::new(NoClipboard),
+            command_history: Box::new(crate::nav::history::NoHistory),
             closer: None,
             zoom_memory: Box::new(NoZoomMemory),
             chrome: false,
@@ -714,6 +717,11 @@ impl DocPage {
         self.clipboard = Box::new(SystemClipboard);
         self.mouse_clipboard = Box::new(SystemClipboard);
         self.paste = Box::new(SystemClipboard);
+        // Tests that open pages this way must not touch the real file.
+        #[cfg(not(test))]
+        {
+            self.command_history = Box::new(crate::nav::history::FileHistory::default());
+        }
         self.remote_page = path.as_deref().is_some_and(is_remote_page);
         self.path_label = path.as_deref().map(path_label_of);
         self.path = path;
@@ -882,6 +890,7 @@ impl DocPage {
             actions: &mut *self.actions,
             clipboard: &mut *self.clipboard,
             paste: &mut *self.paste,
+            history: &mut *self.command_history,
         };
         Some(body(&mut self.nav, &mut env, &mut io))
     }

@@ -11,6 +11,7 @@ pub mod command;
 pub mod complete;
 pub mod cursor;
 pub mod help;
+pub mod history;
 pub mod keymap;
 pub mod path_bar;
 pub mod progress;
@@ -27,6 +28,7 @@ use crate::{
 use command::{BufferCommand, Command, LineEditor, PickScope};
 use complete::{Completer, PathBase, Popup};
 use cursor::{Align, Cursor, Env, StopKind, collect_stops};
+use history::{CommandHistory, History, NoHistory};
 use keymap::{Action, KeyInput, Keymap, Resolved};
 use limpid_core::doc::Doc;
 use search::{Hit, Query, Search};
@@ -211,6 +213,8 @@ pub struct Io<'a> {
     pub clipboard: &'a mut dyn Clipboard,
     /// Where Ctrl-v on a prompt reads from.
     pub paste: &'a mut dyn Paste,
+    /// Where the `:` line's earlier lines are kept.
+    pub history: &'a mut dyn CommandHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +254,8 @@ pub struct Nav {
     fleeting: bool,
     /// Tab on the `:` line.
     completer: Completer,
+    /// Up and Down on the `:` line.
+    history: History,
     visual_anchor: Option<Range<usize>>,
     /// Where the cursor was before each jump since the page last asked;
     /// taken with [`Nav::take_jumps`] for the window's jumplist.
@@ -281,6 +287,7 @@ impl Nav {
             line: LineEditor::default(),
             fleeting: false,
             completer: Completer::default(),
+            history: History::default(),
             visual_anchor: None,
             jumps: Vec::new(),
             arg_position: None,
@@ -412,10 +419,12 @@ impl Nav {
     ) {
         let mut actions = NoActions;
         let mut paste = NoClipboard;
+        let mut history = NoHistory;
         let mut io = Io {
             actions: &mut actions,
             clipboard,
             paste: &mut paste,
+            history: &mut history,
         };
         if self.visual_anchor.is_some() {
             self.yank_selection(now_ms, env, &mut io);
@@ -921,6 +930,7 @@ impl Nav {
         self.mode = mode;
         self.line.clear();
         self.completer.reset();
+        self.history.stop_browsing();
         self.keymap.reset();
     }
 
@@ -960,6 +970,7 @@ impl Nav {
         self.mode = Mode::Page;
         self.line.clear();
         self.completer.reset();
+        self.history.stop_browsing();
     }
 
     fn help_key(&mut self, input: &KeyInput, out: &mut Outcome) {
@@ -991,8 +1002,35 @@ impl Nav {
             }
             return;
         }
+        if self.mode == Mode::Command && self.history_key(chord, io) {
+            self.completer.line_changed(self.line.text());
+            return;
+        }
+        self.history.stop_browsing();
         self.edit_line(input, now_ms, env, io, out);
         self.completer.line_changed(self.line.text());
+    }
+
+    /// Up and Down, or Ctrl-p and Ctrl-n, step through earlier `:` lines.
+    /// Returns false for any other key.
+    fn history_key(&mut self, chord: &keymap::Chord, io: &mut Io) -> bool {
+        if chord.alt || chord.shift {
+            return false;
+        }
+        let older = match (chord.ctrl, chord.key.as_str()) {
+            (false, "up") | (true, "p") => true,
+            (false, "down") | (true, "n") => false,
+            _ => return false,
+        };
+        if !older {
+            self.history.newer(&mut self.line);
+            return true;
+        }
+        if !self.history.is_browsing() {
+            self.history.open(io.history.load());
+        }
+        self.history.older(&mut self.line);
+        true
     }
 
     fn edit_line(
@@ -1042,6 +1080,9 @@ impl Nav {
         let mode = self.mode;
         let text = self.line.text().to_owned();
         self.close_prompt();
+        if mode == Mode::Command {
+            io.history.record(text.trim_start_matches([':', ' ']));
+        }
         match mode {
             Mode::Search => {
                 let from = self.position_in(env);
@@ -1344,7 +1385,26 @@ mod tests {
         actions: Fake,
         clipboard: Recorder,
         paste: FakePaste,
+        history: FakeHistory,
         now: u64,
+    }
+
+    /// Kept in memory, as the history file would keep it.
+    #[derive(Default)]
+    struct FakeHistory {
+        entries: Vec<String>,
+    }
+
+    impl CommandHistory for FakeHistory {
+        fn load(&mut self) -> Vec<String> {
+            self.entries.clone()
+        }
+
+        fn record(&mut self, line: &str) -> Vec<String> {
+            self.entries =
+                limpid_core::command_history::appended(std::mem::take(&mut self.entries), line);
+            self.entries.clone()
+        }
     }
 
     #[derive(Default)]
@@ -1447,6 +1507,7 @@ mod tests {
                 actions: Fake::default(),
                 clipboard: Recorder::default(),
                 paste: FakePaste::default(),
+                history: FakeHistory::default(),
                 now: 0,
             }
         }
@@ -1465,6 +1526,7 @@ mod tests {
                 actions: &mut self.actions,
                 clipboard: &mut self.clipboard,
                 paste: &mut self.paste,
+                history: &mut self.history,
             };
             self.nav.handle(&input, self.now, &mut env, &mut io)
         }
@@ -2356,6 +2418,111 @@ mod tests {
         assert_eq!(world.nav.state(), StateName::Page);
     }
 
+    fn run_line(world: &mut World, line: &str) {
+        world.press(":");
+        world.typed(line);
+        world.press("enter");
+    }
+
+    #[test]
+    fn should_recall_earlier_lines_when_pressing_up_on_the_command_line() {
+        let mut world = World::new("a\n", 600.0);
+        run_line(&mut world, "frob");
+        run_line(&mut world, "zap");
+        world.press(":");
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("zap"));
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob"));
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob"));
+        world.press("down");
+        assert_eq!(world.nav.command_box(), Some("zap"));
+        world.press("down");
+        assert_eq!(world.nav.command_box(), Some(""));
+        assert_eq!(world.nav.state(), StateName::Command);
+    }
+
+    #[test]
+    fn should_recall_only_matching_lines_when_text_is_typed_before_up() {
+        let mut world = World::new("a\n", 600.0);
+        run_line(&mut world, "frob one");
+        run_line(&mut world, "zap");
+        run_line(&mut world, "frob two");
+        world.press(":");
+        world.typed("fr");
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob two"));
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob one"));
+        world.press("down");
+        world.press("down");
+        assert_eq!(world.nav.command_box(), Some("fr"));
+    }
+
+    #[test]
+    fn should_step_with_ctrl_p_and_ctrl_n_like_up_and_down() {
+        let mut world = World::new("a\n", 600.0);
+        run_line(&mut world, "frob");
+        world.press(":");
+        world.press("ctrl+p");
+        assert_eq!(world.nav.command_box(), Some("frob"));
+        world.press("ctrl+n");
+        assert_eq!(world.nav.command_box(), Some(""));
+    }
+
+    #[test]
+    fn should_run_a_recalled_line_and_keep_it_newest_when_pressing_enter() {
+        let mut world = World::new("a\n", 600.0);
+        run_line(&mut world, "!echo hi");
+        run_line(&mut world, "frob");
+        world.press(":");
+        world.press("up");
+        world.press("up");
+        let outcome = world.press("enter");
+        assert_eq!(outcome.requests, vec![Request::Shell("echo hi".into())]);
+        assert_eq!(world.history.entries, vec!["frob", "!echo hi"]);
+    }
+
+    #[test]
+    fn should_not_record_empty_lines_or_search_lines() {
+        let mut world = World::new("needle\n", 600.0);
+        world.press(":");
+        world.press("enter");
+        world.press("/");
+        world.typed("needle");
+        world.press("enter");
+        assert!(world.history.entries.is_empty());
+    }
+
+    #[test]
+    fn should_leave_the_search_line_alone_when_pressing_up() {
+        let mut world = World::new("needle\n", 600.0);
+        run_line(&mut world, "frob");
+        world.press("/");
+        world.typed("ne");
+        world.press("up");
+        assert_eq!(world.nav.state(), StateName::Search);
+        world.press("escape");
+        world.press(":");
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob"));
+    }
+
+    #[test]
+    fn should_match_the_edited_text_when_up_follows_an_edit() {
+        let mut world = World::new("a\n", 600.0);
+        run_line(&mut world, "zap");
+        run_line(&mut world, "frob");
+        world.press(":");
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("frob"));
+        world.press("ctrl+u");
+        world.typed("z");
+        world.press("up");
+        assert_eq!(world.nav.command_box(), Some("zap"));
+    }
+
     #[test]
     fn should_open_the_command_bar_off_the_status_bar_when_colon_is_pressed() {
         let mut world = World::new("a\n", 600.0);
@@ -2451,6 +2618,7 @@ mod tests {
             actions: &mut none,
             clipboard: &mut world.clipboard,
             paste: &mut world.paste,
+            history: &mut world.history,
         };
         world.nav.handle(&input, 5, &mut env, &mut io);
         assert!(world.nav.status_view(5).message.contains("not available"));

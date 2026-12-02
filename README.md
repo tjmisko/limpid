@@ -188,7 +188,10 @@ page and closes, and `:q!` closes and discards what is unsaved. Closing sends
 the saved answers of every page in the window; with no live agent session the
 window closes anyway, keeps them on disk for `limpid recover`, and says they
 were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
-limpid window. `/` searches; `n` and `N` center the current
+limpid window. On the `:` line, Up and Down (or `Ctrl-p` / `Ctrl-n`) step
+through earlier commands that start with what you typed, as in Vim; the
+history is shared by every window and kept in
+`~/.local/share/limpid/command-history`. `/` searches; `n` and `N` center the current
 match like Vim's `nzz`. `v` and `y` select and copy, `Y` (or `:copy`) copies
 the page led by a link to its file, `F` (or `:feedback`, `:fb`) copies the feedback,
 `t` or `F1` toggles the contents rail, `F8` the bar along the top that shows the file's full path (after the title and project, for an agent page), `r` reloads, and `+`, `-` and `0` zoom.
