@@ -358,11 +358,8 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         .with_turn_picker(turn_picker);
     #[cfg(unix)]
     {
-        let announcer = limpid_view::announce::Announcer::from_settings(
-            &settings_for_empty.switchboard,
-            |name| std::env::var_os(name),
-        );
-        app = app.with_announcer(announcer);
+        let emitter = limpid_view::events::Emitter::from_settings(&settings_for_empty.events);
+        app = app.with_events(emitter);
     }
     let result = event_loop
         .run_app(&mut app)

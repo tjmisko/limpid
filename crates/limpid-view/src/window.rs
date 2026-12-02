@@ -403,11 +403,7 @@ pub struct App {
     empty: Option<EmptyFactory>,
     turn_picker: Option<TurnPickerFactory>,
     #[cfg(unix)]
-    announcer: Option<crate::announce::Announcer>,
-    #[cfg(unix)]
-    focused: Option<WindowId>,
-    #[cfg(unix)]
-    announced: Option<Option<PathBuf>>,
+    events: Option<crate::events::Lifecycle<WindowId>>,
 }
 
 impl App {
@@ -425,35 +421,30 @@ impl App {
             empty: None,
             turn_picker: None,
             #[cfg(unix)]
-            announcer: None,
-            #[cfg(unix)]
-            focused: None,
-            #[cfg(unix)]
-            announced: None,
+            events: None,
         }
     }
 
     #[cfg(unix)]
-    pub fn with_announcer(mut self, announcer: Option<crate::announce::Announcer>) -> Self {
-        self.announcer = announcer;
+    pub fn with_events(mut self, emitter: Option<crate::events::Emitter>) -> Self {
+        self.events = emitter.map(crate::events::Lifecycle::new);
         self
     }
 
-    // Announce the focused window's buffer when it is not the one last announced.
+    // Send close for windows that are gone and show for windows whose buffer changed.
     #[cfg(unix)]
-    fn sync_announce(&mut self) {
-        let Some(announcer) = &self.announcer else {
+    fn sync_events(&mut self) {
+        let Some(events) = &mut self.events else {
             return;
         };
-        let Some(open) = self.focused.and_then(|id| self.windows.get(&id)) else {
-            return;
-        };
-        let path = open.buffers.current().buffer_path();
-        if self.announced.as_ref() == Some(&path) {
-            return;
+        let windows = &self.windows;
+        events.retain(|id| windows.contains_key(id));
+        for (id, open) in windows {
+            let page = open.buffers.current();
+            events.show(*id, open.buffers.current_id(), page.buffer_path(), || {
+                page.title()
+            });
         }
-        announcer.show(path.clone());
-        self.announced = Some(path);
     }
 
     /// What [`UserEvent::Pick`] opens.
@@ -559,6 +550,8 @@ impl App {
         open.request_redraw();
         self.windows.insert(window.id(), open);
         self.ever_opened = true;
+        #[cfg(unix)]
+        self.sync_events();
         Ok(window.id())
     }
 
@@ -775,7 +768,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.reap_closing(event_loop);
         #[cfg(unix)]
-        self.sync_announce();
+        self.sync_events();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -793,7 +786,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.reap_closing(event_loop);
         #[cfg(unix)]
-        self.sync_announce();
+        self.sync_events();
         let flow = match next_wake {
             Some(period) => ControlFlow::WaitUntil(std::time::Instant::now() + period),
             None => ControlFlow::Wait,
@@ -806,25 +799,15 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         #[cfg(unix)]
-        match event {
-            WindowEvent::Focused(true) => {
-                self.focused = Some(id);
-                self.announced = None;
+        if let WindowEvent::Focused(focused) = event {
+            self.sync_events();
+            if let Some(events) = &mut self.events {
+                events.focus(id, focused);
             }
-            WindowEvent::Focused(false) if self.focused == Some(id) => self.focused = None,
-            _ => {}
         }
         self.dispatch_window_event(event_loop, id, event);
         #[cfg(unix)]
-        {
-            if self
-                .focused
-                .is_some_and(|id| !self.windows.contains_key(&id))
-            {
-                self.focused = None;
-            }
-            self.sync_announce();
-        }
+        self.sync_events();
     }
 }
 

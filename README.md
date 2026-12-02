@@ -329,9 +329,11 @@ enabled = true               # false: diagrams always show their source
 timeout_seconds = 20         # per page, for the helper
 helper_window = "auto"       # auto | never | always: a 1x1 window when layout needs one
 
-[switchboard]
-announce = true              # tell switchboard which page a window shows
+[events]
+sockets = []                 # paths that get window lifecycle events
 ```
+
+The format of those events is in [EVENTS.md](EVENTS.md).
 
 Run `limpid-core grammars list` to see the catalog and installed grammars, or
 `limpid-core grammars sync` after changing the grammar list. Missing grammars
