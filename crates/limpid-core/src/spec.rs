@@ -1,5 +1,3 @@
-pub const MAX_RANGE: usize = 10;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnSpec {
     Single(usize),
@@ -96,12 +94,6 @@ pub fn resolve(spec: &TurnSpec, total: usize) -> Result<ResolvedTurnSpec, String
             if start >= requested_end {
                 return Err("Empty range.".into());
             }
-            let count = requested_end - start;
-            if count > MAX_RANGE {
-                return Err(format!(
-                    "Range covers {count} turns; the maximum is {MAX_RANGE}."
-                ));
-            }
             Ok(ResolvedTurnSpec {
                 kind: "range",
                 indices: (start..requested_end.min(total)).collect(),
@@ -142,8 +134,12 @@ mod tests {
             (0..10).collect::<Vec<_>>()
         );
         assert_eq!(
-            resolve(&parse("0..11").unwrap(), 3).unwrap_err(),
-            "Range covers 11 turns; the maximum is 10."
+            resolve(&parse("2..").unwrap(), 40).unwrap().indices,
+            (2..40).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            resolve(&parse("..").unwrap(), 25).unwrap().indices,
+            (0..25).collect::<Vec<_>>()
         );
         assert_eq!(
             resolve(&parse("2..").unwrap(), 5).unwrap().indices,

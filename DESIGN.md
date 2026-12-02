@@ -94,8 +94,7 @@ limpid-core feedback <page.html>   saved answers and comments (--json, --session
 limpid-core send                   reply command: type stdin into $LIMPID_PANE
 ```
 
-Turn specs keep today's grammar: `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, `..`,
-capped at 10 turns.
+Turn specs keep today's grammar: `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, `..`.
 
 Integrations are thin wrappers. `/read` in Claude Code, pi's `Ctrl-R` and
 `!limpid codex` all run `limpid "$(limpid-core <agent> <spec>)"`.
