@@ -95,6 +95,22 @@ impl Drop for World {
     }
 }
 
+/// Point this process's clipboard at a scratch file, so cuts and copies
+/// neither need a display nor touch the user's real clipboard.
+fn use_scratch_clipboard() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let file = std::env::temp_dir().join(format!(
+            "limpid-feedback-it-{}-clipboard",
+            std::process::id()
+        ));
+        limpid_platform::clipboard::configure(limpid_platform::clipboard::Commands {
+            copy: format!("cat > '{}'", file.display()),
+            paste: format!("cat '{}'", file.display()),
+        });
+    });
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir =
         std::env::temp_dir().join(format!("limpid-feedback-it-{}-{name}", std::process::id()));
@@ -138,6 +154,7 @@ fn world_from(
     settings: &str,
     spawner: Option<EditorSpawner>,
 ) -> World {
+    use_scratch_clipboard();
     let dir = scratch(name);
     let file = dir.join("questions.md");
     std::fs::write(&file, source).unwrap();
@@ -797,7 +814,11 @@ fn should_close_and_leave_nothing_behind_when_quitting_with_force() {
 
 #[test]
 fn should_write_the_sidecar_when_the_page_saves_with_w() {
-    let mut world = world("save", false, "", None);
+    // Deliver to a file, not the default command, which needs a display
+    // for the clipboard when no agent pane is open.
+    let delivered = scratch("save-delivered").join("message.txt");
+    let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
+    let mut world = world("save", false, &settings, None);
     world.field(1);
     world.press("1");
     world.command("w");
