@@ -1,6 +1,7 @@
 //! `limpid-core listen` and `limpid-core ack`, driven as the Claude Code
 //! plugin and the viewer drive them: the real binary, a real socket, and the
 //! viewer's own sender where the test is about the answer it reads.
+#![cfg(unix)]
 
 use limpid_core::transport::{FeedbackOutcome, FeedbackSignal, send_feedback_checked};
 use serde_json::{Value, json};

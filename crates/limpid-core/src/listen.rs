@@ -11,30 +11,40 @@
 //! `{"ok":false,"error":...}`. A frame nobody acknowledges in time gets no
 //! answer, so the viewer reports the result as uncertain instead of claiming a
 //! prompt that may not exist.
+//!
+//! On Unix SOCKET is a socket file. On Windows it is a named pipe
+//! (`\\.\pipe\NAME`), which has no file to create, protect or remove.
 
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     convert::Infallible,
-    fs,
     io::{self, Read, Write},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    time::Duration,
+};
+#[cfg(unix)]
+use std::{
+    fs,
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
-    time::Duration,
+    path::PathBuf,
+    sync::OnceLock,
 };
 
 /// How long a printed frame waits for its acknowledgment. It stays under the
 /// viewer's 10 s send wait and over the plugin's 6 s queued deadline.
 pub const ACK_WAIT: Duration = Duration::from_secs(9);
 /// How long a connection may stay silent before it is dropped.
+#[cfg(unix)]
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `ack` waits to reach the listener and to write its frame.
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often the listener looks whether its parent still reads its output.
+#[cfg(unix)]
 const STDOUT_CHECK_PERIOD: Duration = Duration::from_secs(1);
 /// The longest line a connection may send. The viewer's frames are a page
 /// path and the composed feedback, far below this.
@@ -42,7 +52,7 @@ const FRAME_BYTES_MAX: usize = 16 << 20;
 /// The size of `sun_path`, which holds the path and its terminating NUL.
 #[cfg(target_os = "linux")]
 const SUN_PATH_BYTES: usize = 108;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 const SUN_PATH_BYTES: usize = 104;
 
 const REFUSED: &str = "the agent did not accept the prompt";
@@ -75,6 +85,7 @@ fn with_path(socket: &Path, error: io::Error) -> io::Error {
 /// Binds the wake socket at `socket`, mode 0600, creating its directory 0700
 /// and replacing the socket a dead listener left at the path. Anything else
 /// at the path is not this program's to delete, so it is an error.
+#[cfg(unix)]
 pub fn bind(socket: &Path) -> io::Result<UnixListener> {
     let path_bytes = socket.as_os_str().as_encoded_bytes().len();
     if path_bytes >= SUN_PATH_BYTES {
@@ -119,17 +130,20 @@ pub fn bind(socket: &Path) -> io::Result<UnixListener> {
 }
 
 /// The socket file this process bound, to remove when it exits.
+#[cfg(unix)]
 struct Bound {
     path: PathBuf,
     device: u64,
     inode: u64,
 }
 
+#[cfg(unix)]
 static BOUND: OnceLock<Bound> = OnceLock::new();
 
 /// Ends the listener, taking its socket file with it. A listener started
 /// since at the same path has a file of its own there, and that one stays.
 fn exit() -> ! {
+    #[cfg(unix)]
     if let Some(bound) = BOUND.get()
         && fs::symlink_metadata(&bound.path)
             .is_ok_and(|now| now.dev() == bound.device && now.ino() == bound.inode)
@@ -142,6 +156,7 @@ fn exit() -> ! {
 /// `limpid-core listen SOCKET`: binds the socket and serves it until standard
 /// output closes, which is how the listener learns its parent is gone. It
 /// removes the socket file on its way out.
+#[cfg(unix)]
 pub fn listen(socket: &Path, ack_wait: Duration) -> io::Result<Infallible> {
     let listener = bind(socket)?;
     if let Ok(made) = fs::symlink_metadata(socket) {
@@ -165,6 +180,32 @@ pub fn listen(socket: &Path, ack_wait: Duration) -> io::Result<Infallible> {
         let pending = Arc::clone(&pending);
         // A connection that gets no thread is dropped, and its client sees
         // the close.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+            serve(stream, &pending, ack_wait);
+        });
+    }
+}
+
+/// `limpid-core listen PIPE`: serves the named pipe until a frame cannot be
+/// printed, which is how the listener learns its parent is gone. A pipe that
+/// another listener already serves is an error.
+#[cfg(windows)]
+pub fn listen(socket: &Path, ack_wait: Duration) -> io::Result<Infallible> {
+    let listener = limpid_platform::ipc::bind(socket).map_err(|error| with_path(socket, error))?;
+    let pending = Shared::default();
+    loop {
+        let stream = match listener.accept() {
+            Ok(stream) => stream,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
+        let pending = Arc::clone(&pending);
+        // A connection that gets no thread is dropped, and its client sees
+        // the close.
         let _ = std::thread::Builder::new().spawn(move || serve(stream, &pending, ack_wait));
     }
 }
@@ -176,9 +217,10 @@ enum Line {
     TooLarge,
 }
 
-/// The bytes before the connection's first newline. Each read may wait
-/// [`READ_TIMEOUT`]; anything after the newline is ignored.
-fn read_line(mut stream: &UnixStream) -> Line {
+/// The bytes before the connection's first newline. Each read may wait as
+/// long as the connection's read timeout; anything after the newline is
+/// ignored.
+fn read_line(stream: &mut impl Read) -> Line {
     let mut line = Vec::new();
     let mut chunk = vec![0u8; 64 << 10];
     loop {
@@ -203,27 +245,26 @@ fn read_line(mut stream: &UnixStream) -> Line {
     }
 }
 
-fn answer(mut stream: &UnixStream, body: &Value) {
+fn answer(stream: &mut impl Write, body: &Value) {
     let mut bytes = body.to_string().into_bytes();
     bytes.push(b'\n');
     // A client that left gets no answer; nothing is owed to anyone else.
     let _ = stream.write_all(&bytes);
 }
 
-fn refuse(stream: &UnixStream, reason: &str) {
+fn refuse(stream: &mut impl Write, reason: &str) {
     answer(stream, &json!({"ok": false, "error": reason}));
 }
 
-fn serve(stream: UnixStream, pending: &Shared, ack_wait: Duration) {
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-    let line = match read_line(&stream) {
+fn serve(mut stream: impl Read + Write, pending: &Shared, ack_wait: Duration) {
+    let stream = &mut stream;
+    let line = match read_line(stream) {
         Line::Complete(line) => line,
         Line::Unfinished => return,
-        Line::TooLarge => return refuse(&stream, TOO_LARGE),
+        Line::TooLarge => return refuse(stream, TOO_LARGE),
     };
     let Ok(Value::Object(frame)) = serde_json::from_slice::<Value>(&line) else {
-        return refuse(&stream, MALFORMED);
+        return refuse(stream, MALFORMED);
     };
     if let Some(id) = frame.get("ack") {
         acknowledge(pending, id, &frame);
@@ -233,9 +274,9 @@ fn serve(stream: UnixStream, pending: &Shared, ack_wait: Duration) {
     match verdict {
         // Unacknowledged: closing without an answer says the result is unknown.
         None => {}
-        Some(Verdict { ok: false, .. }) => refuse(&stream, REFUSED),
-        Some(Verdict { queued: true, .. }) => answer(&stream, &json!({"ok": true, "queued": true})),
-        Some(Verdict { .. }) => answer(&stream, &json!({"ok": true})),
+        Some(Verdict { ok: false, .. }) => refuse(stream, REFUSED),
+        Some(Verdict { queued: true, .. }) => answer(stream, &json!({"ok": true, "queued": true})),
+        Some(Verdict { .. }) => answer(stream, &json!({"ok": true})),
     }
 }
 
@@ -290,6 +331,7 @@ fn print_line(frame: &Value) -> io::Result<()> {
     stdout.flush()
 }
 
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: std::ffi::c_int,
@@ -299,14 +341,18 @@ struct PollFd {
 
 #[cfg(target_os = "linux")]
 type PollCount = std::ffi::c_ulong;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 type PollCount = std::ffi::c_uint;
 
 // POLLOUT, POLLERR and POLLHUP have these values on Linux and on macOS.
+#[cfg(unix)]
 const POLL_WRITABLE: std::ffi::c_short = 0x04;
+#[cfg(unix)]
 const POLL_ERROR: std::ffi::c_short = 0x08;
+#[cfg(unix)]
 const POLL_HANGUP: std::ffi::c_short = 0x10;
 
+#[cfg(unix)]
 unsafe extern "C" {
     // poll(2), declared here because std has no way to ask whether the read
     // end of a pipe is still open without writing to it.
@@ -316,6 +362,7 @@ unsafe extern "C" {
 /// Exits once the reader of standard output is gone. A listener writes only
 /// when a frame arrives, so without this one whose parent was killed would
 /// hold the socket until the next frame, and that frame would be lost.
+#[cfg(unix)]
 fn exit_when_stdout_closes() {
     loop {
         // macOS reports a pipe whose reader left only to a caller that asks
@@ -336,8 +383,18 @@ fn exit_when_stdout_closes() {
     }
 }
 
+/// The line `ack` writes to the listener.
+fn ack_frame(id: &str, ok: bool, queued: bool) -> Vec<u8> {
+    let mut frame = json!({"ack": id, "ok": ok, "queued": queued})
+        .to_string()
+        .into_bytes();
+    frame.push(b'\n');
+    frame
+}
+
 /// `limpid-core ack SOCKET ID 0|1 [queued]`: tells the listener at `socket`
 /// what became of the prompt in frame `id`.
+#[cfg(unix)]
 pub fn ack(socket: &Path, id: &str, ok: bool, queued: bool) -> io::Result<()> {
     let (sender, receiver) = mpsc::channel();
     let path = socket.to_owned();
@@ -352,11 +409,28 @@ pub fn ack(socket: &Path, id: &str, ok: bool, queued: bool) -> io::Result<()> {
         .and_then(|connected| connected)
         .map_err(|error| with_path(socket, error))?;
     stream.set_write_timeout(Some(ACK_TIMEOUT))?;
-    let mut frame = json!({"ack": id, "ok": ok, "queued": queued})
-        .to_string()
-        .into_bytes();
-    frame.push(b'\n');
     (&stream)
-        .write_all(&frame)
+        .write_all(&ack_frame(id, ok, queued))
+        .map_err(|error| with_path(socket, error))
+}
+
+/// `limpid-core ack PIPE ID 0|1 [queued]`: tells the listener at `socket`
+/// what became of the prompt in frame `id`.
+#[cfg(windows)]
+pub fn ack(socket: &Path, id: &str, ok: bool, queued: bool) -> io::Result<()> {
+    // Every instance of the pipe is busy for a moment while the listener
+    // hands a connection to its thread, so a refused connect is tried again.
+    let deadline = std::time::Instant::now() + ACK_TIMEOUT;
+    let mut stream = loop {
+        match limpid_platform::ipc::connect(socket) {
+            Ok(stream) => break stream,
+            Err(error) if std::time::Instant::now() >= deadline => {
+                return Err(with_path(socket, error));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    stream
+        .write_all(&ack_frame(id, ok, queued))
         .map_err(|error| with_path(socket, error))
 }
