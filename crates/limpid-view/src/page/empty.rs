@@ -136,13 +136,8 @@ impl EmptyPage {
 
     fn open(&mut self, path: &std::path::Path) {
         match picker::handoff_for(path, self.theme.scheme) {
-            Some(Ok(handoff)) => self.outbox.push(WindowRequest::Open(handoff)),
-            Some(Err(error)) => self.notice = Some(error),
-            None => {
-                if let Err(error) = picker::open_selected(path) {
-                    self.notice = Some(error);
-                }
-            }
+            Ok(handoff) => self.outbox.push(WindowRequest::Open(handoff)),
+            Err(error) => self.notice = Some(error),
         }
     }
 }

@@ -146,8 +146,6 @@ impl StopKind {
         match &block.content {
             Content::Heading { .. } => Self::Heading,
             Content::Code { .. } | Content::Table(_) => Self::Special,
-            // Only the framed media is a diagram; images and math get the band.
-            Content::Media(media) if media.framed => Self::Special,
             Content::Pending(pending) => match pending.kind {
                 PendingKind::Field => Self::Question,
                 PendingKind::Table | PendingKind::Mermaid => Self::Special,

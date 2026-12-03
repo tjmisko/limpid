@@ -19,7 +19,7 @@ pub struct Cx<'a> {
     pub theme: &'a Theme,
     pub scale: f32,
     pub options: &'a LayoutOptions,
-    /// What the image, SVG, math and Mermaid boxes read from outside.
+    /// What the image, SVG and math boxes read from outside.
     pub boxes: &'a BoxEnv,
     /// The document Markdown, for source fallbacks.
     pub source: &'a str,
@@ -232,8 +232,8 @@ pub fn lay_block(cx: &mut Cx, block: &Block, index: usize, y: f32, flow: Flow) -
         BlockKind::Math { latex, hash } => {
             boxes::lay_math(cx, block, flow, y, index, stop, latex, hash)
         }
-        BlockKind::Mermaid { source, hash } => {
-            boxes::lay_mermaid(cx, block, flow, y, index, stop, source, hash)
+        BlockKind::Mermaid { source, .. } => {
+            boxes::lay_mermaid(cx, block, flow, y, index, stop, source)
         }
         BlockKind::Table { align, head, rows } => {
             table::lay(cx, block, flow, y, index, stop, align, head, rows)
@@ -324,7 +324,7 @@ fn heading(
     )
 }
 
-/// A box of source text. `hash` names the math or Mermaid entry it waits for;
+/// A box of source text. `hash` names the math entry it waits for;
 /// `fill` replaces the `surface` background.
 #[allow(clippy::too_many_arguments)]
 pub fn pending_with(

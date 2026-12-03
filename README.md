@@ -30,8 +30,7 @@ The default build is the native viewer, the `limpid` command and the helpers.
 It needs a Rust toolchain, Git and a C compiler (for the tree-sitter grammars).
 
 ```sh
-./install.sh                   # native viewer
-LIMPID_WEBKIT=1 ./install.sh   # also the WebKit host
+./install.sh                   # native viewer, command and helpers
 ./install.sh --dry-run         # print what would run, change nothing
 ```
 
@@ -41,8 +40,6 @@ or npm.
 
 ### Runtime requirements
 
-Native viewer (default):
-
 | Needed | For |
 |---|---|
 | Wayland or X11 session | the window |
@@ -50,12 +47,6 @@ Native viewer (default):
 | `codex`, `wezterm`, or a clipboard tool | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
 | a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS and Windows need nothing. `[clipboard]` names another |
 | a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | optional: better math typesetting. `math.backend = "auto"` tries them in that order and falls back to the built-in MathJax, so math works with none installed |
-
-With `LIMPID_WEBKIT=1` the build also produces `limpid-host`, which shows
-HTML pages and renders Mermaid diagrams. It needs the GTK4 and WebKitGTK 6.0
-development packages and `pkg-config` to build, and GTK4 and WebKitGTK 6.0 at
-runtime. Without it, `.html` files cannot be opened and Mermaid fences show
-their source.
 
 ## Open a page
 
@@ -65,17 +56,14 @@ limpid                         # pick a recent page in a new window
 limpid .                       # pick a page under this directory, and only there
 limpid a.md b.md c.md          # open a.md; :n and :N step through the rest
 cat response.md | limpid -
-limpid page.html               # needs limpid-host
 limpid --out response.html response.md
 limpid --separate notes.md
-limpid --viewer host notes.md  # force the WebKit host
 ```
 
-Markdown files, standard input and agent pages open in the native viewer.
-Plain `.html` files open in the WebKit host. An HTML page that sits beside the
-`.md` and `.meta.json` that `limpid-core <agent>` writes is an agent page and
-opens in the native viewer. `--viewer view|host` or `LIMPID_VIEWER` overrides
-the choice.
+Markdown files, standard input and agent pages open in the viewer. An HTML
+page that sits beside the `.md` and `.meta.json` that `limpid-core <agent>`
+writes is an agent page: limpid opens its Markdown. Any other `.html` file is
+refused with a message; open it in a browser.
 
 Open files are watched: save the file and the page reloads in place, keeping
 your place by the block at the top of the window.
@@ -102,9 +90,8 @@ after a completed directory accepts it, so the next `Tab` looks inside.
 `--out` writes a
 self-contained HTML page without opening a window. A running viewer shares one
 process among its windows; `--separate` opens a dedicated process. `--dark`
-and `--light` select separate viewers. The native viewer listens on
-`limpid-view-<scheme>.sock` and the host on `limpid-<scheme>.sock` in
-`$XDG_RUNTIME_DIR`.
+and `--light` select separate viewers. The viewer listens on
+`limpid-view-<scheme>.sock` in `$XDG_RUNTIME_DIR`.
 
 Math is `$x^2$` (inline) and `$$…$$` (display). A dollar sign followed by a
 digit is treated as currency, so prices such as `~$0.12` need no escaping. For
@@ -112,12 +99,11 @@ numeric formulas, use `$$5$$` or start inline math with a LaTeX command, such
 as `$\mathrm{5}$`. Single tildes stay literal; use `~~removed~~` for
 strikethrough. Code spans and fences keep their contents.
 
-Formulas and Mermaid fences show their source at first. After the page opens,
-the viewer runs `limpid-core math FILE` for formulas and
-`limpid-host --render-mermaid FILE` for diagrams as child processes, and the
-page redraws when the results are cached in `~/.cache/limpid/`. Neither blocks
-the window, and a helper that fails or is not installed leaves the source in
-place.
+Formulas show their source at first. After the page opens, the viewer runs
+`limpid-core math FILE` as a child process, and the page redraws when the
+results are cached in `~/.cache/limpid/`. It never blocks the window, and a
+helper that fails or is not installed leaves the source in place. Mermaid
+fences show their source; limpid does not draw diagrams.
 
 Nothing opens automatically. The pi extension adds `/read` and `Ctrl-R`, and
 the Claude Code plugin adds `/read`; both render the current turn with
@@ -329,11 +315,6 @@ latex = "auto"               # auto | pdflatex | latex
 svg = "auto"                 # auto | dvisvgm | pdftocairo
 typst = "typst"              # binary; may be a path
 
-[mermaid]
-enabled = true               # false: diagrams always show their source
-timeout_seconds = 20         # per page, for the helper
-helper_window = "auto"       # auto | never | always: a 1x1 window when layout needs one
-
 [events]
 sockets = []                 # paths that get window lifecycle events
 ```
@@ -350,14 +331,11 @@ question convention for agent instruction files.
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-
-# with the WebKit host
-cargo test --workspace --features webkit
 ```
 
 The Rust workspace is in `crates/`: `limpid-core` (parsing, the document
-model, math, replies), `limpid-view` (the native viewer), `limpid` (the
-command) and `limpid-host` (WebKit, behind the `webkit` feature). Tests that
+model, math, replies), `limpid-view` (the native viewer) and `limpid` (the
+command). Tests that
 open a window set `LIMPID_WINDOW_CLASS=limpid-test`, so a compositor rule can
 keep them off your desktop, and skip themselves without a display.
 `limpid-view --snapshot WxH --out FILE.png FILE.md` paints a page to a PNG

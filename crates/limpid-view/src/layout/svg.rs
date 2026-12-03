@@ -1,6 +1,6 @@
 //! SVG drawing: `usvg` parses, `resvg` rasterises into a `tiny_skia::Pixmap`
 //! at the device size, and the result is cached by (source hash, width,
-//! height). Used for linked and inline SVG, cached math and Mermaid.
+//! height). Used for linked and inline SVG and cached math.
 
 use super::{
     LaidBlock,
@@ -228,8 +228,6 @@ pub fn lay(
             pixmap,
             x: 0.0,
             y: 0.0,
-            framed: false,
-            border: 0.0,
             hash: None,
         }),
         depth: flow.depth,

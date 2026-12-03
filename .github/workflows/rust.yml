@@ -5,7 +5,6 @@ on:
     branches: ['**']
   pull_request:
 jobs:
-  # The default build: native viewer, command and helpers. No WebKit packages.
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -33,18 +32,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p limpid-core -p limpid -p limpid-view
-
-  # The WebKit host, behind the `webkit` feature, on Linux only.
-  webkit:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - run: sudo apt-get update && sudo apt-get install -y libwebkitgtk-6.0-dev libgtk-4-dev
-      - run: cargo test --workspace --features webkit
-      - run: cargo clippy --workspace --features webkit --all-targets -- -D warnings
 
   # Tagged builds attach the Windows zip to the release.
   release:

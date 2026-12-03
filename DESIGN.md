@@ -13,13 +13,13 @@ limpid-ops repository.
 
 ## Goals
 
-- **Fast to first readable text.** With a host already running, under 150 ms
+- **Fast to first readable text.** With a viewer already running, under 150 ms
   from command to visible window for a 2,000-line file. Cold start under
   0.3 s (htmlview today: about 0.4 s).
 - **Small.** One Rust workspace and one native viewer process shared by all
   windows. No Python, Node or npm at runtime or build time. Heavy features
-  (math, Mermaid, the editor) run as helper processes that are not resident
-  while unused.
+  (math, the editor) run as helper processes that are not resident while
+  unused.
 - **Driven from the keyboard.** Every action has a key. The mouse is optional.
 - **Transparent to agents.** Agents write ordinary markdown. Nothing limpid
   asks of them looks odd in a terminal.
@@ -30,8 +30,8 @@ limpid-ops repository.
 
 - Being a browser. The native viewer lays out limpid's own document model
   (see [MINIMAL.md](MINIMAL.md)); it does not run HTML, CSS or JavaScript.
-  WebKit stays as an optional host for `.html` files and for rendering
-  Mermaid diagrams, built only with `--features webkit`.
+  An `.html` file that is not an agent page is refused, and a Mermaid fence
+  shows its source.
 - Remote URLs for markdown and general browsing.
 - Editing documents beyond comments.
 
@@ -43,44 +43,40 @@ you / agent hook / integration
 limpid-core <agent> [spec]  ─▶  ~/.cache/limpid/<page>.html + <page>.md + <page>.meta.json
    │  (page path on stdout)
    ▼
-limpid <file.md | page.html | ->      small binary, links neither GTK nor winit
-   │   routes: .md, stdin and agent pages → limpid-view
-   │           plain .html              → limpid-host
+limpid <file.md | page.html | ->      small binary, does not link winit
+   │   .md, stdin and agent pages → limpid-view
+   │   plain .html                → refused: open it in a browser
    │   captures $WEZTERM_PANE
    │   Unix socket: {path, theme, pane, source}
-   ├──────────────────────────────┐
-   ▼                              ▼
-limpid-view                       limpid-host  (--features webkit)
- winit + softbuffer, own layout    GTK4 + WebKit 6.0
- one process, many windows         HTML pages; Mermaid helper
- embedded nvim for replies         (--render-mermaid FILE)
-   │  child processes, never blocking the UI
-   ├─▶ limpid-core math FILE        typeset formulas → ~/.cache/limpid/math
-   └─▶ limpid-host --render-mermaid diagrams → ~/.cache/limpid/mermaid
+   ▼
+limpid-view
+ winit + softbuffer, own layout
+ one process, many windows
+ embedded nvim for replies
+   │  child process, never blocking the UI
+   └─▶ limpid-core math FILE        typeset formulas → ~/.cache/limpid/math
 ```
 
-One Cargo workspace, four crates:
+One Cargo workspace. The crates in the diagram:
 
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `limpid-core` | lib + bin | Settings; reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; rendering pages to HTML; highlighting and the grammar catalog; the math helper; finding question fields; reply storage and formatting; agent instructions; `send`. No GUI toolkit. |
-| `limpid` | bin | The command you type. Chooses the viewer, starts it when its socket is absent, and hands it the page. |
+| `limpid` | bin | The command you type. Starts the viewer when its socket is absent, and hands it the page. |
 | `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the embedded Neovim for replies and comments, delivery, file watching and the helper processes. |
-| `limpid-host` | bin, `webkit` feature | HTML pages in WebKit, and `--render-mermaid`. Not built by default. |
 
 `limpid` must not link a GUI toolkit. The dynamic linker maps every linked
-library at startup, so keeping GTK, WebKit and winit out of `limpid` keeps the
-handoff path to a few milliseconds.
+library at startup, so keeping winit out of `limpid` keeps the handoff path to
+a few milliseconds.
 
 ### Commands
 
 ```
 limpid notes.md                    open in the native viewer
-limpid page.html                   open in the WebKit host (agent pages: the viewer)
+limpid page.html                   an agent page: open its Markdown (other HTML is refused)
 limpid -                           read markdown from stdin
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
-limpid --viewer view|host <target> choose the viewer (or LIMPID_VIEWER)
 limpid --out FILE <target>         write a self-contained page, don't open
 
 limpid-core render FILE.md         render to the cache, print the page path
@@ -107,14 +103,12 @@ Integrations are thin wrappers. `/read` in Claude Code, pi's `Ctrl-R` and
 | `~/.cache/limpid/<page>.html` | Rendered pages, newest 500 kept | `limpid`, `limpid-core` |
 | `~/.cache/limpid/<page>.md` | The Markdown an agent page was rendered from; what the native viewer opens | `limpid-core` |
 | `~/.cache/limpid/<page>.meta.json` | Agent, session id, turn spec, source path | `limpid-core` |
-| `~/.cache/limpid/<page>.replies.json` | Replies and comments on agent pages, keyed by the page stem | viewer, host |
+| `~/.cache/limpid/<page>.replies.json` | Replies and comments on agent pages, keyed by the page stem | viewer |
 | `$XDG_RUNTIME_DIR/limpid/<session>.sock` | Feedback wake socket, one per agent session | pi extension, Claude Code plugin |
 | `~/.cache/limpid/assets/<hash>.js` | Shared page scripts and styles | `limpid` |
 | `~/.cache/limpid/math/<hash>.svg`, `.json` | Typeset formulas and their size and baseline | `limpid-core math` |
-| `~/.cache/limpid/mermaid/<hash>.svg` | Rendered diagrams | `limpid-host --render-mermaid` |
 | `~/.local/share/limpid/grammars/` | Compiled grammars (`<lang>.so`) and their queries | `limpid-core grammars sync` |
 | `$XDG_RUNTIME_DIR/limpid-view-<scheme>.sock` | Handoff socket of the native viewer, one per color scheme | viewer |
-| `$XDG_RUNTIME_DIR/limpid-<scheme>.sock` | Handoff socket of the WebKit host | host |
 
 ### Settings
 
@@ -154,7 +148,7 @@ zoom = "remember"              # "remember" reopens each file at its own last zo
 # bg surface raised rule ink muted faint teal blue amber = "#rrggbb"
 # focus_alpha = 0.06           # 0 to 1, the focus band (teal)
 # selection_alpha = 0.12       # 0 to 1, the visual-mode band
-# css is read by the WebKit host only; the native viewer ignores it.
+# css applies to rendered HTML pages only; the native viewer ignores it.
 
 [view.keys]                    # remaps by action name: next_block = "n"
 
@@ -168,23 +162,18 @@ backend = "auto"               # auto | latex | typst | mathjax | none
 latex = "auto"                 # auto | pdflatex | latex
 svg = "auto"                   # auto | dvisvgm | pdftocairo
 typst = "typst"
-
-[mermaid]
-enabled = true
-timeout_seconds = 20
-helper_window = "auto"         # auto | never | always
 ```
 
 Unknown keys are an error with the key's name, so typos don't fail silently.
 
 ## Rendering
 
-This section describes the HTML pages that `limpid-core` emits for `--out`,
-for the WebKit host and for agent pages' `.html` files. The native viewer
-parses the same Markdown into the shared `Doc` model (`limpid_core::doc`) and
-lays that out itself: tables, code, quotes and question fields as described
-here, but math and Mermaid as cached SVG pictures, drawn from the helpers'
-output, instead of MathML and `mermaid.js`.
+This section describes the HTML pages that `limpid-core` emits for `--out`
+and for agent pages' `.html` files. The native viewer parses the same
+Markdown into the shared `Doc` model (`limpid_core::doc`) and lays that out
+itself: tables, code, quotes and question fields as described here, but math
+as cached SVG pictures, drawn from the helper's output, instead of MathML, and
+a Mermaid fence as its source.
 
 The parser is `pulldown-cmark` with tables, task lists, strikethrough,
 footnotes, YAML front matter and math enabled.
@@ -193,8 +182,8 @@ footnotes, YAML front matter and math enabled.
 |---|---|---|
 | Headings, TOC | `id`s with slug deduplication; the rail and the narrow-screen `<details>` stay as they are today | none |
 | Code | tree-sitter with injections (see Highlighting); plain escaped text for languages with no grammar installed | one query compile per language per page, measured in phase 0 |
-| Math | LaTeX turned into MathML when the page renders (`pulldown-latex`); WebKit draws MathML natively | microseconds |
-| Mermaid | `<pre class="mermaid">` source first, then `mermaid.js` loads after first paint. The page sends the SVG to the host, which caches it under a hash of the source; later renders inline the cached SVG | none; the diagram appears later |
+| Math | LaTeX turned into MathML when the page renders (`pulldown-latex`); browsers draw MathML natively | microseconds |
+| Mermaid | `<pre class="mermaid">` source first, then `mermaid.js` loads after first paint | none; the diagram appears later |
 | Front matter | `title` becomes the window and page title; the block is otherwise hidden | none |
 | Raw HTML | Escaped in agent transcripts. Sanitized with `ammonia` (allowlist, no scripts) in files you open yourself | small |
 | Questions | Fields with numbered options and a reply area (see Questions) | none |
@@ -209,9 +198,6 @@ are compiled in with `include_str!` and written once to
 `~/.cache/limpid/assets/<hash>.js`, so pages refer to shared files instead of
 inlining them. `--out` inlines everything except lazy bundles, and the page
 stays readable without them.
-
-The JIT stays off by default (`JSC_useJIT=0`, about 10 MiB per web process).
-`LIMPID_JIT=1` turns it back on.
 
 ### Highlighting
 
@@ -537,25 +523,24 @@ returns. `limpid --watch` is accepted and does nothing; watching is always on.
 
 ## Helpers
 
-Typesetting and diagram rendering never run inside the viewer. After a page
-opens or reloads, the viewer starts `limpid-core math FILE` when the page has
-formulas that are not cached, and `limpid-host --render-mermaid FILE` when it
-has uncached diagrams, `mermaid.enabled` is true and `limpid-host` is
-installed. Each runs as a child process in its own process group, is killed
-after its time limit (and with the page), and is not started again for the same
-hashes if it left them uncached. When a child exits, the viewer redraws the
-blocks whose output reached the cache. Until then, and when no helper is
-available, a formula or diagram shows its source.
+Typesetting never runs inside the viewer. After a page opens or reloads, the
+viewer starts `limpid-core math FILE` when the page has formulas that are not
+cached. It runs as a child process in its own process group, is killed after
+its time limit (and with the page), and is not started again for the same
+hashes if it left them uncached. When the child exits, the viewer redraws the
+blocks whose output reached the cache. Until then, and when the helper is not
+available, a formula shows its source. A Mermaid fence always shows its
+source: nothing renders diagrams.
 
 ## Dependencies
 
 - **Runtime:** a Wayland or X11 session, `nvim`, a clipboard tool
   (`wl-copy`, `xclip` or `xsel`; none on macOS or Windows, or `[clipboard]`
-  commands), and `wezterm` for `send`. WebKitGTK 6.0 and GTK4 only for `limpid-host` (`--features webkit`).
+  commands), and `wezterm` for `send`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
-  `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`, `gtk4`,
-  `webkit6`. Every new crate needs a reason written in its PR.
+  `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`. Every
+  new crate needs a reason written in its PR.
 - **Vendored JavaScript:** `mermaid.min.js`, and a CodeMirror 6 bundle with
   `@replit/codemirror-vim`. Each is built once outside the normal build and
   committed, with its version, licenses and rebuild steps in
@@ -586,8 +571,6 @@ available, a formula or diagram shows its source.
   layout and through PNG snapshots (`limpid-view --snapshot WxH --out FILE.png`).
   Window tests are display-gated, set `LIMPID_WINDOW_CLASS=limpid-test`, and
   cover the handoff socket, the close request and routing from `limpid`.
-- **Host:** the handoff and window tests from htmlview are ported, plus the
-  ported key dispatcher, and build only with `--features webkit`.
 - **Benchmarks:** `bench/` holds the measurement scripts from
   `~/.cache/htmlview-bench/`, adapted for limpid. Each phase that touches the
   hot path reports cold start, warm start and private memory for 1, 2 and 3
@@ -601,7 +584,5 @@ available, a formula or diagram shows its source.
   limpid ships its own `injections.scm` override for Rust.
 - Is MathML output from `pulldown-latex` good enough, or does KaTeX need to load
   lazily as a fallback?
-- How fast is Mermaid with the JIT off? If it is too slow, pages that contain
-  diagrams might need the JIT on.
 - Can pi receive a reply directly through its extension API instead of through
   the terminal?

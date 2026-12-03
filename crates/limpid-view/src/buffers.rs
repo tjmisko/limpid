@@ -112,9 +112,8 @@ pub fn cd_target(
     }
 }
 
-/// The handoff that shows a path; `None` for a page only the WebKit host
-/// can show.
-pub type HandoffFor = fn(&Path, Scheme) -> Option<Result<Handoff, String>>;
+/// The handoff that shows a path, or why the path cannot be shown.
+pub type HandoffFor = fn(&Path, Scheme) -> Result<Handoff, String>;
 
 /// The path that names a buffer: canonical when the file exists.
 fn buffer_key(path: &Path) -> PathBuf {
@@ -240,14 +239,8 @@ impl Buffers {
         path: &Path,
         factory: &mut PageFactory,
     ) -> Result<BufferId, String> {
-        match (self.handoff_for)(path, self.scheme) {
-            Some(Ok(handoff)) => self.open(&handoff, factory),
-            Some(Err(error)) => Err(error),
-            None => Err(format!(
-                "{}: only the WebKit host shows this page",
-                path.display()
-            )),
-        }
+        let handoff = (self.handoff_for)(path, self.scheme)?;
+        self.open(&handoff, factory)
     }
 
     /// Move to argument `index` and open it; on failure the list stays put.

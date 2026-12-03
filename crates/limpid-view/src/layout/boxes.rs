@@ -1,13 +1,13 @@
-//! Boxes that hold drawn content instead of text: display math, Mermaid
-//! diagrams, and the shared pieces the image, SVG and table layouts use
-//! (environment, raster cache, typeset inline math).
+//! Boxes that hold drawn content instead of text: display math, and the
+//! shared pieces the image, SVG and table layouts use (environment, raster
+//! cache, typeset inline math). A Mermaid fence is a box of its source.
 //!
-//! Math and Mermaid come from helper processes that write SVG into the cache;
-//! until a file lands the block shows its source, and
+//! Math comes from a helper process that writes SVG into the cache; until a
+//! file lands the block shows its source, and
 //! [`Layout::refresh_pending`](super::Layout::refresh_pending) swaps it in.
 
 use super::{
-    Content, LaidBlock, PaintCx, PendingKind,
+    Content, LaidBlock, PendingKind,
     block::{self, Cx, Flow},
     inline::{self, InlinePlaceholder, MATH_REFERENCE_EM, RichText},
     svg,
@@ -16,7 +16,7 @@ use crate::{
     paint::{Canvas, Rect},
     theme::{Color, Theme},
 };
-use limpid_core::{doc::Block, settings::Settings};
+use limpid_core::doc::Block;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -33,8 +33,6 @@ pub struct BoxEnv {
     pub document_dir: Option<PathBuf>,
     /// The page came over the bridge: no reference may name a local file.
     pub remote_page: bool,
-    /// `false`: diagrams always show their source.
-    pub mermaid_enabled: bool,
     /// Images with more pixels than this are not decoded.
     pub max_image_pixels: u64,
     /// Files larger than this are not read.
@@ -45,8 +43,6 @@ pub struct BoxEnv {
     pub table_pad: (f32, f32),
     /// Stretch a table that fits to the full column, as `width: 100%` does.
     pub table_fill: bool,
-    /// Padding inside a framed diagram, CSS px.
-    pub frame_pad: f32,
 }
 
 impl Default for BoxEnv {
@@ -54,23 +50,11 @@ impl Default for BoxEnv {
         Self {
             document_dir: None,
             remote_page: false,
-            mermaid_enabled: true,
             max_image_pixels: 40_000_000,
             max_file_bytes: 64 * 1024 * 1024,
             cache_bytes: 48 * 1024 * 1024,
             table_pad: (13.0, 9.0),
             table_fill: true,
-            frame_pad: 14.0,
-        }
-    }
-}
-
-impl BoxEnv {
-    pub fn from_settings(settings: &Settings, document_dir: Option<&Path>) -> Self {
-        Self {
-            document_dir: document_dir.map(Path::to_path_buf),
-            mermaid_enabled: settings.mermaid.enabled,
-            ..Self::default()
         }
     }
 }
@@ -157,43 +141,18 @@ impl<K: PartialEq> Default for RasterCache<K> {
     }
 }
 
-/// A pixmap placed in a block, optionally in a frame like a diagram figure.
+/// A pixmap placed in a block.
 pub struct MediaBox {
     pub pixmap: Rc<Pixmap>,
     /// Top left of the pixmap inside the block, device pixels.
     pub x: f32,
     pub y: f32,
-    /// Surface fill and border around the whole block.
-    pub framed: bool,
-    pub border: f32,
-    /// The math or Mermaid hash, for [`Layout::refresh_pending`](super::Layout::refresh_pending).
+    /// The math hash, for [`Layout::refresh_pending`](super::Layout::refresh_pending).
     pub hash: Option<String>,
 }
 
-pub fn paint_media(paint: &PaintCx, canvas: &mut Canvas, area: Rect, media: &MediaBox) {
-    if !media.framed {
-        canvas.draw_pixmap(&media.pixmap, area.x + media.x, area.y + media.y);
-        return;
-    }
-    let radius = FRAME_RADIUS * paint.scale;
-    canvas.with_round_corners(area, radius, |canvas| {
-        canvas.fill_rect(area, paint.theme.surface);
-        canvas.draw_pixmap(&media.pixmap, area.x + media.x, area.y + media.y);
-    });
-    canvas.stroke_rounded_rect(area, radius, media.border, paint.theme.rule);
-}
-
-/// Corner radius of a framed diagram, CSS px.
-const FRAME_RADIUS: f32 = 10.0;
-
-/// The cache directory Mermaid helpers write to.
-pub fn mermaid_root() -> Option<PathBuf> {
-    crate::paths::paths().mermaid_dir()
-}
-
-/// A hash that is plain hex cannot name a path outside the cache.
-fn is_plain_hash(hash: &str) -> bool {
-    !hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+pub fn paint_media(canvas: &mut Canvas, area: Rect, media: &MediaBox) {
+    canvas.draw_pixmap(&media.pixmap, area.x + media.x, area.y + media.y);
 }
 
 /// Read a file no larger than `limit` bytes.
@@ -286,15 +245,12 @@ fn math_media(cx: &Cx, flow: Flow, hash: &str) -> Option<(MediaBox, f32)> {
         x: ((flow.width - width_px as f32) / 2.0).max(0.0),
         y: pad_y,
         pixmap,
-        framed: false,
-        border: 0.0,
         hash: Some(hash.to_owned()),
     };
     Some((media, height_px as f32 + 2.0 * pad_y))
 }
 
-/// A Mermaid diagram from the cache, framed like a figure, or its source.
-#[allow(clippy::too_many_arguments)]
+/// A Mermaid fence: its source, in a box. limpid draws no diagrams.
 pub fn lay_mermaid(
     cx: &mut Cx,
     block: &Block,
@@ -303,13 +259,7 @@ pub fn lay_mermaid(
     index: usize,
     stop: bool,
     source: &str,
-    hash: &str,
 ) -> LaidBlock {
-    if cx.boxes.mermaid_enabled
-        && let Some((media, height)) = mermaid_media(cx, flow, hash)
-    {
-        return laid(block, flow, y, index, stop, height, media);
-    }
     block::pending_with(
         cx,
         block,
@@ -319,54 +269,9 @@ pub fn lay_mermaid(
         stop,
         PendingKind::Mermaid,
         source,
-        Some(hash.to_owned()),
+        None,
         None,
     )
-}
-
-fn mermaid_media(cx: &Cx, flow: Flow, hash: &str) -> Option<(MediaBox, f32)> {
-    if !is_plain_hash(hash) {
-        return None;
-    }
-    let path = mermaid_root()?.join(format!("{hash}.svg"));
-    let bytes = read_capped(&path, cx.boxes.max_file_bytes)?;
-    let (media, height) = framed_svg(cx, flow, &bytes, Some(hash.to_owned()))?;
-    Some((media, height))
-}
-
-/// An SVG scaled down to fit the column, centred in a frame.
-pub fn framed_svg(
-    cx: &Cx,
-    flow: Flow,
-    bytes: &[u8],
-    hash: Option<String>,
-) -> Option<(MediaBox, f32)> {
-    let (natural_width, natural_height) = svg::natural_size(bytes)?;
-    let border = cx.px(1.0).round().max(1.0);
-    let pad = cx.px(cx.boxes.frame_pad);
-    let available = (flow.width - 2.0 * (pad + border)).max(1.0);
-    let (width, height) = fit(
-        natural_width * cx.scale,
-        natural_height * cx.scale,
-        available,
-    );
-    let (width_px, height_px) = (
-        width.round().max(1.0) as u32,
-        height.round().max(1.0) as u32,
-    );
-    let key = svg::hash_bytes(bytes);
-    let pixmap = svg::raster(key, width_px, height_px, cx.boxes.cache_bytes, || {
-        Some(bytes.to_vec())
-    })?;
-    let media = MediaBox {
-        x: ((flow.width - width_px as f32) / 2.0).max(0.0),
-        y: pad + border,
-        pixmap,
-        framed: true,
-        border,
-        hash,
-    };
-    Some((media, height_px as f32 + 2.0 * (pad + border)))
 }
 
 /// Scale `(width, height)` down to at most `max_width`, keeping the ratio.
@@ -482,7 +387,7 @@ pub fn covers(typeset: &[TypesetMath], x: f32, baseline: f32) -> bool {
         .any(|formula| (formula.x - x).abs() < 0.5 && (formula.baseline - baseline).abs() < 0.5)
 }
 
-/// Whether any math or Mermaid hash in `hashes` is drawn (or waiting) in
+/// Whether any math hash in `hashes` is drawn (or waiting) in
 /// `block` or below it.
 pub fn mentions(block: &LaidBlock, hashes: &[String]) -> bool {
     let wanted = |hash: &str| hashes.iter().any(|candidate| candidate == hash);
@@ -586,14 +491,6 @@ mod tests {
     }
 
     #[test]
-    fn should_reject_a_hash_that_could_leave_the_cache_when_it_is_not_hex() {
-        assert!(is_plain_hash("00ffAB"));
-        assert!(!is_plain_hash(""));
-        assert!(!is_plain_hash("../etc/passwd"));
-        assert!(!is_plain_hash("ab/cd"));
-    }
-
-    #[test]
     fn should_refuse_a_file_over_the_limit_when_reading_capped() {
         let dir = std::env::temp_dir().join(format!("limpid-boxes-cap-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -604,42 +501,5 @@ mod tests {
         assert!(read_capped(&dir, 1000).is_none());
         assert!(read_capped(&dir.join("missing"), 1000).is_none());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn should_build_an_environment_from_settings_when_mermaid_is_disabled() {
-        let settings = Settings::parse("[mermaid]\nenabled = false\n").unwrap();
-        let env = BoxEnv::from_settings(&settings, Some(Path::new("/doc")));
-        assert!(!env.mermaid_enabled);
-        assert_eq!(env.document_dir.as_deref(), Some(Path::new("/doc")));
-        assert_eq!(env.table_pad, BoxEnv::default().table_pad);
-    }
-
-    #[test]
-    fn should_round_the_corners_of_a_framed_diagram_when_painting() {
-        use crate::{layout::PaintCx, theme::Theme};
-        let theme = Theme::dark();
-        let paint = PaintCx {
-            theme: &theme,
-            scale: 1.0,
-            origin_x: 0.0,
-            origin_y: 0.0,
-            viewport: 100.0,
-            heading_tint: None,
-        };
-        let media = MediaBox {
-            pixmap: pixmap(1, 1),
-            x: 1.0,
-            y: 1.0,
-            framed: true,
-            border: 1.0,
-            hash: None,
-        };
-        let mut pixels = vec![theme.bg.to_pixel(); 60 * 60];
-        let mut canvas = Canvas::new(&mut pixels, 60, 60);
-        paint_media(&paint, &mut canvas, Rect::new(0.0, 0.0, 60.0, 60.0), &media);
-        assert_eq!(canvas.pixel(0, 0), Some(theme.bg.to_pixel()));
-        assert_eq!(canvas.pixel(30, 0), Some(theme.rule.to_pixel()));
-        assert_eq!(canvas.pixel(30, 30), Some(theme.surface.to_pixel()));
     }
 }

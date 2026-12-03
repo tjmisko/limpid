@@ -246,7 +246,7 @@ pub trait Opener: Send + Sync + 'static {
 /// How long the launcher may take before it is killed.
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Opens through the existing launcher: `limpid --viewer view <page.html>`,
+/// Opens through the existing launcher: `limpid <page.html>`,
 /// which starts the viewer when it is not running. A launcher that outlives
 /// `timeout` is killed and the open fails.
 pub struct LauncherOpener {
@@ -279,7 +279,7 @@ impl LauncherOpener {
         let name = self.program.display();
         let stderr = std::fs::File::create(errors).map_err(|error| format!("{name}: {error}"))?;
         let mut child = Command::new(&self.program)
-            .args(["--viewer", "view", theme_flag(theme)])
+            .arg(theme_flag(theme))
             .arg(&imported.page)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
