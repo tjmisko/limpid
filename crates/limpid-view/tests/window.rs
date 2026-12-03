@@ -2,8 +2,6 @@
 //! `limpid-test`, which a compositor rule keeps off the live desktop) and is
 //! skipped when no display is available.
 
-#![cfg(unix)]
-
 use std::{
     fs,
     io::Write,

@@ -5,8 +5,6 @@
 //! sockets. The sender keeps one agent page directory that several logins can
 //! open; the receiver never reads it.
 
-#![cfg(unix)]
-
 use limpid_bridge::{
     bridge::{Body, ErrorCode, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, Opener, SyncState, replies_digest},

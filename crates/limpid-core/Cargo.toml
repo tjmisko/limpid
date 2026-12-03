@@ -30,8 +30,6 @@ tree-sitter-bash = { version = "0.25.1", optional = true }
 
 [dev-dependencies]
 limpid-platform = { path = "../limpid-platform" }
-
-[target.'cfg(unix)'.dev-dependencies]
 limpid-bridge = { path = "../limpid-bridge" }
 
 [features]

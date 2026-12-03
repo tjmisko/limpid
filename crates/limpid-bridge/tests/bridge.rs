@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use limpid_bridge::bridge::*;
 use serde_json::json;
 use std::{

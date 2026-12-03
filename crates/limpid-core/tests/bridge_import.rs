@@ -1,8 +1,6 @@
 //! Stage 2: a page sent over the bridge lands in a separate local cache and is
 //! handed to the viewer like an ordinary local agent page.
 
-#![cfg(unix)]
-
 use limpid_bridge::{
     bridge::{Delivery, ErrorCode, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, LauncherOpener, Opener, RemoteOrigin, handoff_for},

@@ -1,8 +1,6 @@
 //! Stage 4 in the viewer: `:w` on an imported page saves the local copy at
 //! once, pushes to the sender from a worker, and says which copies exist.
 
-#![cfg(unix)]
-
 mod common;
 
 use common::{fixture, fonts, shot};

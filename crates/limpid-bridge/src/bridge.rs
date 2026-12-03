@@ -884,7 +884,7 @@ impl Drop for Relay {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

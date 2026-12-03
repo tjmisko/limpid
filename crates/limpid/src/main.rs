@@ -80,7 +80,6 @@ fn paths() -> Paths {
     }
 }
 
-#[cfg(unix)]
 fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let limpid = std::env::current_exe()?;
     Ok(limpid_bridge::bridge_serve::run(
@@ -92,7 +91,6 @@ fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
 }
 
 /// `limpid recover`: list or print feedback saved here but not on the remote.
-#[cfg(unix)]
 fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
     let arguments = arguments
         .iter()
@@ -113,7 +111,6 @@ fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
 }
 
 /// The detached relay `limpid <agent page>` starts on a host with a route.
-#[cfg(unix)]
 fn bridge_relay() -> Result<(), Box<dyn Error>> {
     let route = limpid_bridge::bridge_relay::route_from_env(
         std::env::var_os(limpid_bridge::bridge_relay::SOCKET_ENV),
@@ -125,7 +122,6 @@ fn bridge_relay() -> Result<(), Box<dyn Error>> {
 
 /// Open an agent page through the login's bridge. The page opens on the
 /// machine whose hub the login forwards; there is no local fallback on this host.
-#[cfg(unix)]
 fn open_through_bridge(
     target: &Target,
     route: &limpid_bridge::bridge_relay::RouteEnv,
@@ -155,11 +151,8 @@ fn open_through_bridge(
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.first().and_then(|arg| arg.to_str()) {
-        #[cfg(unix)]
         Some("recover") => return recover(&arguments[1..]),
-        #[cfg(unix)]
         Some("bridge") => return bridge(&arguments[1..]),
-        #[cfg(unix)]
         Some("--bridge-relay") if arguments.len() == 1 => return bridge_relay(),
         _ => {}
     }
@@ -304,7 +297,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     if matches!(classified, Target::Html { sidecar: None, .. }) {
         return Err(PLAIN_HTML.into());
     }
-    #[cfg(unix)]
     if let Some(route) = limpid_bridge::bridge_relay::route_for_process()? {
         if several {
             return Err("only one target can be opened over the bridge".into());
@@ -409,10 +401,7 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
 
 /// Whether this process opens pages through the bridge to another machine.
 fn bridged() -> Result<bool, Box<dyn Error>> {
-    #[cfg(unix)]
-    return Ok(limpid_bridge::bridge_relay::route_for_process()?.is_some());
-    #[cfg(not(unix))]
-    Ok(false)
+    Ok(limpid_bridge::bridge_relay::route_for_process()?.is_some())
 }
 
 /// `limpid` with no target: ask the native viewer, started if need be, for a

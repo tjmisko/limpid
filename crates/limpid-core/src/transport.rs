@@ -239,7 +239,7 @@ pub fn serve(listener: ipc::Listener, sender: mpsc::Sender<Handoff>) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

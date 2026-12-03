@@ -900,7 +900,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_not_list_a_page_in_unsent_after_a_successful_delivery() {
         let directory = TestDir::new("delivered");
@@ -912,7 +911,6 @@ mod tests {
         assert!(unsent_pages(&directory.0, None).unwrap().is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_list_a_page_in_unsent_when_feedback_changed_after_it_was_delivered() {
         let directory = TestDir::new("changed");

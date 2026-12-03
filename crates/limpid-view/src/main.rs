@@ -1,5 +1,3 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use limpid_core::{
     doc::Mode,
     settings::{Settings, ZoomSetting},
@@ -23,7 +21,6 @@ use limpid_view::{
     watch::WatchedPage,
     window::{App, EmptyFactory, Page, PageFactory, TurnPickerFactory, UserEvent, WindowConfig},
 };
-#[cfg(unix)]
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     iterator::Signals,
@@ -236,18 +233,15 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
     let proxy = event_loop.create_proxy();
     // Closing the terminal, `kill`, or Ctrl-C asks every window to close the
     // same way its close button does: save locally, then send.
-    #[cfg(unix)]
-    {
-        let mut signals = Signals::new([SIGINT, SIGTERM]).map_err(|error| error.to_string())?;
-        let signal_proxy = proxy.clone();
-        std::thread::spawn(move || {
-            for _ in signals.forever() {
-                if signal_proxy.send_event(UserEvent::Terminate).is_err() {
-                    break;
-                }
+    let mut signals = Signals::new([SIGINT, SIGTERM]).map_err(|error| error.to_string())?;
+    let signal_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            if signal_proxy.send_event(UserEvent::Terminate).is_err() {
+                break;
             }
-        });
-    }
+        }
+    });
     let settings_for_empty = settings.clone();
     let empty_fonts = fonts.clone();
     // Each active window gets its own editor; idle processes are reused.
@@ -353,14 +347,11 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         );
         Box::new(page) as Box<dyn Page>
     });
+    let emitter = limpid_view::events::Emitter::from_settings(&settings_for_empty.events);
     let mut app = App::new(factory, config, args.separate)
         .with_empty_page(empty)
-        .with_turn_picker(turn_picker);
-    #[cfg(unix)]
-    {
-        let emitter = limpid_view::events::Emitter::from_settings(&settings_for_empty.events);
-        app = app.with_events(emitter);
-    }
+        .with_turn_picker(turn_picker)
+        .with_events(emitter);
     let result = event_loop
         .run_app(&mut app)
         .map_err(|error| error.to_string());

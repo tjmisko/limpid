@@ -219,7 +219,6 @@ mod tests {
         assert!(label.name.contains("\\u{202e}"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_show_a_path_that_is_not_utf8_with_replacement_characters() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};

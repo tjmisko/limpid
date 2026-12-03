@@ -90,8 +90,8 @@ pub struct Feedback {
 }
 
 /// The system clipboard's commands, each run by the shell. Empty detects:
-/// `wl-copy`/`wl-paste` on Wayland, then `xclip` or `xsel` on X11,
-/// `pbcopy`/`pbpaste` on macOS, and the native API on Windows.
+/// `wl-copy`/`wl-paste` on Wayland, then `xclip` or `xsel` on X11, and
+/// `pbcopy`/`pbpaste` on macOS.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Clipboard {

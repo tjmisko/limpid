@@ -88,91 +88,6 @@ while True:
     threading.Thread(target=serve, args=(connection,), daemon=True).start()
 `
 
-const WINDOWS_LISTENER = `
-import ctypes, json, sys, threading
-from ctypes import wintypes
-
-name = sys.argv[1]
-kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-PIPE_ACCESS_DUPLEX = 0x00000003
-PIPE_UNLIMITED_INSTANCES = 255
-ERROR_PIPE_CONNECTED = 535
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
-kernel32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
-kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
-kernel32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-kernel32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-kernel32.WriteFile.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-
-lock = threading.Lock()
-pending = {}
-counter = 0
-
-def read_line(handle):
-    buffer = b""
-    while b"\\n" not in buffer:
-        chunk = ctypes.create_string_buffer(65536)
-        read = wintypes.DWORD()
-        if not kernel32.ReadFile(handle, chunk, 65536, ctypes.byref(read), None) or read.value == 0: return None
-        buffer += chunk.raw[:read.value]
-    return buffer.split(b"\\n", 1)[0]
-
-def answer(handle, body):
-    data = json.dumps(body).encode() + b"\\n"
-    written = wintypes.DWORD()
-    kernel32.WriteFile(handle, data, len(data), ctypes.byref(written), None)
-
-def serve(handle):
-    global counter
-    try:
-        line = read_line(handle)
-        if line is None: return
-        try: frame = json.loads(line)
-        except ValueError: frame = None
-        if not isinstance(frame, dict):
-            answer(handle, {"ok": False, "error": "malformed frame"})
-            return
-        if "ack" in frame:
-            with lock: entry = pending.get(frame["ack"])
-            if entry:
-                entry["ok"] = frame.get("ok") is True
-                entry["queued"] = frame.get("queued") is True
-                entry["done"].set()
-            return
-        with lock:
-            counter += 1
-            ident = str(counter)
-            entry = {"done": threading.Event(), "ok": False, "queued": False}
-            pending[ident] = entry
-        try:
-            frame["id"] = ident
-            sys.stdout.write(json.dumps(frame) + "\\n")
-            sys.stdout.flush()
-            confirmed = entry["done"].wait(9)
-        finally:
-            with lock: pending.pop(ident, None)
-        if not confirmed: return
-        if entry["ok"] and entry["queued"]: answer(handle, {"ok": True, "queued": True})
-        elif entry["ok"]: answer(handle, {"ok": True})
-        else: answer(handle, {"ok": False, "error": "the agent did not accept the prompt"})
-    except OSError: return
-    finally:
-        kernel32.DisconnectNamedPipe(handle)
-        kernel32.CloseHandle(handle)
-
-while True:
-    handle = kernel32.CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, 0, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, None)
-    if handle in (None, INVALID_HANDLE_VALUE): break
-    connected = kernel32.ConnectNamedPipe(handle, None)
-    if not connected and ctypes.get_last_error() != ERROR_PIPE_CONNECTED:
-        kernel32.CloseHandle(handle)
-        continue
-    threading.Thread(target=serve, args=(handle,), daemon=True).start()
-`
-
 // Tells the listener whether the prompt in frame argv[2] was accepted.
 const ACKNOWLEDGER = `
 import json, socket, sys
@@ -180,12 +95,6 @@ connection = socket.socket(socket.AF_UNIX)
 connection.settimeout(2)
 connection.connect(sys.argv[1])
 connection.sendall(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
-`
-
-const WINDOWS_ACKNOWLEDGER = `
-import json, sys
-with open(sys.argv[1], 'r+b', buffering=0) as connection:
-    connection.write(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
 `
 
 type Listener = { stream: AsyncGenerator<unknown, unknown>, socket: string }
@@ -217,12 +126,9 @@ async function ensureListener($: EngineInterface): Promise<void> {
   if (existing) { feedbackSock = existing.socket; return }
   const runtime = await $.env.get('XDG_RUNTIME_DIR')
   const home = (await $.env.get('HOME')) ?? '~'
-  const windows = (await $.env.get('OS')) === 'Windows_NT'
   const directory = runtime ? `${runtime}/limpid` : `${home}/.cache/limpid/run`
-  const socket = windows
-    ? `\\\\.\\pipe\\limpid-claude-${sessionId.replace(/[^A-Za-z0-9_.-]/g, '-')}`
-    : `${directory}/claude-${sessionId}.sock`
-  const stream = $.process.spawn({ argv: ['python3', '-c', windows ? WINDOWS_LISTENER : LISTENER, socket] })
+  const socket = `${directory}/claude-${sessionId}.sock`
+  const stream = $.process.spawn({ argv: ['python3', '-c', LISTENER, socket] })
   const entry: Listener = { stream, socket }
   listeners.set(sessionId, entry)
   feedbackSock = socket
@@ -335,9 +241,8 @@ async function submitAndAcknowledge($: EngineInterface, socket: string, signal: 
   const waited = $.clock.sleep(QUEUED_ACK_MS, { signal: deadline.signal }).then(() => 'queued' as const, () => submitted)
   const verdict = await Promise.race([submitted, waited])
   deadline.abort()
-  const acknowledger = socket.startsWith('\\\\.\\pipe\\') ? WINDOWS_ACKNOWLEDGER : ACKNOWLEDGER
   const refused = verdict !== 'queued' && !verdict.accepted
-  const argv = ['python3', '-c', acknowledger, socket, signal.id, refused ? '0' : '1']
+  const argv = ['python3', '-c', ACKNOWLEDGER, socket, signal.id, refused ? '0' : '1']
   if (verdict === 'queued') argv.push('queued')
   try { await $.process.run(argv, { timeoutMs: 5_000 }) } catch { /* the listener reports the lost acknowledgment */ }
   if (verdict !== 'queued') return

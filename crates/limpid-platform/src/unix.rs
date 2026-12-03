@@ -260,15 +260,6 @@ pub(crate) fn pipe_into(mut command: Command, text: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// Unix has no clipboard API of its own; detection never picks this.
-pub(crate) fn native_copy(_text: &str) -> Result<(), String> {
-    Err("no native clipboard on this platform".into())
-}
-
-pub(crate) fn native_read() -> Result<String, String> {
-    Err("no native clipboard on this platform".into())
-}
-
 struct PrivateTemp {
     path: PathBuf,
     file: File,

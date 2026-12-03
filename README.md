@@ -45,7 +45,7 @@ or npm.
 | Wayland or X11 session | the window |
 | `nvim` | reply and comment editing; `editor.command` names another binary |
 | `codex`, `wezterm`, or a clipboard tool | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
-| a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS and Windows need nothing. `[clipboard]` names another |
+| a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS needs nothing. `[clipboard]` names another |
 | a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | optional: better math typesetting. `math.backend = "auto"` tries them in that order and falls back to the built-in MathJax, so math works with none installed |
 
 ## Open a page

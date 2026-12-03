@@ -11,8 +11,6 @@
 //! on open pages there (issue #5). The helpers also read /proc.
 #![cfg(target_os = "linux")]
 
-#![cfg(unix)]
-
 use limpid_core::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,

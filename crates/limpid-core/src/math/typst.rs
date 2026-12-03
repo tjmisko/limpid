@@ -425,7 +425,6 @@ mod tests {
         assert!(backend.available(&settings));
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_run_the_configured_binary_and_split_pages_when_typst_is_faked() {
         // A stand-in `typst` that writes two pages, so the page handling and
@@ -463,7 +462,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_fail_when_page_count_differs_from_formula_count() {
         let dir = std::env::temp_dir().join(format!("limpid-typst-short-{}", std::process::id()));

@@ -9,10 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
-use crate::unix::{find_executable, native_copy, native_read, pipe_into, shell};
-#[cfg(windows)]
-use crate::windows::{find_executable, native_copy, native_read, pipe_into, shell};
+use crate::unix::{find_executable, pipe_into, shell};
 
 /// How long a paste waits for the clipboard owner before giving up, so a
 /// stuck `wl-paste` cannot freeze the window.
@@ -48,7 +45,6 @@ fn configured() -> Commands {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     MacOs,
-    Windows,
     /// Linux and the BSDs: Wayland or X11.
     Unix,
 }
@@ -57,8 +53,6 @@ impl Platform {
     pub fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::MacOs
-        } else if cfg!(windows) {
-            Self::Windows
         } else {
             Self::Unix
         }
@@ -74,8 +68,6 @@ pub enum Direction {
 /// What reaches the clipboard in one direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
-    /// The operating system's own API (Windows).
-    Native,
     /// A program and its arguments.
     Program(&'static [&'static str]),
 }
@@ -103,7 +95,6 @@ pub fn detect(
         Direction::Paste => paste,
     };
     match platform {
-        Platform::Windows => return Ok(Tool::Native),
         Platform::MacOs => return Ok(Tool::Program(pick(PBCOPY, PBPASTE))),
         Platform::Unix => {}
     }
@@ -167,10 +158,8 @@ pub fn copy_with(configured: &str, text: &str) -> Result<(), String> {
     if !configured.trim().is_empty() {
         return pipe_into(shell(configured), text);
     }
-    match detect(Direction::Copy, Platform::current(), session, on_path)? {
-        Tool::Native => native_copy(text),
-        Tool::Program(argv) => pipe_into(command(argv), text),
-    }
+    let Tool::Program(argv) = detect(Direction::Copy, Platform::current(), session, on_path)?;
+    pipe_into(command(argv), text)
 }
 
 /// [`paste`] with `configured` in place of the `[clipboard]` setting.
@@ -178,10 +167,8 @@ pub fn paste_with(configured: &str) -> Result<String, String> {
     if !configured.trim().is_empty() {
         return read_from(shell(configured));
     }
-    match detect(Direction::Paste, Platform::current(), session, on_path)? {
-        Tool::Native => native_read(),
-        Tool::Program(argv) => read_from(command(argv)),
-    }
+    let Tool::Program(argv) = detect(Direction::Paste, Platform::current(), session, on_path)?;
+    read_from(command(argv))
 }
 
 /// Run `command` and return its stdout, killing it after [`CLIPBOARD_TIMEOUT`].
@@ -313,16 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn should_use_the_native_api_on_windows() {
-        let none = |_: &str| false;
-        assert_eq!(
-            detect(Direction::Copy, Platform::Windows, none, none),
-            Ok(Tool::Native)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn should_run_the_configured_commands_instead_of_detecting() {
         let dir = env::temp_dir().join(format!(
             "limpid-clipboard-configured-{}",
@@ -337,7 +314,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_report_a_failing_configured_command_with_its_stderr() {
         let error = copy_with("echo nope >&2; exit 3", "x").unwrap_err();
@@ -346,7 +322,6 @@ mod tests {
         assert!(error.contains("gone"), "{error}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_time_out_a_paste_command_that_never_finishes() {
         let started = Instant::now();

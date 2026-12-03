@@ -673,7 +673,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_paste_clipboard_images_as_persistent_links_on_wayland_and_x11() {
         use std::os::unix::fs::PermissionsExt;

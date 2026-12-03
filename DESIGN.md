@@ -535,7 +535,7 @@ source: nothing renders diagrams.
 ## Dependencies
 
 - **Runtime:** a Wayland or X11 session, `nvim`, a clipboard tool
-  (`wl-copy`, `xclip` or `xsel`; none on macOS or Windows, or `[clipboard]`
+  (`wl-copy`, `xclip` or `xsel`; none on macOS, or `[clipboard]`
   commands), and `wezterm` for `send`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,

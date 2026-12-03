@@ -635,10 +635,8 @@ mod tests {
 
     // Helpers through the page.
 
-    #[cfg(unix)]
     const MATH_PAGE: &str = "Some $x^2$ here.\n\n$$y$$\n";
 
-    #[cfg(unix)]
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
@@ -647,7 +645,6 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
     fn drain(page: &mut WatchedPage) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut changed = false;
@@ -666,7 +663,6 @@ mod tests {
         panic!("helpers never finished");
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_refresh_the_page_when_a_helper_finishes_and_the_cache_has_the_hash() {
         let dir = scratch("helper");
@@ -703,7 +699,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_flash_the_first_error_line_when_a_helper_fails() {
         let dir = scratch("helper-fails");
@@ -730,7 +725,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_run_a_helper_only_once_when_it_leaves_the_cache_empty() {
         let dir = scratch("once-helper");
@@ -762,7 +756,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_run_a_helper_for_new_formulas_when_a_reload_adds_them() {
         let dir = scratch("new-formula");

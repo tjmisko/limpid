@@ -1598,7 +1598,6 @@ pub fn deliver_with_command(
 mod tests {
     use super::*;
     use crate::transport::Scheme;
-    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
 
     #[test]
@@ -2162,7 +2161,6 @@ mod tests {
         assert!(message.contains("bad \u{fffd} error"), "{message}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn stderr_guard_removes_private_file_on_early_return() {
         use std::os::unix::fs::PermissionsExt;
@@ -2291,7 +2289,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn deliver_or_wake_prefers_the_socket_then_falls_back() {
         use std::{
@@ -2368,14 +2365,12 @@ mod tests {
 
     /// An agent page as the native viewer opens it: `agent.md` beside its
     /// meta and a replies sidecar holding one answer.
-    #[cfg(unix)]
     struct DeliveryFixture {
         directory: PathBuf,
         request: Handoff,
         delivered: PathBuf,
     }
 
-    #[cfg(unix)]
     impl DeliveryFixture {
         fn new(name: &str) -> Self {
             let directory = std::env::temp_dir().join(format!(
@@ -2448,7 +2443,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     impl Drop for DeliveryFixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
@@ -2457,7 +2451,6 @@ mod tests {
 
     /// A feedback listener that reads one frame and answers `reply`, or
     /// closes without answering when `reply` is `None`.
-    #[cfg(unix)]
     fn fake_feedback_listener(
         socket: &Path,
         reply: Option<&'static [u8]>,
@@ -2477,7 +2470,6 @@ mod tests {
         })
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_deliver_via_socket_and_record_it_when_the_listener_accepts() {
         let fixture = DeliveryFixture::new("accepted").with_socket();
@@ -2498,7 +2490,6 @@ mod tests {
         assert!(!feedback_changed(&fixture.request).unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_fall_back_to_the_reply_command_when_the_socket_outcome_is_not_accepted() {
         let cases: [(&str, Option<&'static [u8]>, &str); 3] = [
@@ -2536,7 +2527,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_report_via_none_with_both_errors_when_socket_and_reply_command_fail() {
         let fixture = DeliveryFixture::new("both-fail").with_socket();
@@ -2556,7 +2546,6 @@ mod tests {
         assert!(deliver_changed_with(&fixture.request, "Answer", "exit 3").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_report_absent_socket_and_use_the_reply_command_when_the_page_has_no_socket() {
         let fixture = DeliveryFixture::new("no-socket");
@@ -2568,7 +2557,6 @@ mod tests {
         assert!(fixture.delivered.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_skip_the_attempt_when_the_feedback_was_already_delivered() {
         let fixture = DeliveryFixture::new("unchanged");
@@ -2585,7 +2573,6 @@ mod tests {
         assert_eq!(again, CheckedDelivery::Unchanged);
     }
 
-    #[cfg(unix)]
     #[test]
     fn should_append_one_log_line_per_attempt_with_via_and_socket_outcome() {
         let fixture = DeliveryFixture::new("logged").with_socket();

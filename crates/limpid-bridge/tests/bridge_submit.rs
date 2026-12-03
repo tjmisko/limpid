@@ -6,8 +6,6 @@
 //! stand-ins that record what they receive, and one test runs the real Claude
 //! Code listener script with a stand-in for the plugin's acknowledgment.
 
-#![cfg(unix)]
-
 use limpid_bridge::{
     bridge::{Body, Hub, OpenPage, Relay},
     bridge_import::{Imported, Importer, Opener, SyncState},

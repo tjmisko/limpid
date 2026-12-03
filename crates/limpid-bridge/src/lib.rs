@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 pub mod bridge;
 pub mod bridge_import;
 pub mod bridge_push;
