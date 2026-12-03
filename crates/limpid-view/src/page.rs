@@ -99,35 +99,15 @@ pub fn options_for(settings: &Settings) -> LayoutOptions {
     }
 }
 
-/// Whether the sidecar meta of the page at `path` marks it as imported over
-/// the bridge.
-fn is_remote_page(path: &Path) -> bool {
-    remote_meta(path).is_some()
-}
-
-/// The `remote` entry of the sidecar meta of the page at `path`.
-fn remote_meta(path: &Path) -> Option<serde_json::Value> {
-    let bytes = std::fs::read(path.with_extension("meta.json")).ok()?;
-    let meta = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-    meta.get("remote")
-        .filter(|remote| !remote.is_null())
-        .cloned()
-}
-
 /// What the path bar says of the page at `path`: the file itself, after the
-/// title and project of an agent page, except for a page imported over the
-/// bridge, whose file is on another machine.
+/// title and project of an agent page.
 fn path_label_of(path: &Path) -> PathLabel {
-    let Some(remote) = remote_meta(path) else {
-        let home = limpid_platform::dirs::home();
-        let label = PathLabel::of_file(path, home.as_deref());
-        return match page_meta::page_info(path, home.as_deref()) {
-            Some(info) => label.with_about(&info.title, info.project.as_deref()),
-            None => label,
-        };
-    };
-    let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
-    PathLabel::of_remote(text("instance"), text("page_id"))
+    let home = limpid_platform::dirs::home();
+    let label = PathLabel::of_file(path, home.as_deref());
+    match page_meta::page_info(path, home.as_deref()) {
+        Some(info) => label.with_about(&info.title, info.project.as_deref()),
+        None => label,
+    }
 }
 
 /// How the page named by `handoff` is parsed. An agent page is the Markdown
@@ -357,8 +337,6 @@ pub struct DocPage {
     base_font_size: f32,
     zoom: f32,
     options: LayoutOptions,
-    /// The page was imported over the bridge; images may not read local files.
-    remote_page: bool,
     input_mode: InputMode,
     mouse: mouse::Mouse,
     // The right-click menu, when one is open.
@@ -655,7 +633,6 @@ impl DocPage {
             zoom: 1.0,
             theme,
             options,
-            remote_page: false,
             input_mode: InputMode::default(),
             mouse: mouse::Mouse::default(),
             menu: None,
@@ -722,7 +699,6 @@ impl DocPage {
         {
             self.command_history = Box::new(crate::nav::history::FileHistory::default());
         }
-        self.remote_page = path.as_deref().is_some_and(is_remote_page);
         self.path_label = path.as_deref().map(path_label_of);
         self.path = path;
         self
@@ -930,8 +906,6 @@ impl DocPage {
         });
         let anchor = from_source.or(from_layout);
         let mut fonts = self.fonts.borrow_mut();
-        let mut env = default_env();
-        env.remote_page = self.remote_page;
         let mut layout = lay_out_in(
             &self.doc,
             key.width,
@@ -939,7 +913,7 @@ impl DocPage {
             key.scale,
             &mut fonts,
             self.options,
-            env,
+            default_env(),
         );
         if let Some((index, offset)) = anchor {
             layout.ensure_block(index, &self.doc, &mut fonts);
@@ -1293,10 +1267,6 @@ impl DocPage {
 
     /// `gf`: open the file named in `range`, or list the candidates.
     fn goto_file(&mut self, range: std::ops::Range<usize>) {
-        if self.remote_page {
-            self.flash("gf: paths on a remote page are not on this machine");
-            return;
-        }
         let found = self
             .finder
             .find(&self.doc, range, self.path.as_deref(), self.mode);
@@ -4380,21 +4350,6 @@ mod tests {
         assert!(opener.0.borrow().is_empty());
     }
 
-    #[test]
-    fn should_refuse_when_the_page_is_remote() {
-        let (mut page, opener) = goto_page(Found {
-            targets: vec![target("/x/a.rs", "a.rs", None)],
-            first_mention: None,
-        });
-        page.remote_page = true;
-        type_line(&mut page, "gf");
-        assert_eq!(
-            page.take_message().as_deref(),
-            Some("gf: paths on a remote page are not on this machine")
-        );
-        assert!(opener.0.borrow().is_empty());
-    }
-
     const QUESTIONS_PAGE: &str =
         "# Plan\n\n## Questions\n\n1. Which store?\n   - SQLite\n   - Postgres\n";
 
@@ -4499,24 +4454,21 @@ mod tests {
         let sibling = current.with_file_name("sibling by the page.md");
         std::fs::write(&sibling, "# Sibling\n").unwrap();
         let elsewhere = scratch_file("complete-cwd", "# Target\n");
-        for remote in [false, true] {
-            let mut page =
-                DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
-            page.remote_page = remote;
-            page.set_working_dir(elsewhere.parent().unwrap());
+        let mut page =
+            DocPage::open(&current, &Settings::default(), Scheme::Dark, fonts()).unwrap();
+        page.set_working_dir(elsewhere.parent().unwrap());
+        paint(&mut page, 600, 400, 1.0);
+        for (typed, completed, opened) in [
+            ("e sib", "e sibling by the page.md", &sibling),
+            ("e complete-c", "e complete-cwd.md", &elsewhere),
+        ] {
+            press(&mut page, ":");
+            type_line(&mut page, typed);
+            assert_eq!(complete(&mut page), completed);
             paint(&mut page, 600, 400, 1.0);
-            for (typed, completed, opened) in [
-                ("e sib", "e sibling by the page.md", &sibling),
-                ("e complete-c", "e complete-cwd.md", &elsewhere),
-            ] {
-                press(&mut page, ":");
-                type_line(&mut page, typed);
-                assert_eq!(complete(&mut page), completed);
-                paint(&mut page, 600, 400, 1.0);
-                press(&mut page, "enter");
-                let handoff = take_open(&mut page).expect(":e asks for the page");
-                assert_eq!(handoff.path, opened.canonicalize().unwrap());
-            }
+            press(&mut page, "enter");
+            let handoff = take_open(&mut page).expect(":e asks for the page");
+            assert_eq!(handoff.path, opened.canonicalize().unwrap());
         }
         std::fs::remove_dir_all(current.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(elsewhere.parent().unwrap()).unwrap();

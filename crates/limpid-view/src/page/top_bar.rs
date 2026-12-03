@@ -512,27 +512,13 @@ mod tests {
     }
 
     #[test]
-    fn should_not_show_the_local_copy_when_the_page_was_imported_from_a_remote() {
+    fn should_show_the_file_after_the_title_and_project_when_the_page_is_an_agent_page() {
         let dir =
-            std::env::temp_dir().join(format!("limpid-top-bar-remote-{}", std::process::id()));
+            std::env::temp_dir().join(format!("limpid-top-bar-agent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("p.md");
         std::fs::write(&file, "text\n").unwrap();
-        std::fs::write(
-            dir.join("p.meta.json"),
-            r#"{"remote":{"instance":"laptop","page_id":"abc123"}}"#,
-        )
-        .unwrap();
-        let label = path_label_of(&file);
-        assert_eq!(label.dir, "remote laptop \u{b7} ");
-        assert_eq!(label.name, "abc123");
-        std::fs::write(dir.join("p.meta.json"), r#"{"remote":{}}"#).unwrap();
-        assert_eq!(path_label_of(&file).name, "remote page");
-        std::fs::write(
-            dir.join("p.meta.json"),
-            r#"{"agent":"claude","remote":null}"#,
-        )
-        .unwrap();
+        std::fs::write(dir.join("p.meta.json"), r#"{"agent":"claude"}"#).unwrap();
         assert_eq!(
             path_label_of(&file).name,
             "p.md",
