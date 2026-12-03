@@ -1,6 +1,7 @@
 //! `limpid setup claude` against a made-up home directory. Every run gets its
 //! own HOME, CLAUDE_CONFIG_DIR and XDG_DATA_HOME, so the settings of whoever
 //! runs the tests are never read or written.
+#![cfg(unix)]
 
 use std::{
     fs,

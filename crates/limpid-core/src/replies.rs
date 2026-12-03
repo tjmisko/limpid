@@ -1624,7 +1624,10 @@ mod tests {
             crate::page_meta::file_url(Path::new("/my notes/[draft] (1).md")),
             "file:///my%20notes/%5Bdraft%5D%20%281%29.md"
         );
-        assert_eq!(crate::page_meta::file_url(Path::new("/café.md")), "file:///caf%C3%A9.md");
+        assert_eq!(
+            crate::page_meta::file_url(Path::new("/café.md")),
+            "file:///caf%C3%A9.md"
+        );
     }
 
     #[test]
@@ -2197,6 +2200,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn stderr_guard_removes_private_file_on_early_return() {
         use std::os::unix::fs::PermissionsExt;

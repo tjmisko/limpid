@@ -515,7 +515,6 @@ impl App {
         page: Box<dyn Page>,
         dir: PathBuf,
     ) -> Result<WindowId, String> {
-        #[cfg(unix)]
         let class = self.config.class.clone();
         let title = page.title();
         let attributes = Window::default_attributes()

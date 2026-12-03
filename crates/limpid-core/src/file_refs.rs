@@ -12,7 +12,6 @@
 
 use crate::doc::{Block, BlockKind, Doc, Inline, Mode};
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -28,6 +27,19 @@ pub enum Tier {
     Prose,
     /// A path-shaped token inside a fenced or indented code block.
     CodeBlock,
+}
+
+/// A file name as `git ls-files -z` prints it: the file's own bytes on Unix.
+#[cfg(unix)]
+fn path_from_git(name: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(name))
+}
+
+/// A file name as `git ls-files -z` prints it: UTF-8 on Windows.
+#[cfg(not(unix))]
+fn path_from_git(name: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
 }
 
 /// One path-like mention found in the document.
@@ -124,7 +136,7 @@ impl Fs for RealFs {
                     .stdout
                     .split(|byte| *byte == 0)
                     .filter(|name| !name.is_empty())
-                    .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name)))
+                    .map(path_from_git)
                     .collect();
                 files.sort();
                 files.dedup();
