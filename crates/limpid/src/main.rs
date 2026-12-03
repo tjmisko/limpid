@@ -365,7 +365,7 @@ fn pick_file(scheme: Scheme, dir: Option<&Path>) -> Result<Option<PathBuf>, Box<
         .output()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                "limpid-view is not installed; run install.sh".to_owned()
+                "limpid-view is not installed; reinstall limpid".to_owned()
             } else {
                 format!("could not start the picker: {error}")
             }
@@ -514,7 +514,7 @@ fn launch_error(error: &std::io::Error) -> String {
     if error.kind() != std::io::ErrorKind::NotFound {
         return format!("could not start {VIEWER}: {error}");
     }
-    format!("{VIEWER} is not installed; run install.sh")
+    format!("{VIEWER} is not installed; reinstall limpid")
 }
 
 fn viewer_command() -> Result<Command, Box<dyn Error>> {
@@ -665,10 +665,11 @@ mod tests {
     }
 
     #[test]
-    fn should_point_at_the_installer_when_the_viewer_is_not_installed() {
+    fn should_say_to_reinstall_when_the_viewer_is_not_installed() {
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         let message = launch_error(&missing);
-        assert!(message.contains("install.sh"), "{message}");
+        assert!(message.contains("reinstall limpid"), "{message}");
+        assert!(!message.contains("install.sh"), "{message}");
         let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(launch_error(&other).contains("limpid-view"));
     }
