@@ -1,6 +1,8 @@
 //! Stage 2: the real `limpid` launcher, run against a page the
 //! bridge importer wrote, hands the imported Markdown to the native viewer.
 
+#![cfg(unix)]
+
 use limpid_bridge::{
     bridge::{Delivery, OpenPage},
     bridge_import::{Importer, LauncherOpener, import_page},

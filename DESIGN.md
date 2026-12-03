@@ -567,10 +567,10 @@ source: nothing renders diagrams.
 
 ## Dependencies
 
-- **Runtime:** macOS, or Linux with a Wayland or X11 session. On Linux a
-  clipboard tool (`wl-copy`, `xclip` or `xsel`, or `[clipboard]` commands);
-  macOS needs none. `wezterm` for `send` to type into a pane. `nvim` only
-  with `editor.mode = "nvim"`.
+- **Runtime:** macOS, Windows, or Linux with a Wayland or X11 session. On
+  Linux a clipboard tool (`wl-copy`, `xclip` or `xsel`, or `[clipboard]`
+  commands); macOS and Windows need none. `wezterm` for `send` to type into a
+  pane. `nvim` only with `editor.mode = "nvim"`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
   `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`; in

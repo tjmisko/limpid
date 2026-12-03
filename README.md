@@ -104,9 +104,10 @@ Intel build is cross-compiled on Apple silicon and its tests are not run.
 macOS has also had much less day-to-day use than Linux, so expect rougher
 edges there and please report them.
 
-Windows is not supported.
+Windows builds from source and needs no clipboard tool. The one-line
+installer does not cover it.
 
-Everything below is optional on both platforms:
+Everything below is optional on every platform:
 
 | Optional | Why you might want it |
 |---|---|
@@ -121,7 +122,6 @@ the extension in [integrations/pi](integrations/pi) for pi. With Codex, the
 default reply command hands your comments to the `codex` command; for a page
 that did not come from an agent, it types them into the WezTerm pane that
 opened the page, or copies them to the clipboard when there is none.
-
 ## Open a page
 
 ```sh

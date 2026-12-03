@@ -32,8 +32,8 @@ use winit::{
 };
 
 /// Set the Wayland app id and X11 class, which compositor rules match on.
-/// macOS has no such name.
-#[cfg(not(target_vendor = "apple"))]
+/// Other platforms have no such name.
+#[cfg(all(unix, not(target_vendor = "apple")))]
 fn with_class(
     attributes: winit::window::WindowAttributes,
     class: &str,
@@ -43,7 +43,7 @@ fn with_class(
     WindowAttributesExtX11::with_name(attributes, class, class)
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(not(all(unix, not(target_vendor = "apple"))))]
 fn with_class(
     attributes: winit::window::WindowAttributes,
     _class: &str,
@@ -402,6 +402,7 @@ pub struct App {
     initial_page: Option<Box<dyn Page>>,
     empty: Option<EmptyFactory>,
     turn_picker: Option<TurnPickerFactory>,
+    #[cfg(unix)]
     events: Option<crate::events::Lifecycle<WindowId>>,
 }
 
@@ -419,16 +420,19 @@ impl App {
             initial_page: None,
             empty: None,
             turn_picker: None,
+            #[cfg(unix)]
             events: None,
         }
     }
 
+    #[cfg(unix)]
     pub fn with_events(mut self, emitter: Option<crate::events::Emitter>) -> Self {
         self.events = emitter.map(crate::events::Lifecycle::new);
         self
     }
 
     // Send close for windows that are gone and show for windows whose buffer changed.
+    #[cfg(unix)]
     fn sync_events(&mut self) {
         let Some(events) = &mut self.events else {
             return;
@@ -511,6 +515,7 @@ impl App {
         page: Box<dyn Page>,
         dir: PathBuf,
     ) -> Result<WindowId, String> {
+        #[cfg(unix)]
         let class = self.config.class.clone();
         let title = page.title();
         let attributes = Window::default_attributes()
@@ -545,6 +550,7 @@ impl App {
         open.request_redraw();
         self.windows.insert(window.id(), open);
         self.ever_opened = true;
+        #[cfg(unix)]
         self.sync_events();
         Ok(window.id())
     }
@@ -761,6 +767,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Wake => {}
         }
         self.reap_closing(event_loop);
+        #[cfg(unix)]
         self.sync_events();
     }
 
@@ -778,6 +785,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.reap_closing(event_loop);
+        #[cfg(unix)]
         self.sync_events();
         let flow = match next_wake {
             Some(period) => ControlFlow::WaitUntil(std::time::Instant::now() + period),
@@ -790,6 +798,7 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.windows.contains_key(&id) {
             return;
         }
+        #[cfg(unix)]
         if let WindowEvent::Focused(focused) = event {
             self.sync_events();
             if let Some(events) = &mut self.events {
@@ -797,6 +806,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.dispatch_window_event(event_loop, id, event);
+        #[cfg(unix)]
         self.sync_events();
     }
 }

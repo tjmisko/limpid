@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Cross-build limpid for Windows and zip it into dist/limpid-windows-x86_64.zip.
+set -euo pipefail
+unset CDPATH
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+target=x86_64-pc-windows-gnu
+out="$root/dist/limpid-windows-x86_64"
+cd "$root"
+
+cargo build --release --target "$target" -p limpid -p limpid-core -p limpid-view
+
+rm -rf "$out" "$out.zip"
+mkdir -p "$out"
+for bin in limpid limpid-core limpid-view; do
+  cp "target/$target/release/$bin.exe" "$out/"
+done
+cat > "$out/README.txt" <<'TXT'
+limpid for Windows (x86_64)
+
+Keep the three .exe files together in one folder.
+Run limpid.exe from a terminal; it starts limpid-core.exe and opens
+pages in limpid-view.exe. Nothing else needs to be installed.
+TXT
+
+(cd "$root/dist" && zip -qr limpid-windows-x86_64.zip limpid-windows-x86_64)
+echo "$out.zip"

@@ -79,7 +79,7 @@ pub fn bind_socket(path: &Path) -> Result<ipc::Listener, String> {
     ipc::bind(path).map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;

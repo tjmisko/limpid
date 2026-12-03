@@ -1403,6 +1403,7 @@ fn should_write_the_open_box_before_closing() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn should_keep_the_page_open_with_disconnected_from_agent_session_when_socket_and_pane_both_fail() {
     // Reading stdin first keeps the write from racing the exit (EPIPE).
@@ -1441,6 +1442,7 @@ fn should_keep_the_page_open_with_disconnected_from_agent_session_when_socket_an
     assert_eq!(log[0]["socket"], "not_delivered");
 }
 
+#[cfg(unix)]
 #[test]
 fn should_close_the_page_and_record_delivery_when_the_pane_fallback_succeeds() {
     let dir = scratch("pane-fallback");
@@ -1472,6 +1474,7 @@ fn should_close_the_page_and_record_delivery_when_the_pane_fallback_succeeds() {
 
 /// An agent listener that takes one frame and holds its answer until
 /// released (or a few seconds pass), then accepts it.
+#[cfg(unix)]
 fn held_listener(socket: &std::path::Path) -> (Sender<()>, std::thread::JoinHandle<String>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
@@ -1489,6 +1492,7 @@ fn held_listener(socket: &std::path::Path) -> (Sender<()>, std::thread::JoinHand
     (release, server)
 }
 
+#[cfg(unix)]
 #[test]
 fn should_not_block_the_event_loop_while_a_send_waits_for_the_agent() {
     let dir = scratch("held-send");
@@ -1530,6 +1534,7 @@ fn should_not_block_the_event_loop_while_a_send_waits_for_the_agent() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn should_answer_already_sending_to_a_second_wq_while_one_is_in_flight() {
     let mut h = harness_with("second-wq", QUESTIONS, false, "");
@@ -1555,6 +1560,7 @@ fn should_answer_already_sending_to_a_second_wq_while_one_is_in_flight() {
     assert_eq!(h.delivery_log().len(), 1, "one send, one attempt");
 }
 
+#[cfg(unix)]
 #[test]
 fn should_clear_the_disconnected_error_when_a_later_wq_is_delivered() {
     let settings = "[reply]\ncommand = \"cat > /dev/null; exit 3\"\n";
@@ -1585,6 +1591,7 @@ fn should_clear_the_disconnected_error_when_a_later_wq_is_delivered() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn should_close_without_sending_when_q_follows_a_failed_send() {
     let settings = "[reply]\ncommand = \"cat > /dev/null; exit 3\"\n";

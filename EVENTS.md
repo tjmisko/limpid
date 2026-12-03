@@ -10,7 +10,7 @@ sockets = ["$XDG_RUNTIME_DIR/some-tool/events.sock"]
 
 The default is an empty list, so nothing is sent. A leading `~` or
 `$XDG_RUNTIME_DIR` in a path is expanded. Sends are non-blocking and errors are
-ignored.
+ignored. Nothing is sent on Windows.
 
 ## Format
 

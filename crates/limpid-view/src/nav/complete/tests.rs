@@ -351,6 +351,7 @@ fn should_type_a_separator_that_follows_anything_but_a_completed_directory() {
     assert_eq!(line.set("e doc").tab(), "e docs/");
     line.key("x");
     assert_eq!(line.line.text(), "e docs/x", "other keys type");
+    #[cfg(unix)]
     {
         assert_eq!(line.set("e doc").tab(), "e docs/");
         line.key("\\");
@@ -734,6 +735,7 @@ fn should_read_no_further_than_the_limit() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn should_follow_symlinks_and_leave_out_what_cannot_be_opened() {
     use std::os::unix::fs::symlink;

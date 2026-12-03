@@ -59,8 +59,12 @@ async function ensureListener($: EngineInterface): Promise<void> {
   if (existing) { feedbackSock = existing.socket; return }
   const runtime = await $.env.get('XDG_RUNTIME_DIR')
   const home = (await $.env.get('HOME')) ?? '~'
+  const windows = (await $.env.get('OS')) === 'Windows_NT'
   const directory = runtime ? `${runtime}/limpid` : `${home}/.cache/limpid/run`
-  const socket = `${directory}/claude-${sessionId}.sock`
+  // On Windows the listener serves a named pipe instead of a socket file.
+  const socket = windows
+    ? `\\\\.\\pipe\\limpid-claude-${sessionId.replace(/[^A-Za-z0-9_.-]/g, '-')}`
+    : `${directory}/claude-${sessionId}.sock`
   // `$.process.spawn` takes the executable as given, so the listener is tried
   // from PATH, then from ~/.local/bin, the order `runLimpid` uses. Whichever
   // one starts also acknowledges that listener's frames.

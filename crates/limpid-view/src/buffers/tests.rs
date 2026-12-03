@@ -775,6 +775,7 @@ fn should_only_repaint_for_the_current_page_when_a_hidden_one_changes() {
 
 /// The quit rules end to end, with real pages, real feedback and an agent
 /// session listening on its socket.
+#[cfg(unix)]
 mod sending {
     use super::*;
     use crate::{

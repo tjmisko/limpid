@@ -2,6 +2,7 @@ pub mod buffers;
 pub mod cli;
 pub mod clipboard;
 pub mod editor;
+#[cfg(unix)]
 pub mod events;
 pub mod feedback;
 pub mod goto_file;
