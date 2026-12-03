@@ -51,7 +51,7 @@ function fresh(): State {
   }
 }
 
-// The runs of limpid's own binaries, leaving out the acknowledger and such.
+// The runs of limpid's own binaries, from PATH or from ~/.local/bin.
 function limpidRuns(state: State): Run[] {
   return state.runs.filter(run => /(^|\/)limpid(-core)?$/.test(run.argv[0] ?? ''))
 }

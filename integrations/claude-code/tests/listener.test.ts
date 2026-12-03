@@ -25,6 +25,11 @@ type State = {
   running: number
   mostRunning: number
   acks: Ack[]
+  // Every `limpid-core ack` run's argv, and every listener spawn's.
+  ackRuns: string[][]
+  spawns: string[][]
+  // Executables that cannot start, as when limpid-core is not on PATH.
+  missing: Set<string>
   // Sockets whose listener the plugin stopped.
   stopped: string[]
   // The QUEUED_ACK_MS sleeps the plugin started, settled by the test.
@@ -34,7 +39,7 @@ type State = {
 }
 
 // Stands in for the engine: listeners whose stdout the test writes, a
-// prompt.submit the test settles, and acknowledger runs that are recorded.
+// prompt.submit the test settles, and `limpid-core ack` runs that are recorded.
 function engine(on: On, state: State) {
   on('command.register', () => ({ value: { command: 'read' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -44,6 +49,8 @@ function engine(on: On, state: State) {
   on('session.model', () => ({ value: 'test-model' }))
   on('env.get', (_, e) => ({ value: e.name === 'XDG_RUNTIME_DIR' ? '/run/test' : e.name === 'OS' ? undefined : '/home/test' }))
   on('process.spawn', async function* (_, e) {
+    state.spawns.push([...e.argv])
+    if (state.missing.has(e.argv[0] ?? '')) throw new Error(`${e.argv[0]}: not found`)
     const socket = e.argv.at(-1) ?? ''
     const lines: string[] = []
     let wake = () => {}
@@ -63,8 +70,9 @@ function engine(on: On, state: State) {
       return { value: { exitCode: 0, stdout: '/tmp/page.html\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (e.argv[1] === 'undeliver') state.undelivers.push([...e.argv])
-    if (e.argv[0] === 'python3' && e.argv[1] === '-c' && e.argv.length >= 6) {
-      state.acks.push({ socket: e.argv[3] ?? '', id: e.argv[4] ?? '', ok: e.argv[5] ?? '', queued: e.argv[6] === 'queued' })
+    if (e.argv[1] === 'ack') {
+      state.ackRuns.push([...e.argv])
+      state.acks.push({ socket: e.argv[2] ?? '', id: e.argv[3] ?? '', ok: e.argv[4] ?? '', queued: e.argv[5] === 'queued' })
     }
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -82,7 +90,7 @@ function engine(on: On, state: State) {
 }
 
 function fresh(): State {
-  return { id: 'first', sent: [], emit: new Map(), submits: [], running: 0, mostRunning: 0, acks: [], stopped: [], sleeps: [], undelivers: [] }
+  return { id: 'first', sent: [], emit: new Map(), submits: [], running: 0, mostRunning: 0, acks: [], ackRuns: [], spawns: [], missing: new Set(), stopped: [], sleeps: [], undelivers: [] }
 }
 
 function pause(ms: number): Promise<void> {
@@ -100,6 +108,84 @@ function frame(id: string, message: string, page?: string): string {
 
 const FIRST = '/run/test/limpid/claude-first.sock'
 const SECOND = '/run/test/limpid/claude-second.sock'
+
+test('should listen and ack through limpid-core on PATH when it is there', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  expect(state.spawns).toEqual([['limpid-core', 'listen', FIRST]])
+
+  state.emit.get(FIRST)!(frame('1', 'accepted'))
+  await until(() => state.submits.length >= 1)
+  state.submits[0]!.done({ text: 'accepted' })
+  await until(() => state.acks.length >= 1)
+  state.emit.get(FIRST)!(frame('2', 'refused'))
+  await until(() => state.submits.length >= 2)
+  state.submits[1]!.done({ drop: 'a hook refused it' })
+  await until(() => state.acks.length >= 2)
+  state.emit.get(FIRST)!(frame('3', 'mid-turn'))
+  await until(() => state.submits.length >= 3 && state.sleeps.length >= 3)
+  state.sleeps[2]!()
+  await until(() => state.acks.length >= 3)
+
+  expect(state.ackRuns).toEqual([
+    ['limpid-core', 'ack', FIRST, '1', '1'],
+    ['limpid-core', 'ack', FIRST, '2', '0'],
+    ['limpid-core', 'ack', FIRST, '3', '1', 'queued'],
+  ])
+  expect(state.spawns.length).toBe(1)
+})
+
+test('should listen and ack through ~/.local/bin when limpid-core is not on PATH', async ($, on) => {
+  const state = fresh()
+  state.missing = new Set(['limpid-core'])
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await until(() => state.emit.has(FIRST))
+  expect(state.spawns).toEqual([
+    ['limpid-core', 'listen', FIRST],
+    ['/home/test/.local/bin/limpid-core', 'listen', FIRST],
+  ])
+
+  // The socket was announced before the fallback started, and still stands.
+  await $.command.run({ command: 'read', args: '' } as never)
+  expect(JSON.parse(state.sent[0] ?? '{}').feedback_sock).toBe(FIRST)
+  expect(state.spawns.length).toBe(2)
+
+  state.emit.get(FIRST)!(frame('1', 'from the installed binary'))
+  await until(() => state.submits.length >= 1)
+  state.submits[0]!.done({ text: 'from the installed binary' })
+  await until(() => state.acks.length >= 1)
+  expect(state.ackRuns).toEqual([['/home/test/.local/bin/limpid-core', 'ack', FIRST, '1', '1']])
+})
+
+test('should try each place once when limpid-core is missing everywhere', async ($, on) => {
+  const state = fresh()
+  state.missing = new Set(['limpid-core', '/home/test/.local/bin/limpid-core'])
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await until(() => state.spawns.length >= 2)
+  await pause(50)
+  expect(state.spawns).toEqual([
+    ['limpid-core', 'listen', FIRST],
+    ['/home/test/.local/bin/limpid-core', 'listen', FIRST],
+  ])
+  expect(state.emit.size).toBe(0)
+})
+
+test('should not start a second listener when the first one is stopped after starting', async ($, on) => {
+  const state = fresh()
+  engine(on, state)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await until(() => state.emit.has(FIRST))
+  await $.session.end({ reason: 'exit', sessionId: 'first' } as never)
+  // The stand-in listener sees the stop only once its pending read wakes.
+  state.emit.get(FIRST)!('')
+  await until(() => state.stopped.length >= 1)
+  await pause(50)
+  expect(state.stopped).toEqual([FIRST])
+  expect(state.spawns).toEqual([['limpid-core', 'listen', FIRST]])
+})
 
 test('should submit frames from two windows one after another, never concurrently', async ($, on) => {
   const state = fresh()
