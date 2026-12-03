@@ -72,6 +72,7 @@ fn agent_sidecar(page: &Path) -> Option<PathBuf> {
 /// page it can open.
 const PLAIN_HTML: &str = "limpid reads Markdown and agent pages; open HTML files in a browser";
 
+/// `limpid bridge serve`: the long-lived local hub plain `ssh` logins forward to.
 fn paths() -> Paths {
     Paths {
         home: limpid_platform::dirs::home(),
@@ -81,16 +82,90 @@ fn paths() -> Paths {
     }
 }
 
+fn bridge(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    let limpid = std::env::current_exe()?;
+    Ok(limpid_bridge::bridge_serve::run(
+        arguments,
+        &limpid,
+        &paths(),
+        limpid_platform::dirs::runtime().map(std::ffi::OsString::from),
+    )?)
+}
+
+/// `limpid recover`: list or print feedback saved here but not on the remote.
+fn recover(arguments: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    let arguments = arguments
+        .iter()
+        .map(|argument| {
+            argument
+                .to_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("argument {argument:?} is not valid text"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let base = paths().cache.ok_or("a cache directory is required")?;
+    let cache = limpid_bridge::bridge_serve::cache_dir(&base)?;
+    print!(
+        "{}",
+        limpid_bridge::bridge_recover::run(&arguments, &cache)?
+    );
+    Ok(())
+}
+
+/// The detached relay `limpid <agent page>` starts on a host with a route.
+fn bridge_relay() -> Result<(), Box<dyn Error>> {
+    let route = limpid_bridge::bridge_relay::route_from_env(
+        std::env::var_os(limpid_bridge::bridge_relay::SOCKET_ENV),
+        std::env::var_os(limpid_bridge::bridge_relay::ROUTE_ENV),
+    )?
+    .ok_or("the bridge relay needs a route in its environment")?;
+    Ok(limpid_bridge::bridge_relay::relay_main(&route)?)
+}
+
+/// Open an agent page through the login's bridge. The page opens on the
+/// machine whose hub the login forwards; there is no local fallback on this host.
+fn open_through_bridge(
+    target: &Target,
+    route: &limpid_bridge::bridge_relay::RouteEnv,
+) -> Result<(), Box<dyn Error>> {
+    let Target::Html {
+        path,
+        sidecar: Some(_),
+    } = target
+    else {
+        return Err(format!(
+            "this login has a bridge to another machine through {}, which opens agent pages \
+             only; {target:?} is not one. Use --out FILE to render it here instead",
+            route.socket.display()
+        )
+        .into());
+    };
+    let page = limpid_bridge::bridge_relay::page_from_agent_files(path, &route.route)?;
+    limpid_bridge::bridge_relay::open_through_relay(
+        &std::env::current_exe()?,
+        route,
+        &page,
+        limpid_bridge::bridge_relay::STATUS_TIMEOUT,
+    )?;
+    Ok(())
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1).peekable();
-    // `limpid setup claude`; a file named `setup` opens as `limpid ./setup`.
-    if args.peek().is_some_and(|arg| arg == "setup") {
-        args.next();
-        if !setup::run(args)? {
-            std::process::exit(1);
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    match arguments.first().and_then(|arg| arg.to_str()) {
+        Some("recover") => return recover(&arguments[1..]),
+        Some("bridge") => return bridge(&arguments[1..]),
+        Some("--bridge-relay") if arguments.len() == 1 => return bridge_relay(),
+        // `limpid setup claude`; a file named `setup` opens as `limpid ./setup`.
+        Some("setup") => {
+            if !setup::run(arguments.into_iter().skip(1))? {
+                std::process::exit(1);
+            }
+            return Ok(());
         }
-        return Ok(());
+        _ => {}
     }
+    let mut args = arguments.into_iter();
     let mut out = None;
     let mut target = None;
     let mut extra_targets = Vec::new();
@@ -115,7 +190,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Some("--light") => scheme = Scheme::Light,
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
                 );
                 return Ok(());
             }
@@ -152,7 +227,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some(target) => target,
         None if out.is_some() => return Err("missing target; use --help for usage".into()),
         // One window that shows the picker and becomes the page chosen.
-        None if !separate => {
+        None if !separate && !bridged()? => {
             return open_picker(
                 scheme,
                 &Pick {
@@ -161,7 +236,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 },
             );
         }
-        // A separate viewer can only open a file: pick it here.
+        // A separate viewer or the bridge can only open a file: pick it here.
         None => match pick_file(scheme, None)? {
             Some(path) => path.into_os_string(),
             None => return Ok(()),
@@ -176,7 +251,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Err("a directory cannot be one of several targets".into());
         }
         let dir = Path::new(&target).canonicalize()?;
-        if !separate {
+        if !separate && !bridged()? {
             return open_picker(
                 scheme,
                 &Pick {
@@ -230,6 +305,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if matches!(classified, Target::Html { sidecar: None, .. }) {
         return Err(PLAIN_HTML.into());
+    }
+    if let Some(route) = limpid_bridge::bridge_relay::route_for_process()? {
+        if several {
+            return Err("only one target can be opened over the bridge".into());
+        }
+        return open_through_bridge(&classified, &route);
     }
     let source_backed =
         generated || source_backed_flag || !matches!(classified, Target::Html { .. });
@@ -327,6 +408,11 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Whether this process opens pages through the bridge to another machine.
+fn bridged() -> Result<bool, Box<dyn Error>> {
+    Ok(limpid_bridge::bridge_relay::route_for_process()?.is_some())
+}
+
 /// `limpid` with no target: ask the native viewer, started if need be, for a
 /// window with the picker over an empty page.
 fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
@@ -343,6 +429,9 @@ fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
 /// before any viewer is started.
 fn open_turn_picker(scheme: Scheme, index: &Path) -> Result<(), Box<dyn Error>> {
     limpid_core::turn_index::TurnIndex::load(index)?;
+    if bridged()? {
+        return Err("--turns cannot open over the bridge to another machine".into());
+    }
     let index = std::path::absolute(index)?;
     let index = index.canonicalize().unwrap_or(index);
     open_picker(
@@ -354,7 +443,7 @@ fn open_turn_picker(scheme: Scheme, index: &Path) -> Result<(), Box<dyn Error>> 
     )
 }
 
-/// The picker in a process of its own, for a separate viewer.
+/// The picker in a process of its own, for a separate viewer or the bridge.
 /// `dir` lists only the files under it (`limpid DIR`).
 fn pick_file(scheme: Scheme, dir: Option<&Path>) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let sibling = std::env::current_exe()?.with_file_name("limpid-view");

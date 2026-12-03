@@ -1206,8 +1206,21 @@ dependencies = [
 name = "limpid"
 version = "0.1.0"
 dependencies = [
+ "limpid-bridge",
  "limpid-core",
  "limpid-platform",
+ "serde_json",
+]
+
+[[package]]
+name = "limpid-bridge"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "libc",
+ "limpid-core",
+ "limpid-platform",
+ "serde",
  "serde_json",
 ]
 
@@ -1218,6 +1231,7 @@ dependencies = [
  "ammonia",
  "blake3",
  "libloading",
+ "limpid-bridge",
  "limpid-platform",
  "mitex",
  "pulldown-cmark",
@@ -1255,6 +1269,7 @@ dependencies = [
  "fontdb 0.23.0",
  "image",
  "libc",
+ "limpid-bridge",
  "limpid-core",
  "limpid-platform",
  "limpid-view",

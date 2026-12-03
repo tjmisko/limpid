@@ -1084,7 +1084,7 @@ impl DocPage {
             self.reload_quietly();
             changed = true;
         }
-        // The agent session accepted the feedback a :wq sent.
+        // The agent session accepted the feedback a remote :wq sent.
         let done = feedback.borrow_mut().take_close();
         if done {
             self.perform(Request::Close(CloseKind::Window));
