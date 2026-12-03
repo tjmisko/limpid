@@ -82,6 +82,7 @@ limpid --turns INDEX               pick a response from a turn index
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
 limpid --out FILE <target>         write a self-contained page, don't open
+limpid setup claude [--check]      connect limpid to Claude Code / say whether it is
 
 limpid-core render FILE.md         render to the cache, print the page path
 limpid-core math FILE.md [--json]  typeset the formulas that are not cached
@@ -93,6 +94,9 @@ limpid-core instructions           the one-line agent instruction (see Questions
 limpid-core feedback <page.html>   saved answers and comments (--json, --session)
 limpid-core send                   reply command: type stdin into $LIMPID_PANE
 limpid-core unsent                 pages whose saved feedback was not delivered
+limpid-core listen SOCKET          wake listener of the Claude Code plugin: print each frame
+limpid-core ack SOCKET ID 0|1 [queued]
+                                   tell that listener what became of frame ID
 ```
 
 Turn specs keep today's grammar: `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, `..`.
@@ -113,6 +117,7 @@ Integrations are thin wrappers. `/read` in Claude Code, pi's `Ctrl-R` and
 | `~/.cache/limpid/assets/<hash>.js` | Shared page scripts and styles | `limpid` |
 | `~/.cache/limpid/math/<hash>.svg`, `.json` | Typeset formulas and their size and baseline | `limpid-core math` |
 | `~/.local/share/limpid/grammars/` | Compiled grammars (`<lang>.so`) and their queries | `limpid-core grammars sync` |
+| `~/.local/share/limpid/integrations/claude-code` | The Claude Code plugin, as `settings.json` names it in `CLAUDE_CODE_PLUGIN_DIRS` | `limpid setup claude` |
 | `$XDG_RUNTIME_DIR/limpid-view-<scheme>.sock` | Handoff socket of the native viewer, one per color scheme | viewer |
 
 ### Settings
@@ -453,7 +458,8 @@ turn the user starts; nothing wakes the agent on its own.
 
 ### Command mode
 
-`q` is unbound. `:` opens a vim-style command line at the bottom of the page:
+`q`, `Ctrl-Q` and `Ctrl-W` quit the way `:q` does. `:` opens a vim-style
+command line at the bottom of the page:
 
 | Command | Action |
 |---|---|
@@ -487,8 +493,10 @@ limpid-view ── connect, one JSON line ──▶ $XDG_RUNTIME_DIR/limpid/<ses
 
 - The integration binds the socket in `session_start` (mode 0600 under a 0700
 directory) and removes it in `session_shutdown`. Claude Code mods have no
-sockets, so its plugin spawns a small Python listener that prints each frame
-and answers `{ok}` only after the print succeeds.
+sockets, so its plugin runs `limpid-core listen SOCKET` as a child. That
+prints each frame with an id, and answers the viewer only after the plugin
+has submitted the prompt and said so with `limpid-core ack SOCKET ID 0|1
+[queued]`. It removes its socket file when it exits.
 - It passes the path as `feedback_sock` in the JSON it already sends to
 `limpid-core`, which records it in `<page>.meta.json`, so the viewer needs no
 global state to find it.
