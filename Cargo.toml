@@ -5,6 +5,8 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "MIT"
+# `Atomic*::try_update`, stable since 1.95.0, is the newest std API in use.
+rust-version = "1.95"
 version = "0.1.0"
 
 [workspace.dependencies]
