@@ -271,6 +271,16 @@ impl Drop for ReplyStderr {
     }
 }
 
+/// `PATH` for a reply command, with the directory of the running program
+/// first. The default command is `limpid-core send`, and an install into a
+/// directory that is not on `PATH` must still find it.
+fn path_with_own_directory() -> Option<std::ffi::OsString> {
+    let program = std::env::current_exe().ok()?;
+    let own = program.parent()?.to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&inherited))).ok()
+}
+
 pub fn deliver_reply(
     command_line: &str,
     message: &str,
@@ -292,6 +302,9 @@ pub fn deliver_reply(
         .env_remove("LIMPID_SOURCE")
         .env_remove("LIMPID_PANE")
         .env("LIMPID_AGENT", agent);
+    if let Some(path) = path_with_own_directory() {
+        command.env("PATH", path);
+    }
     if let Some(value) = session {
         command.env("LIMPID_SESSION", value);
     }
@@ -2124,6 +2137,27 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("7"));
         assert!(message.contains("bad \u{fffd} error"), "{message}");
+    }
+
+    #[test]
+    fn should_put_its_own_directory_first_on_path_when_running_the_reply_command() {
+        let dir = std::env::temp_dir().join(format!("limpid-send-path-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let seen = dir.join("path");
+        let command = format!("cat >/dev/null; printf '%s' \"$PATH\" > {}", seen.display());
+        deliver_reply(&command, "reply", "pi", None, None, None).unwrap();
+        let own = std::env::current_exe().unwrap();
+        let own = own.parent().unwrap();
+        let path = fs::read_to_string(&seen).unwrap();
+        let mut entries = std::env::split_paths(&path);
+        assert_eq!(entries.next().as_deref(), Some(own), "{path}");
+        // What was on PATH before is still there, after it.
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        assert_eq!(
+            entries.collect::<Vec<_>>(),
+            std::env::split_paths(&inherited).collect::<Vec<_>>()
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
