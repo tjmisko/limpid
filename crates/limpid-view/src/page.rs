@@ -4331,7 +4331,11 @@ mod tests {
         );
         page.overlay.finish_with(Picked::Row(1));
         page.poll_overlay();
-        assert_eq!(*opener.0.borrow(), vec![vec!["xdg-open", "/x/b.rs"]]);
+        let system_opener = match goto_file::current_os() {
+            "macos" => "open",
+            _ => "xdg-open",
+        };
+        assert_eq!(*opener.0.borrow(), vec![vec![system_opener, "/x/b.rs"]]);
         assert!(page.take_requests().is_empty(), "the window is not asked");
     }
 

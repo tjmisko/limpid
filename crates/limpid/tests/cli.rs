@@ -21,7 +21,10 @@ fn listen_on(socket: std::path::PathBuf) -> JoinHandle<Option<Handoff>> {
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // An accepted socket inherits non-blocking mode on macOS, which                    // also refuses a timeout once the client has closed.                    let _ = stream.set_nonblocking(false);                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    // An accepted socket inherits non-blocking mode on macOS, which
+                    // also refuses a timeout once the client has closed.
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                     let mut bytes = Vec::new();
                     stream.read_to_end(&mut bytes).unwrap();
                     if !bytes.is_empty() {
@@ -126,9 +129,8 @@ fn pick_frame(runtime: &Path, cwd: &Path, args: &[&str]) -> String {
         // The launcher first connects only to see that the viewer is up.
         loop {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            // macOS refuses a timeout once the client has closed.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut bytes = String::new();
             stream.read_to_string(&mut bytes).unwrap();
             if !bytes.is_empty() {
@@ -154,7 +156,9 @@ fn pick_frame(runtime: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 fn scratch_dir(name: &str) -> std::path::PathBuf {
-    let directory = std::env::temp_dir().join(format!(
+    // Under `/tmp`, not `temp_dir()`: the socket path must stay shorter than
+    // `SUN_LEN`, and the macOS temporary directory alone uses half of it.
+    let directory = Path::new("/tmp").join(format!(
         "limpid-{name}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
@@ -701,9 +705,8 @@ fn isolated_frame(scratch: &Path, scheme: Scheme, args: &[&str]) -> serde_json::
         // The launcher first connects only to see that the viewer is up.
         loop {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            // macOS refuses a timeout once the client has closed.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut bytes = String::new();
             stream.read_to_string(&mut bytes).unwrap();
             if !bytes.is_empty() {

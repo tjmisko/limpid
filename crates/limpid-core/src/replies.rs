@@ -2338,7 +2338,9 @@ mod tests {
 
     impl DeliveryFixture {
         fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir().join(format!(
+            // Under `/tmp`, not `temp_dir()`: a socket path must stay shorter
+            // than `SUN_LEN`, and the macOS temporary directory uses half of it.
+            let directory = Path::new("/tmp").join(format!(
                 "limpid-delivery-{name}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
