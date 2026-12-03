@@ -68,6 +68,12 @@ async function ensureListener($: EngineInterface): Promise<void> {
   const entry: Listener = { stream: first, socket }
   listeners.set(sessionId, entry)
   feedbackSock = socket
+  // Inside herdr-app, Alt-R finds this terminal's session here.
+  const terminal = await $.env.get('HC_TERMINAL_ID')
+  if (terminal) {
+    const record = JSON.stringify({ agent: 'claude', session_id: sessionId })
+    void $.process.run(['sh', '-c', 'mkdir -p "$1" && printf %s "$2" > "$1/$3.session"', 'sh', `${home}/.cache/limpid/herdr`, record, terminal]).catch(() => {})
+  }
   const owner = sessionId
   void (async () => {
     const outcome = await readListener($, first, LIMPID_CORE, socket)

@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Limpid",
+  "focusable": true,
+  "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.md$" }]
+}
