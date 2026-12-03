@@ -110,10 +110,6 @@ the Claude Code plugin adds `/read`; both render the current turn with
 `limpid-core` and then open it with `limpid`, so the window takes focus like
 any other.
 
-To read a response from a Claude Code session on another machine in a local
-window, forward the local hub with one `RemoteForward` line in `~/.ssh/config`
-and log in with plain `ssh`; see [SSH-BRIDGE.md](SSH-BRIDGE.md).
-
 For a Codex session, run `limpid codex` or `limpid codex 0..2`. The core reader
 also has a [Codex integration](integrations/codex/README.md): `$read` in the
 CLI, or the read skill in the app, with `:wq` feedback delivered to the
@@ -177,8 +173,8 @@ line: `:w` saves, `:q` (and `q`, `Ctrl-q`, `Ctrl-w`) closes the window and
 refuses while this page or a hidden one has unsaved changes, `:wq` saves this
 page and closes, and `:q!` closes and discards what is unsaved. Closing sends
 the saved answers of every page in the window; with no live agent session the
-window closes anyway, keeps them on disk for `limpid recover`, and says they
-were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
+window closes anyway, keeps them on disk (`limpid-core unsent` lists them), and
+says they were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
 limpid window. On the `:` line, Up and Down (or `Ctrl-p` / `Ctrl-n`) step
 through earlier commands that start with what you typed, as in Vim; the
 history is shared by every window and kept in

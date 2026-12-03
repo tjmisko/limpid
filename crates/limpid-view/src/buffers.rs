@@ -909,7 +909,7 @@ impl Buffers {
     }
 
     /// Drain and carry out what every buffer asked for. Hidden pages ask too,
-    /// as when a remote send finishes. Returns whether to repaint.
+    /// as when a send finishes. Returns whether to repaint.
     pub fn drain_requests(&mut self, factory: &mut PageFactory) -> bool {
         let mut changed = false;
         loop {

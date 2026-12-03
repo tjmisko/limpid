@@ -13,7 +13,6 @@ pub mod fields;
 mod history;
 pub mod host;
 pub mod native;
-mod remote;
 pub mod review;
 
 use crate::{
@@ -40,11 +39,10 @@ use host::{BeginError, EditorHost, OwnerId, SharedEditor};
 use limpid_core::{
     doc::Block,
     paths::Paths,
-    replies::{self, AgentReplies, CheckedDelivery, RemoteTarget},
+    replies::{self, AgentReplies, CheckedDelivery},
     settings::{EditorMode, Settings},
     transport::Handoff,
 };
-use remote::{PUSH_WAIT, PushReply, PushRequest, request_push};
 use review::Review;
 use std::{
     cell::RefCell,
@@ -55,29 +53,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How often a window polls for the sender's answer to a save.
+/// How often a window polls for the answer to a send.
 const PUSH_POLL_PERIOD: Duration = Duration::from_millis(50);
 
 /// How long typing in a box must stop before its draft is written.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(500);
 
-/// How long a local send waits for the agent's listener. It runs on a worker,
+/// How long a send waits for the agent's listener. It runs on a worker,
 /// so the wait never blocks the window.
 const SEND_WAIT: Duration = Duration::from_secs(10);
 
-/// What a worker thread reports back to the window.
-enum WorkerAnswer {
-    /// The sender's answer to a save of a remote page; `submit` says whether
-    /// the request also asked to submit.
-    Push { submit: bool, reply: PushReply },
-    /// The outcome of sending a local page's feedback to its agent session.
-    Send(Result<CheckedDelivery, String>),
-}
+/// What a worker thread reports back to the window: the outcome of sending
+/// the page's feedback to its agent session.
+type SendAnswer = Result<CheckedDelivery, String>;
 
-/// Saves and sends in flight on worker threads, and their answers.
+/// Sends in flight on worker threads, and their answers.
 struct Pushes {
-    sender: Sender<WorkerAnswer>,
-    receiver: Receiver<WorkerAnswer>,
+    sender: Sender<SendAnswer>,
+    receiver: Receiver<SendAnswer>,
     inflight: usize,
     /// A submission is on its way; a second `:wq` must not start another.
     submitting: bool,
@@ -185,7 +178,6 @@ pub struct Feedback {
     reload: bool,
     focus: Option<Focus>,
     flashes: Vec<String>,
-    remote: Option<RemoteTarget>,
     pushes: Pushes,
     /// Where the delivery log is kept.
     paths: Paths,
@@ -262,7 +254,6 @@ impl Feedback {
         };
         let host = EditorHost::shared_default();
         let owner = host.borrow_mut().register();
-        let remote = replies::remote_target(&handoff).ok().flatten();
         Self {
             options: FeedbackOptions::from_settings(settings),
             settings: settings.clone(),
@@ -283,7 +274,6 @@ impl Feedback {
             reload: false,
             focus: None,
             flashes,
-            remote,
             pushes: {
                 let (sender, receiver) = mpsc::channel();
                 Pushes {
@@ -407,10 +397,10 @@ impl Feedback {
         self.focus.take()
     }
 
-    /// What the status bar shows for as long as it holds: a local send
+    /// What the status bar shows for as long as it holds: a send
     /// waiting for the agent, or a send that reached no agent.
     pub fn notice(&self) -> Option<Notice> {
-        if self.pushes.submitting && self.remote.is_none() {
+        if self.pushes.submitting {
             return Some(Notice {
                 text: "sending…".into(),
                 tone: NoticeTone::Busy,
@@ -767,7 +757,7 @@ impl Feedback {
                 if from_draft
                     && !closing
                     && self.pending.has_unsaved()
-                    && let Err(error) = self.save_locally()
+                    && let Err(error) = self.save()
                 {
                     self.flashes.push(format!("not saved: {error}"));
                 }
@@ -787,7 +777,7 @@ impl Feedback {
                 {
                     self.apply_buffer(&text);
                     if self.pending.has_unsaved()
-                        && let Err(error) = self.save_locally()
+                        && let Err(error) = self.save()
                     {
                         self.flashes.push(format!("not saved: {error}"));
                     }
@@ -902,7 +892,7 @@ impl Feedback {
         if !self.pending.has_unsaved() {
             return false;
         }
-        if let Err(error) = self.save_locally() {
+        if let Err(error) = self.save() {
             self.flashes.push(format!("not saved: {error}"));
         }
         true
@@ -920,7 +910,7 @@ impl Feedback {
         };
         self.apply_buffer(&text);
         if self.pending.has_unsaved()
-            && let Err(error) = self.save_locally()
+            && let Err(error) = self.save()
         {
             self.flashes.push(format!("not saved: {error}"));
         }
@@ -1017,12 +1007,6 @@ impl Feedback {
     // ---- saving and sending ----
 
     fn save(&mut self) -> Result<(), String> {
-        self.save_locally()?;
-        self.push_remote(false);
-        Ok(())
-    }
-
-    fn save_locally(&mut self) -> Result<(), String> {
         let value = self.pending.to_value();
         let file_backed = replies::save_pending(&crate::paths::paths(), &mut self.handoff, &value)
             .map_err(|error| error.to_string())?;
@@ -1036,73 +1020,17 @@ impl Feedback {
         Ok(())
     }
 
-    /// The local copy is saved; ask the sender's launcher to push it to the
-    /// remote page, and to submit it to the agent session when `submit`. The
-    /// wait happens on a worker, never on the event loop. Returns whether a
-    /// request was made.
-    fn push_remote(&mut self, submit: bool) -> bool {
-        let Some(link) = self.remote.clone() else {
-            return false;
-        };
-        let Some(socket) = link.save_sock else {
-            // A send reports this itself, with the page still open.
-            if !submit {
-                self.flashes
-                    .push("Saved locally only: this page has no route to the remote".into());
-            }
-            return false;
-        };
-        let request = PushRequest {
-            instance: link.instance,
-            page_id: link.page_id,
-            submit,
-        };
-        let sender = self.pushes.sender.clone();
-        self.pushes.inflight += 1;
-        self.pushes.submitting |= submit;
-        std::thread::spawn(move || {
-            let reply = request_push(&socket, &request, PUSH_WAIT);
-            let _ = sender.send(WorkerAnswer::Push { submit, reply });
-        });
-        true
-    }
-
     fn drain_pushes(&mut self) -> bool {
         let mut any = false;
         while let Ok(answer) = self.pushes.receiver.try_recv() {
             self.pushes.inflight = self.pushes.inflight.saturating_sub(1);
             any = true;
-            match answer {
-                WorkerAnswer::Push { submit, reply } => self.finish_push(submit, reply),
-                WorkerAnswer::Send(checked) => self.finish_send(checked),
-            }
+            self.finish_send(answer);
         }
         any
     }
 
-    fn finish_push(&mut self, submit: bool, reply: PushReply) {
-        if submit {
-            self.pushes.submitting = false;
-            self.pushes.close |= reply.submitted();
-            if reply.submitted()
-                && let Err(error) = replies::record_delivered(&self.handoff)
-            {
-                self.flashes
-                    .push(format!("could not record the delivery: {error}"));
-            }
-        }
-        let line = if submit && reply.submission.is_none() {
-            format!(
-                "{}; not sent: the launcher did not report a submission",
-                reply.describe()
-            )
-        } else {
-            reply.describe()
-        };
-        self.flashes.push(line);
-    }
-
-    /// The worker's answer to a local send. A delivery closes the page; a
+    /// The worker's answer to a send. A delivery closes the page; a
     /// send that reached no agent leaves it open, saying so until a later
     /// `:wq` gets through. The attempt is already in the delivery log.
     fn finish_send(&mut self, checked: Result<CheckedDelivery, String>) {
@@ -1140,7 +1068,7 @@ impl Feedback {
             .push(format!("Not sent, kept on disk: {error}"));
     }
 
-    /// Whether a save is still on its way to the remote.
+    /// Whether a send is still waiting for its answer.
     pub fn push_in_flight(&self) -> bool {
         self.pushes.inflight > 0
     }
@@ -1148,34 +1076,6 @@ impl Feedback {
     /// Whether the agent session accepted the feedback, so the page is done.
     pub fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.pushes.close) || std::mem::take(&mut self.closed)
-    }
-
-    /// `:wq` on a page opened from another machine: the local copy is saved
-    /// first, and then the launcher saves it on the sender and submits it to
-    /// the page's own agent session. Nothing here reaches a local pane,
-    /// clipboard or listener. The page stays open until the session accepts.
-    fn send_remote(&mut self) -> ActionResult {
-        if self.pushes.submitting {
-            return ActionResult::Pending("already sending to the remote session".into());
-        }
-        let feedback = match replies::has_feedback(&self.handoff) {
-            Ok(feedback) => feedback,
-            Err(error) => return ActionResult::Failed(error.to_string()),
-        };
-        if !feedback {
-            return ActionResult::Nothing("no feedback to send".into());
-        }
-        match replies::feedback_changed(&self.handoff) {
-            Ok(false) => return ActionResult::Done("Already sent".into()),
-            Ok(true) => {}
-            Err(error) => return ActionResult::Failed(error.to_string()),
-        }
-        if !self.push_remote(true) {
-            return ActionResult::Failed(
-                "not sent (saved locally): this page has no route to the remote".into(),
-            );
-        }
-        ActionResult::Pending("Saved locally, sending to the remote session".into())
     }
 
     /// Send the saved feedback to the page's agent session on a worker,
@@ -1202,7 +1102,7 @@ impl Feedback {
         std::thread::spawn(move || {
             let checked =
                 replies::deliver_changed_logged(&paths, &handoff, &title, &command, SEND_WAIT);
-            let _ = sender.send(WorkerAnswer::Send(checked));
+            let _ = sender.send(checked);
         });
         ActionResult::Pending(String::new())
     }
@@ -1596,18 +1496,11 @@ impl Feedback {
     pub fn write(&mut self) -> ActionResult {
         if !self.pending.has_unsaved() {
             if self.has_edits() {
-                return if self.push_remote(false) {
-                    ActionResult::Done("Edits saved locally, saving to the remote".into())
-                } else {
-                    ActionResult::Done("Edits saved".into())
-                };
+                return ActionResult::Done("Edits saved".into());
             }
             return ActionResult::Nothing("nothing to save".into());
         }
         match self.save() {
-            Ok(()) if self.pushes.inflight > 0 => {
-                ActionResult::Done("Saved locally, saving to the remote".into())
-            }
             Ok(()) => ActionResult::Done("Saved".into()),
             Err(error) => ActionResult::Failed(format!("not saved: {error}")),
         }
@@ -1626,10 +1519,10 @@ impl Feedback {
             return ActionResult::Done(String::new());
         }
         if self.closing {
-            let message = match (self.pushes.submitting, self.remote.is_some()) {
-                (true, true) => "already sending to the remote session",
-                (true, false) => "already sending",
-                (false, _) => "already closing",
+            let message = if self.pushes.submitting {
+                "already sending"
+            } else {
+                "already closing"
             };
             return ActionResult::Pending(message.into());
         }
@@ -1646,26 +1539,16 @@ impl Feedback {
     // `notify` is true when no caller waits for the answer (the box was
     // written first), so the page closes when it checks `take_close`.
     fn finish_close(&mut self, notify: bool) -> ActionResult {
-        let result = if self.remote.is_some() {
-            if self.pending.has_unsaved()
-                && let Err(error) = self.save_locally()
-            {
-                self.closing = false;
-                return ActionResult::Failed(format!("not saved: {error}"));
-            }
-            self.send_remote()
+        if self.pending.has_unsaved()
+            && let Err(error) = self.save()
+        {
+            self.closing = false;
+            return ActionResult::Failed(format!("not saved: {error}"));
+        }
+        let result = if self.close_sends {
+            self.send()
         } else {
-            if self.pending.has_unsaved()
-                && let Err(error) = self.save()
-            {
-                self.closing = false;
-                return ActionResult::Failed(format!("not saved: {error}"));
-            }
-            if self.close_sends {
-                self.send()
-            } else {
-                ActionResult::Done("Not sent, kept on disk".into())
-            }
+            ActionResult::Done("Not sent, kept on disk".into())
         };
         match &result {
             ActionResult::Done(_) | ActionResult::Nothing(_) if notify => self.closed = true,
