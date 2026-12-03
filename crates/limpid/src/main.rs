@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+mod setup;
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("limpid: {error}");
@@ -80,7 +82,15 @@ fn paths() -> Paths {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    // `limpid setup claude`; a file named `setup` opens as `limpid ./setup`.
+    if args.peek().is_some_and(|arg| arg == "setup") {
+        args.next();
+        if !setup::run(args)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let mut out = None;
     let mut target = None;
     let mut extra_targets = Vec::new();
@@ -105,7 +115,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Some("--light") => scheme = Scheme::Light,
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
+                    "Usage: limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
                 );
                 return Ok(());
             }
