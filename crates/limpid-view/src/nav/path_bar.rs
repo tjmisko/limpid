@@ -75,6 +75,29 @@ impl PathLabel {
         });
         self
     }
+
+    /// A page imported over the bridge: the file it was made from is on
+    /// another machine and its path is not known here, so the bar names the
+    /// instance and page instead of the local copy.
+    pub fn of_remote(instance: Option<&str>, page_id: Option<&str>) -> Self {
+        match (instance, page_id) {
+            (Some(instance), Some(page_id)) => Self {
+                dir: visible(&format!("remote {instance} \u{b7} ")),
+                name: visible(page_id),
+                about: None,
+            },
+            (None, Some(page_id)) | (Some(page_id), None) => Self {
+                dir: "remote \u{b7} ".to_owned(),
+                name: visible(page_id),
+                about: None,
+            },
+            (None, None) => Self {
+                dir: String::new(),
+                name: "remote page".to_owned(),
+                about: None,
+            },
+        }
+    }
 }
 
 /// Ems of room below which a path after a title is left out.
@@ -203,6 +226,19 @@ mod tests {
         let label = PathLabel::of_file(&path, None);
         assert_eq!(label.dir, "/tmp/\u{fffd}\u{fffd}/");
         assert!(label.name.starts_with("na") && label.name.ends_with("me.md"));
+    }
+
+    #[test]
+    fn should_name_the_instance_and_page_when_the_page_is_remote() {
+        let label = PathLabel::of_remote(Some("box"), Some("p1"));
+        assert_eq!(
+            (label.dir.as_str(), label.name.as_str()),
+            ("remote box \u{b7} ", "p1")
+        );
+        assert_eq!(PathLabel::of_remote(None, None).name, "remote page");
+        assert_eq!(PathLabel::of_remote(None, Some("p1")).name, "p1");
+        let hostile = PathLabel::of_remote(Some("a\nb"), Some("\u{7}"));
+        assert!(!hostile.dir.contains('\n') && !hostile.name.contains('\u{7}'));
     }
 
     fn painted(label: &PathLabel, width: u32, scale: f32, theme: &Theme) -> Vec<u32> {

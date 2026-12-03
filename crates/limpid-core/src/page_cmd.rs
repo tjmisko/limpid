@@ -4,11 +4,15 @@ use limpid_core::{
     replies::{self, CheckedDelivery},
     transport::{Handoff, Scheme},
 };
+use limpid_platform::ipc;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
     error::Error,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const USAGE: &str =
@@ -178,8 +182,105 @@ fn pending_key(item: &Value) -> Option<String> {
     })
 }
 
+const PUSH_WAIT: Duration = Duration::from_secs(30);
+const MAX_PUSH_LINE: u64 = 64 * 1024;
+
+#[derive(Serialize)]
+struct PushRequest {
+    instance: String,
+    page_id: String,
+    submit: bool,
+}
+
+#[derive(Deserialize)]
+struct PushReply {
+    #[serde(default)]
+    revision: Option<u64>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    submission: Option<Submission>,
+}
+
+#[derive(Deserialize)]
+struct Submission {
+    state: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl PushReply {
+    fn submitted(&self) -> bool {
+        self.submission
+            .as_ref()
+            .is_some_and(|submission| submission.state == "submitted")
+    }
+
+    fn describe(&self) -> String {
+        let Some(submission) = &self.submission else {
+            return self
+                .error
+                .clone()
+                .unwrap_or_else(|| "saved locally; the remote did not answer".into());
+        };
+        let detail = submission.error.as_deref().unwrap_or("no reason given");
+        let kept = self
+            .revision
+            .map(|revision| format!("feedback is saved on the remote (revision {revision})"))
+            .unwrap_or_else(|| "feedback is saved locally only".into());
+        match submission.state.as_str() {
+            "submitted" => "Sent to the agent session".into(),
+            "uncertain" => format!(
+                "Possibly sent, not confirmed: {detail}; check the agent session before \
+                 sending again; {kept}"
+            ),
+            _ => format!("Not sent: {detail}; {kept}"),
+        }
+    }
+}
+
+fn request_push(socket: &Path, request: &PushRequest) -> Result<PushReply, String> {
+    let stream =
+        ipc::connect(socket).map_err(|error| format!("could not reach the remote: {error}"))?;
+    let _ = ipc::set_read_timeout(&stream, Some(PUSH_WAIT));
+    let _ = ipc::set_write_timeout(&stream, Some(PUSH_WAIT));
+    let mut writer = &stream;
+    let bytes = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    writer
+        .write_all(&bytes)
+        .and_then(|()| writer.write_all(b"\n"))
+        .map_err(|error| format!("could not ask the remote: {error}"))?;
+    let mut line = Vec::new();
+    BufReader::new(&stream)
+        .take(MAX_PUSH_LINE)
+        .read_until(b'\n', &mut line)
+        .map_err(|error| format!("could not read the remote's answer: {error}"))?;
+    if line.last() != Some(&b'\n') {
+        return Err("the remote did not answer; the local copy is kept".into());
+    }
+    serde_json::from_slice(&line)
+        .map_err(|_| "the remote's answer was malformed; the local copy is kept".into())
+}
+
 fn close(page: &mut Page) -> Result<(), Box<dyn Error>> {
     if !replies::feedback_changed(&page.request)? {
+        return Ok(());
+    }
+    if let Some(remote) = replies::remote_target(&page.request)? {
+        let Some(socket) = remote.save_sock else {
+            return Err("not sent (saved locally): this page has no route to the remote".into());
+        };
+        let request = PushRequest {
+            instance: remote.instance,
+            page_id: remote.page_id,
+            submit: true,
+        };
+        let reply = request_push(&socket, &request)?;
+        if !reply.submitted() {
+            return Err(reply.describe().into());
+        }
+        replies::record_delivered(&page.request)?;
+        println!("{}", reply.describe());
         return Ok(());
     }
     let settings = match page.paths.config_dir() {
@@ -491,7 +592,7 @@ mod tests {
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     fn scratch(name: &str) -> PathBuf {
@@ -678,6 +779,54 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 0);
         stop.store(true, Ordering::SeqCst);
         server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_close_waits_for_the_session_to_accept() {
+        let dir = scratch("close-remote");
+        let socket = dir.join("save.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(request["submit"], true);
+            thread::sleep(Duration::from_millis(200));
+            let mut writer = &stream;
+            writeln!(
+                writer,
+                "{}",
+                json!({
+                    "state": "remote_saved", "revision": 1,
+                    "submission": {"state": "submitted"}
+                })
+            )
+            .unwrap();
+        });
+        let (_, markdown, meta) = page(&dir, "p");
+        std::fs::write(
+            &meta,
+            serde_json::json!({
+                "agent": "pi", "session_id": "s", "turn_spec": "0",
+                "source": null, "title": "Page",
+                "remote": {
+                    "instance": "i1", "page_id": "p1",
+                    "save_sock": socket
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        answer(&markdown);
+        let mut page = Page::open(&markdown).unwrap();
+        let started = Instant::now();
+        close(&mut page).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        server.join().unwrap();
+        let meta: Value = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+        assert!(meta[replies::DELIVERED_HASH].is_string());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

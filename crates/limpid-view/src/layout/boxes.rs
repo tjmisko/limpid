@@ -31,6 +31,8 @@ use tiny_skia::Pixmap;
 pub struct BoxEnv {
     /// Where relative image paths start. `None` means the working directory.
     pub document_dir: Option<PathBuf>,
+    /// The page came over the bridge: no reference may name a local file.
+    pub remote_page: bool,
     /// Images with more pixels than this are not decoded.
     pub max_image_pixels: u64,
     /// Files larger than this are not read.
@@ -47,6 +49,7 @@ impl Default for BoxEnv {
     fn default() -> Self {
         Self {
             document_dir: None,
+            remote_page: false,
             max_image_pixels: 40_000_000,
             max_file_bytes: 64 * 1024 * 1024,
             cache_bytes: 48 * 1024 * 1024,

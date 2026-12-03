@@ -1061,8 +1061,8 @@ pub enum CheckedDelivery {
 /// to `wait` for the listener, then through the reply command when the socket
 /// did not accept it. Records the delivery in the meta when it worked.
 ///
-/// `Err` means nothing was attempted (the feedback could not be read). Safe
-/// to call from a worker thread.
+/// `Err` means nothing was attempted (the feedback could not be read, or the
+/// page is a remote preview). Safe to call from a worker thread.
 pub fn deliver_changed_checked(
     request: &Handoff,
     title: &str,
@@ -1119,7 +1119,7 @@ fn deliver_or_wake_checked(
     command: &str,
     wait: std::time::Duration,
 ) -> Result<DeliveryReport, String> {
-    let meta = page_meta(request).map_err(|error| error.to_string())?;
+    let meta = delivery_meta(request).map_err(|error| error.to_string())?;
     let socket_outcome = meta
         .get("feedback_sock")
         .and_then(serde_json::Value::as_str)
@@ -1171,6 +1171,31 @@ fn socket_failure(outcome: Option<&FeedbackOutcome>) -> Option<&str> {
         | FeedbackOutcome::Refused(reason)
         | FeedbackOutcome::Uncertain(reason) => Some(reason),
     }
+}
+
+/// Where a page's feedback is pushed after it is saved locally: the page was
+/// opened from another machine, and that machine's launcher holds the route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTarget {
+    pub save_sock: Option<PathBuf>,
+    pub instance: String,
+    pub page_id: String,
+}
+
+pub fn remote_target(request: &Handoff) -> Result<Option<RemoteTarget>, Box<dyn Error>> {
+    let meta = page_meta(request)?;
+    let Some(remote) = meta.get("remote").filter(|remote| !remote.is_null()) else {
+        return Ok(None);
+    };
+    let text = |key: &str| remote.get(key).and_then(serde_json::Value::as_str);
+    let (Some(instance), Some(page_id)) = (text("instance"), text("page_id")) else {
+        return Ok(None);
+    };
+    Ok(Some(RemoteTarget {
+        save_sock: text("save_sock").map(PathBuf::from),
+        instance: instance.to_owned(),
+        page_id: page_id.to_owned(),
+    }))
 }
 
 pub fn page_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
@@ -1519,12 +1544,22 @@ fn load_settings(paths: &Paths) -> Result<crate::settings::Settings, Box<dyn Err
     }
 }
 
+/// A page imported over the bridge is a read-only preview until the return
+/// path exists; it must never reach a local pane, clipboard or listener.
+fn delivery_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
+    let meta = page_meta(request)?;
+    if meta.get("remote").is_some_and(|remote| !remote.is_null()) {
+        return Err("remote page preview: submission is unavailable".into());
+    }
+    Ok(meta)
+}
+
 pub fn deliver_or_wake_with(
     request: &Handoff,
     message: &str,
     command: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let meta = page_meta(request)?;
+    let meta = delivery_meta(request)?;
     if let Some(socket) = meta
         .get("feedback_sock")
         .and_then(serde_json::Value::as_str)
@@ -1554,7 +1589,7 @@ pub fn deliver_with_command(
     message: &str,
     command: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let meta = page_meta(request)?;
+    let meta = delivery_meta(request)?;
     let source = request.source.clone().or_else(|| {
         meta.get("source")
             .and_then(serde_json::Value::as_str)
