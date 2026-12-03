@@ -502,7 +502,7 @@ fn write_agent_index(
     index.write(paths)
 }
 
-/// Render from a transcript on disk, for readers outside the agent (herdr).
+/// Render from a transcript on disk, for readers outside the agent.
 /// `-` reads it from stdin.
 fn transcript(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Error>> {
     const USAGE: &str = "usage: limpid-core transcript pi|claude|codex|opencode PATH|- [spec] [--feedback-sock PATH]";
