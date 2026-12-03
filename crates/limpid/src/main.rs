@@ -669,6 +669,7 @@ fn wait_socket(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     /// Through `ps`, which Linux and macOS both have; there is no /proc on macOS.
     fn process_group_of(pid: u32) -> u32 {
         let output = Command::new("ps")
@@ -682,6 +683,7 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_lead_its_own_process_group_when_spawned_detached() {
         let mut child = detached_command("sleep").arg("5").spawn().unwrap();
@@ -731,6 +733,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn should_list_every_target_as_an_absolute_path_in_order() {
         let cwd = std::env::current_dir().unwrap();
