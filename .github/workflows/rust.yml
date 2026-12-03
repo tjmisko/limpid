@@ -1,7 +1,6 @@
 name: Rust
 on:
   push:
-    tags: ['v*']
     branches: ['**']
   pull_request:
 jobs:
@@ -12,8 +11,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo build && cargo test
+      - run: cargo build --workspace
         # No display on the runners: window tests skip themselves.
+      - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   macos:
@@ -23,5 +23,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - run: cargo build --workspace
       - run: cargo test --workspace
       - run: cargo clippy --workspace --all-targets -- -D warnings
