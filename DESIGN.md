@@ -7,9 +7,9 @@ heading. limpid lets you move between those questions, write replies with vim
 keys, comment on any block, and send everything back to the agent in compact
 form.
 
-This document describes the target system. [TASKS.md](TASKS.md) orders the
-work; [MINIMAL.md](MINIMAL.md) explains the native viewer and
-[TASKS-NATIVE.md](TASKS-NATIVE.md) orders its work units.
+This document describes the target system. The planning (TASKS.md,
+MINIMAL.md on the native viewer, TASKS-NATIVE.md) lives in the separate
+limpid-ops repository.
 
 ## Goals
 

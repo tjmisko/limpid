@@ -2,8 +2,8 @@
 
 Open the response of a Claude Code session running on another machine in a
 Limpid window on your desktop, and send your feedback back to that session.
-The design and the staged build are in [SSH-BRIDGE-PLAN.md](SSH-BRIDGE-PLAN.md);
-the manual live-host checks are in [SSH-BRIDGE-RUNBOOK.md](SSH-BRIDGE-RUNBOOK.md).
+The design and the staged build (SSH-BRIDGE-PLAN.md) and the manual live-host
+checks (SSH-BRIDGE-RUNBOOK.md) live in the separate limpid-ops repository.
 
 ## Scope
 
