@@ -17,8 +17,7 @@ pub const ALIGN_MARGIN: f32 = 8.0;
 pub const BLEED_INSET: f32 = 10.0;
 
 /// How far the band and callouts reach past each side of the text column:
-/// to `BLEED_INSET` inside the page edge, as the WebKit page measured from
-/// its padded `<article class="page">`.
+/// to `BLEED_INSET` inside the page edge.
 pub fn band_reach(gutter: f32, scale: f32) -> f32 {
     (gutter - BLEED_INSET * scale).max(0.0)
 }

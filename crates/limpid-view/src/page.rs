@@ -3049,8 +3049,7 @@ mod tests {
         let layout = page.layout().unwrap();
         let rect = layout.blocks[1].rect;
         let tinted = blend(theme.bg, theme.teal, 31).to_owned();
-        // Inset past the rounded corners, where the band may show as it did
-        // on the WebKit page.
+        // Inset past the rounded corners, where the band may show.
         let (left, right) = (
             (layout.column_x + rect.x + 12.0) as usize,
             (layout.column_x + rect.right() - 12.0) as usize,

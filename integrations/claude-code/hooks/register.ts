@@ -17,9 +17,9 @@ const QUEUED_ACK_MS = 6_000
 // after the plugin acknowledges it on a second connection, `{"ack": id, "ok":
 // bool, "queued": bool}`, once `$.prompt.submit` has accepted or refused the
 // prompt, or once the plugin holds it queued behind a running turn. A frame
-// nobody acknowledges within 9 s is dropped without an answer, so the host
+// nobody acknowledges within 9 s is dropped without an answer, so the viewer
 // reports the result as uncertain instead of claiming a prompt that may not
-// exist. A listener whose session is gone fails to connect and the host falls
+// exist. A listener whose session is gone fails to connect and the viewer falls
 // back.
 const LISTENER = `
 import json, os, socket, sys, threading
@@ -220,7 +220,7 @@ async function sessionInput($: EngineInterface): Promise<Record<string, unknown>
 // its own submit settles, with the real verdict, when that happens within
 // QUEUED_ACK_MS. Past that, the plugin has taken the frame and holds it on the
 // chain, so it acknowledges `{"ok":true,"queued":true}` instead of letting the
-// listener's wait run out and the host fall back to typing a duplicate.
+// listener's wait run out and the viewer fall back to typing a duplicate.
 //
 // A queued acknowledgment makes the viewer record the page's feedback as
 // delivered. When that submit later drops or rejects, the plugin runs

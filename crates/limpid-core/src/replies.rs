@@ -2171,7 +2171,7 @@ mod tests {
     #[test]
     fn agent_handoff_saves_fields_and_comments_for_review() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-replies-{}-{:?}",
+            "limpid-core-replies-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2261,7 +2261,7 @@ mod tests {
             sync::{Arc, Mutex},
         };
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-wake-{}-{:?}",
+            "limpid-core-wake-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2605,7 +2605,7 @@ mod tests {
     #[test]
     fn save_pending_merges_agent_replies_and_comments() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-save-agent-{}-{:?}",
+            "limpid-core-save-agent-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2641,7 +2641,7 @@ mod tests {
     #[test]
     fn has_feedback_reports_only_non_empty_text() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-feedback-{}-{:?}",
+            "limpid-core-feedback-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2668,7 +2668,7 @@ mod tests {
     #[test]
     fn save_pending_batches_file_edits_and_refuses_stale() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-save-file-{}-{:?}",
+            "limpid-core-save-file-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2723,7 +2723,7 @@ mod tests {
     #[test]
     fn save_pending_replaces_and_deletes_file_comments() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-edit-comment-{}-{:?}",
+            "limpid-core-edit-comment-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2778,7 +2778,7 @@ mod tests {
     #[test]
     fn file_handoff_restores_edited_reply_and_rejects_stale_source() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-file-reply-{}-{:?}",
+            "limpid-core-file-reply-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
