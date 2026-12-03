@@ -708,15 +708,21 @@ fn should_tell_the_outcomes_apart_when_a_listener_answers_in_each_way() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// The Claude Code listener script, as the plugin embeds it.
-fn claude_listener_source() -> String {
-    let register = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../integrations/claude-code/hooks/register.ts");
-    let source = fs::read_to_string(register).unwrap();
-    let start = source.find("const LISTENER = `").unwrap() + "const LISTENER = `".len();
-    let end = start + source[start..].find("\n`\n").unwrap();
-    // A template literal turns `\\n` into `\n`, which Python reads as a newline.
-    source[start..end].replace("\\\\", "\\")
+/// The `limpid-core` the workspace built, which the Claude Code plugin runs
+/// as its listener (`limpid-core listen SOCKET`). It is in the profile
+/// directory, some levels above this test binary.
+fn limpid_core() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    test.ancestors()
+        .skip(1)
+        .map(|directory| directory.join("limpid-core"))
+        .find(|binary| binary.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "no limpid-core above {}: run `cargo build -p limpid-core` first",
+                test.display()
+            )
+        })
 }
 
 struct Plugin {
@@ -727,11 +733,9 @@ struct Plugin {
 
 impl Plugin {
     fn start(root: &Path) -> Plugin {
-        let script = root.join("listener.py");
-        fs::write(&script, claude_listener_source()).unwrap();
         let socket = root.join("run").join("claude-test.sock");
-        let mut child = Command::new("python3")
-            .arg(&script)
+        let mut child = Command::new(limpid_core())
+            .arg("listen")
             .arg(&socket)
             .stdout(Stdio::piped())
             .spawn()
