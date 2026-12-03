@@ -26,26 +26,101 @@ response as you read it.
 
 ## Install
 
-The default build is the native viewer, the `limpid` command and the helpers.
-It needs a Rust toolchain, Git and a C compiler (for the tree-sitter grammars).
+Limpid runs on macOS and Linux. Paste this line into a terminal and press
+Enter:
 
 ```sh
-./install.sh                   # native viewer, command and helpers
-./install.sh --dry-run         # print what would run, change nothing
+curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
 ```
 
-The script installs the binaries into `${PREFIX:-$HOME/.local}/bin` and
-compiles the configured tree-sitter grammars. Cargo builds never invoke Node
-or npm.
+It downloads the build of limpid for your machine (Mac or Linux, Intel or
+ARM), puts its three programs (`limpid`, `limpid-core` and `limpid-view`) in
+`~/.local/bin`, and connects limpid to Claude Code. You do not need Rust or
+any other developer tools for this.
+
+### Use it
+
+1. Quit Claude Code and start it again, so it picks up the new `/read`
+   command.
+2. After Claude answers, type `/read`. The answer opens in a limpid window.
+3. In the window:
+
+| Key | What it does |
+|---|---|
+| `j` / `k` (or the Down / Up arrows) | move to the next / previous block |
+| `c` | write a comment on the block you are on. `Esc` closes the box and keeps what you typed |
+| `:wq` then Enter | save your comments, send them back to Claude and close the window |
+| `q`, or `:q` then Enter | close the window. It refuses while you have unsaved comments; `:q!` closes and discards them |
+| `?` | list every key |
+
+The rest of this README covers the other keys and settings.
+
+### If something goes wrong
+
+The installer stops at the first step that fails, says which step it was, and
+prints a link for reporting it. You can also open an issue at
+<https://github.com/tjmisko/limpid/issues>.
+
+If the install finished but your terminal says `limpid: command not found`,
+`~/.local/bin` is not on your `PATH`. Add it in your shell's startup file and
+open a new terminal.
+
+To see whether limpid is connected to Claude Code, run
+`limpid setup claude --check`. It reports the state and changes nothing.
+`limpid setup claude` connects it again.
+
+### Build from source
+
+You need a Rust toolchain (`cargo`), `git`, and a C and C++ compiler (`cc`
+and `c++`: the Xcode Command Line Tools on macOS, your distribution's build
+tools on Linux). Then, in a copy of this repository:
+
+```sh
+./install.sh                   # build and install the three programs
+./install.sh --dry-run         # print what would run, change nothing
+limpid setup claude            # connect limpid to Claude Code
+```
+
+The script installs the binaries into `${PREFIX:-$HOME/.local}/bin` and then
+runs `limpid-core grammars sync`, which downloads and compiles the configured
+tree-sitter grammars; that step is what needs `git` and the compiler. Cargo
+builds never invoke Node or npm.
 
 ### Runtime requirements
 
-| Needed | For |
+| | macOS | Linux |
+|---|---|---|
+| Processor | Apple silicon or Intel | x86_64 or arm64 |
+| System libraries | nothing to install | glibc 2.35 or newer for the prebuilt programs (Ubuntu 22.04, Debian 12, Fedora 36 and later). On an older glibc, or on musl (Alpine), build from source |
+| Display | nothing to install | a Wayland or X11 session |
+| Clipboard tool | nothing to install (`pbcopy` and `pbpaste` come with macOS) | `wl-clipboard` on Wayland; `xclip` or `xsel` on X11 |
+
+The clipboard tool is what copying from a page uses. On Linux, limpid looks
+for `wl-copy` first in a Wayland session, then `xclip`, then `xsel` when
+`DISPLAY` is set; `[clipboard]` in the config file names a different command.
+
+macOS support is new. Every change is built and tested on Apple silicon. The
+Intel build is cross-compiled on Apple silicon and its tests are not run.
+macOS has also had much less day-to-day use than Linux, so expect rougher
+edges there and please report them.
+
+Windows is not supported.
+
+Everything below is optional on both platforms:
+
+| Optional | Why you might want it |
 |---|---|
-| Wayland or X11 session | the window |
-| `codex`, `wezterm`, or a clipboard tool | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
-| a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS needs nothing. `[clipboard]` names another |
-| a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | optional: better math typesetting. `math.backend = "auto"` tries them in that order and falls back to the built-in MathJax, so math works with none installed |
+| `nvim` | only if you would rather write replies in Neovim (`editor.mode = "nvim"`). The default is the text box built into limpid, which needs nothing |
+| a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | nicer math typesetting. `math.backend = "auto"` tries TeX, then typst, then the MathJax that is built into limpid, so math works with none installed |
+| `git` and a C and C++ compiler | only for syntax highlighting beyond the eight languages built in (Bash, C#, JavaScript, JSON, PowerShell, Python, TOML and TypeScript). `limpid-core grammars sync` downloads and compiles the grammars listed under `[highlight]`. Code in a language with no grammar shows as plain text |
+
+Claude Code is the integration the installer sets up. Codex and pi
+integrations exist too, but you set them up by hand: see
+[integrations/codex/README.md](integrations/codex/README.md) for Codex and
+the extension in [integrations/pi](integrations/pi) for pi. With Codex, the
+default reply command hands your comments to the `codex` command; for a page
+that did not come from an agent, it types them into the WezTerm pane that
+opened the page, or copies them to the clipboard when there is none.
 
 ## Open a page
 
