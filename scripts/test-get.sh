@@ -533,7 +533,8 @@ test_unreadable_archive() {
   check "exit status 1" status_is 1
   check "names the unpack step" failed_at "unpack the release"
   check "says what was expected" contains "$case_err" "Expected: a readable .tar.gz archive"
-  check "shows what tar said" contains "$case_err" "Found:    tar: "
+  # BSD tar reports on the "Found:" line itself; GNU tar leads with gzip's line.
+  check "shows what tar said" contains "$case_err" "tar: "
   check "prefix not created" absent "$sandbox/prefix"
   check "temporary folder cleaned up" empty_dir "$case_tmp"
 }
