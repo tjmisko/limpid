@@ -3,13 +3,12 @@
 limpid is for reading what agents write, quickly, and answering from the
 keyboard. It opens agent responses and markdown files as clean pages in a
 lightweight window. Agents list what they need from you under a `## Questions`
-heading. limpid lets you move between those questions, write replies with vim
-keys, comment on any block, and send everything back to the agent in compact
-form.
+heading. limpid lets you move between those questions, write replies in a
+built-in text box, comment on any block, and send everything back to the agent
+in compact form. It runs on macOS and Linux.
 
-This document describes the target system. The planning (TASKS.md,
-MINIMAL.md on the native viewer, TASKS-NATIVE.md) lives in the separate
-limpid-ops repository.
+The planning (TASKS.md, MINIMAL.md on the native viewer, TASKS-NATIVE.md)
+lives in the separate limpid-ops repository.
 
 ## Goals
 
@@ -17,9 +16,9 @@ limpid-ops repository.
   from command to visible window for a 2,000-line file. Cold start under
   0.3 s (htmlview today: about 0.4 s).
 - **Small.** One Rust workspace and one native viewer process shared by all
-  windows. No Python, Node or npm at runtime or build time. Heavy features
-  (math, the editor) run as helper processes that are not resident while
-  unused.
+  windows. No Python, Node or npm at runtime or build time. Math typesetting
+  runs as a helper process that is not resident while unused, and so does
+  Neovim when it is chosen as the editor.
 - **Driven from the keyboard.** Every action has a key. The mouse is optional.
 - **Transparent to agents.** Agents write ordinary markdown. Nothing limpid
   asks of them looks odd in a terminal.
@@ -29,9 +28,9 @@ limpid-ops repository.
 ## Non-goals
 
 - Being a browser. The native viewer lays out limpid's own document model
-  (see [MINIMAL.md](MINIMAL.md)); it does not run HTML, CSS or JavaScript.
-  An `.html` file that is not an agent page is refused, and a Mermaid fence
-  shows its source.
+  (`limpid_core::doc`); it does not run HTML, CSS or JavaScript. An `.html`
+  file that is not an agent page is refused.
+- Drawing diagrams. A Mermaid fence shows its source.
 - Remote URLs for markdown and general browsing.
 - Editing documents beyond comments.
 
@@ -52,18 +51,20 @@ limpid <file.md | page.html | ->      small binary, does not link winit
 limpid-view
  winit + softbuffer, own layout
  one process, many windows
- embedded nvim for replies
+ built-in text box for replies and comments (Neovim optional)
    │  child process, never blocking the UI
    └─▶ limpid-core math FILE        typeset formulas → ~/.cache/limpid/math
 ```
 
-One Cargo workspace. The crates in the diagram:
+One Cargo workspace of four crates. `limpid-platform` is not in the diagram:
+the other three link it.
 
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `limpid-core` | lib + bin | Settings; reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; rendering pages to HTML; highlighting and the grammar catalog; the math helper; finding question fields; reply storage and formatting; agent instructions; `send`. No GUI toolkit. |
 | `limpid` | bin | The command you type. Starts the viewer when its socket is absent, and hands it the page. |
-| `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the embedded Neovim for replies and comments, delivery, file watching and the helper processes. |
+| `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the text box for replies and comments (built in, or an embedded Neovim), delivery, file watching and the math helper process. |
+| `limpid-platform` | lib | What differs between macOS and Linux: the home, config, cache, data and runtime directories, the local sockets, private files, detached child processes and the clipboard commands. No GUI toolkit. |
 
 `limpid` must not link a GUI toolkit. The dynamic linker maps every linked
 library at startup, so keeping winit out of `limpid` keeps the handoff path to
@@ -75,6 +76,9 @@ a few milliseconds.
 limpid notes.md                    open in the native viewer
 limpid page.html                   an agent page: open its Markdown (other HTML is refused)
 limpid -                           read markdown from stdin
+limpid                             pick a recent page
+limpid DIR                         pick a page under DIR
+limpid --turns INDEX               pick a response from a turn index
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
 limpid --out FILE <target>         write a self-contained page, don't open
@@ -88,6 +92,7 @@ limpid-core grammars sync | list   install the configured grammars / show catalo
 limpid-core instructions           the one-line agent instruction (see Questions)
 limpid-core feedback <page.html>   saved answers and comments (--json, --session)
 limpid-core send                   reply command: type stdin into $LIMPID_PANE
+limpid-core unsent                 pages whose saved feedback was not delivered
 ```
 
 Turn specs keep today's grammar: `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, `..`.
@@ -152,10 +157,21 @@ zoom = "remember"              # "remember" reopens each file at its own last zo
 
 [view.keys]                    # remaps by action name: next_block = "n"
 
+[clipboard]                    # empty detects the platform's tool
+copy = ""
+paste = ""
+
 [editor]
-command = "nvim"
-init = "user"                  # user | clean
-idle_seconds = 300
+mode = "native"                # native: the built-in text box | nvim: an embedded Neovim
+command = "nvim"               # nvim mode: the binary
+init = "user"                  # nvim mode: user | clean
+idle_seconds = 300             # nvim mode: stop the idle process after this long
+
+[feedback]
+# export_hook = "wl-copy"      # run after :export, with the message on stdin
+
+[events]
+sockets = []                   # paths that get window lifecycle events (EVENTS.md)
 
 [math]
 backend = "auto"               # auto | latex | typst | mathjax | none
@@ -169,11 +185,12 @@ Unknown keys are an error with the key's name, so typos don't fail silently.
 ## Rendering
 
 This section describes the HTML pages that `limpid-core` emits for `--out`
-and for agent pages' `.html` files. The native viewer parses the same
-Markdown into the shared `Doc` model (`limpid_core::doc`) and lays that out
-itself: tables, code, quotes and question fields as described here, but math
-as cached SVG pictures, drawn from the helper's output, instead of MathML, and
-a Mermaid fence as its source.
+and for agent pages' `.html` files. limpid itself never shows them: they are
+for a browser. The native viewer parses the same Markdown into the shared
+`Doc` model (`limpid_core::doc`) and lays that out itself: tables, code,
+quotes and question fields as described here, but math as cached SVG
+pictures, drawn from the helper's output, instead of MathML, and a Mermaid
+fence as its source.
 
 The parser is `pulldown-cmark` with tables, task lists, strikethrough,
 footnotes, YAML front matter and math enabled.
@@ -284,20 +301,28 @@ Code blocks carry a hover copy button.
 | `gg` / `G` | First / last block |
 | `zt` / `zz` / `zb` | Put the focused block at the top / center / bottom |
 | `1`–`9` | On a focused question: pick that option |
-| `Enter` or `i` | Open the reply editor on the focused question (CodeMirror, vim mode, starts in insert) |
-| `c` | Open the comment editor on the focused block, or reopen the focused comment for editing |
+| `Enter` or `i` | Open the reply box on the focused question |
+| `c` | Open the comment box on the focused block, or reopen the focused comment for editing |
 | `x` | Delete the focused comment |
-| `Esc` then `:w`, or `Ctrl-Enter` | Save the reply and close the editor |
-| `:q` | Close the editor without saving |
+| `Esc` (in a box) | Close the box and keep its text |
+| `Ctrl-s` (in a box) | Save without closing |
 | `S` | Show the composed reply message for review |
 | `Ctrl-Enter` (in review) | Send the reply |
 | `t` or `F1` | Toggle the rail |
 | `F8` | Toggle the path bar (`toggle_path_bar`) |
 | `gf` | Open the file named in the focused block or visual selection (picker when several) |
 
+The box is a plain text box by default (`editor.mode = "native"`): typing
+inserts, `Enter` starts a line, the arrow keys move (with `Shift` they select,
+with `Ctrl` they move by word), `Ctrl-a` selects everything, and `Ctrl-z` /
+`Ctrl-Shift-z` undo and redo. Its text is saved half a second after the last
+key and when the window loses focus. With `editor.mode = "nvim"` the box is an
+embedded Neovim instead: `:w` saves, `:q` cancels, and `:wq` or `Ctrl-Enter`
+saves and closes.
+
 Key ownership is one explicit state, shown in the status line: the page, an
-editor box (every key is Neovim's), the `:` command line, or the `/` search
-line (see MINIMAL.md, "Key routing"). Every page key can be remapped under
+editor box (every key is the box's), the `:` command line, or the `/` search
+line. Every page key can be remapped under
 `[view.keys]`; `limpid-view`'s `nav::Action` names the actions and their
 defaults match the table above. `h` / `l` scroll a focused table or code block,
 `v` / `y` / `Y` select and copy to the system clipboard (`Y` and `:copy` lead
@@ -534,17 +559,21 @@ source: nothing renders diagrams.
 
 ## Dependencies
 
-- **Runtime:** a Wayland or X11 session, `nvim`, a clipboard tool
-  (`wl-copy`, `xclip` or `xsel`; none on macOS, or `[clipboard]`
-  commands), and `wezterm` for `send`.
+- **Runtime:** macOS, or Linux with a Wayland or X11 session. On Linux a
+  clipboard tool (`wl-copy`, `xclip` or `xsel`, or `[clipboard]` commands);
+  macOS needs none. `wezterm` for `send` to type into a pane. `nvim` only
+  with `editor.mode = "nvim"`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
-  `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`. Every
-  new crate needs a reason written in its PR.
-- **Vendored JavaScript:** `mermaid.min.js`, and a CodeMirror 6 bundle with
-  `@replit/codemirror-vim`. Each is built once outside the normal build and
-  committed, with its version, licenses and rebuild steps in
-  `vendor/README.md`. Building limpid never needs npm.
+  `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`; in
+  the viewer `winit`, `softbuffer`, `cosmic-text`, `tiny-skia`, `resvg` and
+  `image`. Every new crate needs a reason written in its PR.
+- **Vendored JavaScript:** `mathjax.min.js`, which the math helper runs when
+  no TeX or typst is installed, and, for the HTML pages only,
+  `mermaid.min.js` and a CodeMirror 6 bundle with `@replit/codemirror-vim`.
+  Each is built once outside the normal build and committed, with its
+  version, licenses and rebuild steps in `vendor/README.md`. Building limpid
+  never needs npm.
 
 ## Testing
 
@@ -570,7 +599,7 @@ source: nothing renders diagrams.
 - **Viewer:** layout and navigation are tested without a display on the
   layout and through PNG snapshots (`limpid-view --snapshot WxH --out FILE.png`).
   Window tests are display-gated, set `LIMPID_WINDOW_CLASS=limpid-test`, and
-  cover the handoff socket, the close request and routing from `limpid`.
+  cover the handoff socket and the close request.
 - **Benchmarks:** `bench/` holds the measurement scripts from
   `~/.cache/htmlview-bench/`, adapted for limpid. Each phase that touches the
   hot path reports cold start, warm start and private memory for 1, 2 and 3

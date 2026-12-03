@@ -18,7 +18,7 @@ also a snappy markdown reader.
 ## Use Case
 * You want to use coding agents from a harness in the terminal, but sometimes you
 want a nicer reading environment for long agent responses that include tables, 
-codeblocks, latex, and diagrams.
+codeblocks, and latex.
 * You want to navigate agent responses quickly using a keyboard-first, vim-inspired
 workflow.
 * Leave comments to steer the agent and ask questions *in situ* in the agent's 
@@ -43,7 +43,6 @@ or npm.
 | Needed | For |
 |---|---|
 | Wayland or X11 session | the window |
-| `nvim` | reply and comment editing; `editor.command` names another binary |
 | `codex`, `wezterm`, or a clipboard tool | the default reply helper queues Codex feedback, types into a known terminal pane for other pages, or copies to the clipboard |
 | a clipboard tool | copying: `wl-clipboard` on Wayland, `xclip` or `xsel` on X11; macOS needs nothing. `[clipboard]` names another |
 | a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | optional: better math typesetting. `math.backend = "auto"` tries them in that order and falls back to the built-in MathJax, so math works with none installed |
@@ -121,8 +120,7 @@ transcript data as JSON on stdin. Each prints a cached page path that can be
 passed to `limpid`, and writes the Markdown it rendered from beside it as
 `<page>.md`.
 
-Turn specs include `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, and `..`. Ranges are
-limited to ten turns.
+Turn specs include `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, and `..`.
 
 In Claude Code, `0` is the latest nonempty assistant response and `1` is the
 previous one. Each visible assistant message counts, including progress text
@@ -142,9 +140,8 @@ choose an option and `Enter` or `i` edits a reply. `c` comments on the focused
 block, or reopens a focused comment for editing, and `x` deletes it; `c` on a
 question is an answer to it.
 
-`e` opens the focused block's Markdown in the embedded editor for rewriting.
-Inside that editor, `:w`, `:wq` or `Ctrl-Enter` replaces the block in its
-Markdown file and returns to the page; `:q!` cancels. List items retain their
+`e` opens the focused block's Markdown in the same box for rewriting. Saving
+there replaces the block in its Markdown file. List items retain their
 markers and indentation. On an agent page or standard-input page, this edits
 the local cached Markdown. Saved replacements are flagged `EDITED` and kept
 as edits in the feedback sidecar. Review (`S`), export and submission include
@@ -153,20 +150,26 @@ replies or comments. Consecutive revisions of the same block are combined;
 remaining edits are presented in save order. The edit history survives reopening.
 The binding can be remapped with `edit_block` under `[view.keys]`.
 
-Replies and comments are written in your own Neovim, embedded in the box
-(`editor.init = "user"` loads your config, `"clean"` loads limpid's small
-one). Inside a box, `:w` saves, `:q` cancels, and `Ctrl-Enter` saves directly.
-`Ctrl-V` and `Ctrl-Shift-V` paste from the system clipboard in normal, insert,
-visual and command-line modes, using Neovim's clipboard provider (`wl-paste`
-on Wayland, `xclip` on X11). Clipboard images are saved in a private temporary
-file and pasted as a Markdown link; the file survives closing the editor.
+Replies and comments are written in a text box built into the page. Typing
+inserts text and `Enter` starts a new line. The arrow keys move the cursor;
+with `Shift` they select and with `Ctrl` they move by word. `Ctrl-a` selects
+everything, `Ctrl-z` and `Ctrl-Shift-z` undo and redo, and the mouse places
+the cursor. `Ctrl-s` saves, and `Esc` closes the box and keeps what you typed.
+The text is also saved half a second after you stop typing and when the
+window loses focus. The box grows with the text, including wrapped lines, up
+to the viewport limit.
 `S` opens the composed message for review;
 `Ctrl-Enter` there runs the configured reply command.
 
-Multiple windows can keep editors open at the same time. Each active editor
-has its own Neovim process, reused after the box closes. The box grows with
-the text, including wrapped lines, up to the viewport limit; longer text
-scrolls inside the editor.
+To write in your own Neovim instead, set `editor.mode = "nvim"`. The box then
+embeds `nvim` (`editor.init = "user"` loads your config, `"clean"` loads
+limpid's small one): `:w` saves, `:q` cancels, and `:wq` or `Ctrl-Enter` saves
+and closes. `Ctrl-V` and `Ctrl-Shift-V` paste from the system clipboard in
+normal, insert, visual and command-line modes, using Neovim's clipboard
+provider (`wl-paste` on Wayland, `xclip` on X11). Clipboard images are saved
+in a private temporary file and pasted as a Markdown link; the file survives
+closing the editor. Each window with a box open has its own Neovim process,
+reused after the box closes.
 
 Edits stay on the page until you save. `:` on the page opens limpid's command
 line: `:w` saves, `:q` (and `q`, `Ctrl-q`, `Ctrl-w`) closes the window and
@@ -301,9 +304,10 @@ zoom = "remember"            # "remember" reopens each file at its own last zoom
 [view.keys]                  # optional remaps, e.g. next_block = "n", half_page_down = "ctrl+f"
 
 [editor]
-command = "nvim"             # binary; may be a path
-init = "user"                # user | clean
-idle_seconds = 300           # stop the idle nvim after this long with no box open
+mode = "native"              # native: the built-in text box | nvim: an embedded Neovim
+command = "nvim"             # nvim mode: binary; may be a path
+init = "user"                # nvim mode: user | clean
+idle_seconds = 300           # nvim mode: stop the idle nvim after this long with no box open
 
 [math]
 backend = "auto"             # auto | latex | typst | mathjax | none
@@ -330,13 +334,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The Rust workspace is in `crates/`: `limpid-core` (parsing, the document
-model, math, replies), `limpid-view` (the native viewer) and `limpid` (the
-command). Tests that
+model, math, replies), `limpid-view` (the native viewer), `limpid` (the
+command) and `limpid-platform` (directories, sockets and the clipboard on
+macOS and Linux). Tests that
 open a window set `LIMPID_WINDOW_CLASS=limpid-test`, so a compositor rule can
 keep them off your desktop, and skip themselves without a display.
 `limpid-view --snapshot WxH --out FILE.png FILE.md` paints a page to a PNG
 without a display. `catalog.toml` pins grammar sources, and `vendor/` holds the
-MathJax, Mermaid and CodeMirror bundles, with license notices. The only JavaScript left is the thin pi and Claude Code integration
+MathJax bundle the math helper falls back to, and the Mermaid and CodeMirror
+bundles that only the cached HTML pages refer to, with license notices. The only JavaScript left is the thin pi and Claude Code integration
 wrappers, which run inside those agents and shell out to the binaries.
 
 ## License
