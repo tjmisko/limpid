@@ -83,6 +83,8 @@ limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
 limpid --out FILE <target>         write a self-contained page, don't open
 limpid setup claude [--check]      connect limpid to Claude Code / say whether it is
+limpid setup codex [--check]       the same for Codex
+limpid setup pi [--check]          the same for pi
 
 limpid-core render FILE.md         render to the cache, print the page path
 limpid-core math FILE.md [--json]  typeset the formulas that are not cached
@@ -118,6 +120,8 @@ Integrations are thin wrappers. `/read` in Claude Code, pi's `Ctrl-R` and
 | `~/.cache/limpid/math/<hash>.svg`, `.json` | Typeset formulas and their size and baseline | `limpid-core math` |
 | `~/.local/share/limpid/grammars/` | Compiled grammars (`<lang>.so`) and their queries | `limpid-core grammars sync` |
 | `~/.local/share/limpid/integrations/claude-code` | The Claude Code plugin, as `settings.json` names it in `CLAUDE_CODE_PLUGIN_DIRS` | `limpid setup claude` |
+| `~/.codex/hooks.json`, `~/.codex/skills/read/SKILL.md` | The Codex handler that runs `limpid-core codex-hook`, and the `read` skill | `limpid setup codex` |
+| `~/.pi/agent/extensions/limpid-read.ts` | The pi extension | `limpid setup pi` |
 | `$XDG_RUNTIME_DIR/limpid-view-<scheme>.sock` | Handoff socket of the native viewer, one per color scheme | viewer |
 
 ### Settings

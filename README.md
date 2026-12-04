@@ -35,8 +35,8 @@ curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
 
 It downloads the build of limpid for your machine (Mac or Linux, Intel or
 ARM), puts its three programs (`limpid`, `limpid-core` and `limpid-view`) in
-`~/.local/bin`, and connects limpid to Claude Code. You do not need Rust or
-any other developer tools for this.
+`~/.local/bin`, and connects limpid to Claude Code, and to Codex and pi when
+you have them. You do not need Rust or any other developer tools for this.
 
 ### Use it
 
@@ -67,7 +67,8 @@ open a new terminal.
 
 To see whether limpid is connected to Claude Code, run
 `limpid setup claude --check`. It reports the state and changes nothing.
-`limpid setup claude` connects it again.
+`limpid setup claude` connects it again. Codex and pi work the same way:
+`limpid setup codex` and `limpid setup pi`.
 
 ### Build from source
 
@@ -79,6 +80,8 @@ tools on Linux). Then, in a copy of this repository:
 ./install.sh                   # build and install the three programs
 ./install.sh --dry-run         # print what would run, change nothing
 limpid setup claude            # connect limpid to Claude Code
+limpid setup codex             # ... to Codex
+limpid setup pi                # ... to pi
 ```
 
 The script installs the binaries into `${PREFIX:-$HOME/.local}/bin` and then
@@ -118,10 +121,10 @@ Everything below is optional on every platform:
 | a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | nicer math typesetting. `math.backend = "auto"` tries TeX, then typst, then the MathJax that is built into limpid, so math works with none installed |
 | `git` and a C and C++ compiler | only for syntax highlighting beyond the eight languages built in (Bash, C#, JavaScript, JSON, PowerShell, Python, TOML and TypeScript). `limpid-core grammars sync` downloads and compiles the grammars listed under `[highlight]`. Code in a language with no grammar shows as plain text |
 
-Claude Code is the integration the installer sets up. Codex and pi
-integrations exist too, but you set them up by hand: see
-[integrations/codex/README.md](integrations/codex/README.md) for Codex and
-the extension in [integrations/pi](integrations/pi) for pi. With Codex, the
+The installer connects limpid to Claude Code, and to Codex and pi when it
+finds them. `limpid setup codex` and `limpid setup pi` do the same later; see
+[integrations/codex/README.md](integrations/codex/README.md) for what Codex
+then needs from you. With Codex, the
 default reply command hands your comments to the `codex` command; for a page
 that did not come from an agent, it types them into the WezTerm pane that
 opened the page, or copies them to the clipboard when there is none.
@@ -195,8 +198,8 @@ For a Codex session, run `limpid codex` or `limpid codex 0..2`. The core reader
 also has a [Codex integration](integrations/codex/README.md): `$read` in the
 CLI, or the read skill in the app, with `:wq` feedback delivered to the
 originating thread. Plain-text `limpid-read` also works with the hook.
-Install it with `python3 integrations/codex/install.py` after updating
-`limpid-core`, then review the handler in Codex's `/hooks` interface.
+Install it with `limpid setup codex`, then review the handler in Codex's
+`/hooks` interface. `limpid setup pi` installs the pi extension.
 The core reader also accepts `limpid-core claude [spec]` and `limpid-core pi [spec]`, with their
 transcript data as JSON on stdin. Each prints a cached page path that can be
 passed to `limpid`, and writes the Markdown it rendered from beside it as
