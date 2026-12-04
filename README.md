@@ -107,11 +107,7 @@ Intel build is cross-compiled on Apple silicon and its tests are not run.
 macOS has also had much less day-to-day use than Linux, so expect rougher
 edges there and please report them.
 
-On Windows (x86_64), download `limpid-windows-x86_64.zip` from the
-[releases page](https://github.com/tjmisko/limpid/releases), keep its three
-programs in one folder and run `limpid.exe` from a terminal. The one-line
-installer and `limpid setup` do not cover Windows, and it needs no clipboard
-tool.
+Windows is not supported yet.
 
 Everything below is optional on every platform:
 
