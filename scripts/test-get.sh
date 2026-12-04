@@ -323,6 +323,8 @@ test_dry_run() {
   check "says where it would install" contains "$case_out" "into $sandbox/prefix/bin"
   check "says it would sync grammars" contains "$case_out" "Would run $sandbox/prefix/bin/limpid-core grammars sync"
   check "says it would set up Claude Code" contains "$case_out" "Would run $sandbox/prefix/bin/limpid setup claude"
+  check "does not mention Codex, which is absent" lacks "$case_out" "setup codex"
+  check "does not mention pi, which is absent" lacks "$case_out" "setup pi"
   check "says nothing was installed" contains "$case_out" "Dry run: nothing was installed"
 }
 
@@ -433,12 +435,62 @@ test_setup_runs_with_claude_on_path() {
   check "ran limpid setup claude" contains "$case_log" "limpid setup claude"
 }
 
+test_setup_runs_for_codex_and_pi() {
+  mkdir "$case_home/.codex" "$case_home/.pi"
+  run_get PREFIX="$sandbox/prefix" --
+  check "exit status 0" status_is 0
+  check "ran limpid setup codex" contains "$case_log" "limpid setup codex"
+  check "ran limpid setup pi" contains "$case_log" "limpid setup pi"
+  check "did not run limpid setup claude" lacks "$case_log" "setup claude"
+  check "says it is connecting Codex" contains "$case_out" "Connecting limpid to Codex"
+  check "says it is connecting pi" contains "$case_out" "Connecting limpid to pi"
+  check "codex folder untouched" empty_dir "$case_home/.codex"
+  check "pi folder untouched" empty_dir "$case_home/.pi"
+}
+
+test_setup_runs_with_codex_home_and_pi_dir() {
+  mkdir "$sandbox/codex home" "$sandbox/pi dir"
+  run_get PREFIX="$sandbox/prefix" CODEX_HOME="$sandbox/codex home" \
+    PI_CODING_AGENT_DIR="$sandbox/pi dir" --
+  check "exit status 0" status_is 0
+  check "ran limpid setup codex" contains "$case_log" "limpid setup codex"
+  check "ran limpid setup pi" contains "$case_log" "limpid setup pi"
+}
+
+test_dry_run_lists_codex_and_pi() {
+  mkdir "$case_home/.codex" "$case_home/.pi"
+  local before
+  before="$(snapshot)"
+  run_get PREFIX="$sandbox/prefix" -- --dry-run
+  check "exit status 0" status_is 0
+  check "sandbox unchanged" [ "$before" = "$(snapshot)" ]
+  check "says it would set up Codex" contains "$case_out" "Would run $sandbox/prefix/bin/limpid setup codex"
+  check "says it would set up pi" contains "$case_out" "Would run $sandbox/prefix/bin/limpid setup pi"
+  run_get PREFIX="$sandbox/prefix" -- --dry-run --no-setup
+  check "leaves Codex out with --no-setup" lacks "$case_out" "setup codex"
+  check "leaves pi out with --no-setup" lacks "$case_out" "setup pi"
+}
+
+test_other_setup_declined() {
+  mkdir "$case_home/.codex"
+  run_get PREFIX="$sandbox/prefix" FAKE_LIMPID_EXIT=1 --
+  check "exit status 0" status_is 0
+  check "three executables installed" three_installed "$sandbox/prefix/bin"
+  check "says it is installed but not connected" contains "$case_err" \
+    "limpid is installed, but it is not connected to Codex yet."
+  check "says how to try again" contains "$case_err" "$sandbox/prefix/bin/limpid setup codex"
+  check "no failure reported" lacks "$case_err" "The step that failed"
+  check "no issue link" lacks "$case_err" "issues/new"
+}
+
 test_no_setup_flag() {
-  mkdir "$case_home/.claude"
+  mkdir "$case_home/.claude" "$case_home/.codex" "$case_home/.pi"
   run_get PREFIX="$sandbox/prefix" -- --no-setup
   check "exit status 0" status_is 0
   check "three executables installed" three_installed "$sandbox/prefix/bin"
   check "did not run limpid setup claude" lacks "$case_log" "setup claude"
+  check "did not run limpid setup codex" lacks "$case_log" "setup codex"
+  check "did not run limpid setup pi" lacks "$case_log" "setup pi"
   check "says it was skipped" contains "$case_out" "--no-setup"
 }
 
@@ -446,6 +498,8 @@ test_setup_skipped_without_claude() {
   run_get PREFIX="$sandbox/prefix" --
   check "exit status 0" status_is 0
   check "did not run limpid setup claude" lacks "$case_log" "setup claude"
+  check "did not run limpid setup codex" lacks "$case_log" "setup codex"
+  check "did not run limpid setup pi" lacks "$case_log" "setup pi"
   check "says Claude Code was not found" contains "$case_out" "Claude Code was not found"
   check "tells how to register later" contains "$case_out" "limpid setup claude"
 }
@@ -785,7 +839,11 @@ run_all() {
   run_test "should keep the home directory out of the issue link when the failure mentions it" test_issue_link_has_no_home
   run_test "should run limpid setup claude when ~/.claude exists" test_setup_runs_with_claude_dir
   run_test "should run limpid setup claude when claude is on PATH" test_setup_runs_with_claude_on_path
-  run_test "should not run limpid setup claude when --no-setup is given" test_no_setup_flag
+  run_test "should run limpid setup codex and pi when their folders exist" test_setup_runs_for_codex_and_pi
+  run_test "should run limpid setup codex and pi when CODEX_HOME and PI_CODING_AGENT_DIR name folders" test_setup_runs_with_codex_home_and_pi_dir
+  run_test "should list the Codex and pi setup when --dry-run finds them" test_dry_run_lists_codex_and_pi
+  run_test "should finish with exit 0 and no issue link when limpid setup codex declines" test_other_setup_declined
+  run_test "should not run any setup when --no-setup is given" test_no_setup_flag
   run_test "should not run limpid setup claude when Claude Code is absent" test_setup_skipped_without_claude
   run_test "should finish with exit 0 and no issue link when limpid setup claude declines" test_setup_declined
   run_test "should run limpid setup claude when CLAUDE_CONFIG_DIR names a folder" test_setup_runs_with_claude_config_dir

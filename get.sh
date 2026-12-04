@@ -23,7 +23,7 @@ Install limpid: the binaries limpid, limpid-core and limpid-view.
 
 Options:
   --dry-run    print what would happen, change nothing
-  --no-setup   do not register the Claude Code plugin
+  --no-setup   do not connect limpid to Claude Code, Codex or pi
   --help       show this help
 
 Environment:
@@ -353,6 +353,16 @@ claude_code_present() {
     command -v claude >/dev/null 2>&1
 }
 
+codex_present() {
+  [ -d "${CODEX_HOME:-$home_dir/.codex}" ] || [ -d "$home_dir/.codex" ] ||
+    command -v codex >/dev/null 2>&1
+}
+
+pi_present() {
+  [ -d "${PI_CODING_AGENT_DIR:-$home_dir/.pi}" ] || [ -d "$home_dir/.pi" ] ||
+    command -v pi >/dev/null 2>&1
+}
+
 fetch_and_verify() {
   step="download the release"
   command -v curl >/dev/null 2>&1 ||
@@ -497,6 +507,27 @@ setup_claude() {
   say "Claude Code plugin registered"
 }
 
+# setup_other AGENT NAME: connect limpid to Codex or pi when it is installed.
+# Says nothing about an agent that is not: Claude Code is the one the next
+# steps are written for.
+setup_other() {
+  step="connect limpid to $2"
+  [ "$run_setup" = 1 ] || return 0
+  "$1_present" || return 0
+  say "Connecting limpid to $2 (limpid setup $1)"
+  setup_output=$("$bin_dir/limpid" setup "$1" 2>&1)
+  setup_status=$?
+  if [ -n "$setup_output" ]; then
+    printf '%s\n' "$setup_output" | sed 's/^/  /'
+  fi
+  # As for Claude Code: a refusal has said what to do, and is not a failure.
+  if [ "$setup_status" -ne 0 ]; then
+    warn ""
+    warn "limpid is installed, but it is not connected to $2 yet."
+    warn "Follow the message above, or fix what it names and run: $bin_dir/limpid setup $1"
+  fi
+}
+
 # Print the line to add when bin_dir is not on PATH.
 path_hint() {
   case ":${PATH:-}:" in
@@ -562,6 +593,12 @@ dry_run_report() {
     say "Would run $bin_dir/limpid setup claude"
   else
     say "Would skip limpid setup claude (Claude Code was not found)"
+  fi
+  if [ "$run_setup" = 1 ] && codex_present; then
+    say "Would run $bin_dir/limpid setup codex"
+  fi
+  if [ "$run_setup" = 1 ] && pi_present; then
+    say "Would run $bin_dir/limpid setup pi"
   fi
   case ":${PATH:-}:" in
     *":$bin_dir:"*) ;;
@@ -654,6 +691,8 @@ main() {
   check_binaries_start
   sync_grammars
   setup_claude
+  setup_other codex Codex
+  setup_other pi pi
   path_hint
   next_steps
 }
