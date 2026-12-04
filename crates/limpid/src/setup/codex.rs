@@ -92,7 +92,7 @@ impl Places {
             return None;
         }
         Some(format!(
-            "{} is another skill named read, so limpid changed nothing. Move it away and run this again",
+            "{} is another skill named read, shadowing limpid. Limpid will not work whie shadowed.",
             self.skill.display()
         ))
     }
