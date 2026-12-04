@@ -15,11 +15,12 @@ ignored. Nothing is sent on Windows.
 ## Format
 
 All integers are little-endian. One datagram is at most 2048 bytes (the macOS
-default send buffer).
+default send buffer). This is the reader wire format specified by
+[Switchboard](https://github.com/tjmisko/switchboard/blob/main/docs/readers.md).
 
 | offset | size | field |
 |-------:|-----:|-------|
-| 0  | 4 | magic `b"LMPD"` |
+| 0  | 4 | magic `b"SBRD"` |
 | 4  | 1 | version = 1 |
 | 5  | 1 | kind (below) |
 | 6  | 2 | flags = 0 (receivers ignore unknown bits) |

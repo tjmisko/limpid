@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const MAGIC: [u8; 4] = *b"LMPD";
+pub const MAGIC: [u8; 4] = *b"SBRD";
 pub const VERSION: u8 = 1;
 pub const MAX_DATAGRAM: usize = 2048;
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
@@ -484,7 +484,7 @@ mod tests {
     fn should_lay_out_the_header_as_documented_when_encoding() {
         let bytes = encode(&event(Kind::Focus));
         assert_eq!(bytes.len(), 24);
-        assert_eq!(&bytes[..4], b"LMPD");
+        assert_eq!(&bytes[..4], b"SBRD");
         assert_eq!(bytes[4], 1);
         assert_eq!(bytes[5], 3);
         assert_eq!(&bytes[6..8], &[0, 0]);
