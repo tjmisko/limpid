@@ -1,38 +1,31 @@
 # limpid design
 
-limpid is for reading what agents write, quickly, and answering from the
-keyboard. It opens agent responses and markdown files as clean pages in a
-lightweight window. Agents list what they need from you under a `## Questions`
-heading. limpid lets you move between those questions, write replies in a
-built-in text box, comment on any block, and send everything back to the agent
-in compact form. It runs on macOS and Linux.
+limpid is for reading and responding to agent-written text from
+the keyboard. It opens agent responses and markdown files as clean
+pages in a lightweight window and allows you to comment inline on
+blocks of agent text and send your feedback back in compact form
+to the at a keystroke. 
 
-The planning (TASKS.md, MINIMAL.md on the native viewer, TASKS-NATIVE.md)
-lives in the separate limpid-ops repository.
 
-## Goals
+## Guiding Priniciples
 
-- **Fast to first readable text.** With a viewer already running, under 150 ms
+- **Fast to readable text.** With a viewer already running, under 150 ms
   from command to visible window for a 2,000-line file. Cold start under
-  0.3 s (htmlview today: about 0.4 s).
+  0.3 s. 
 - **Small.** One Rust workspace and one native viewer process shared by all
   windows. No Python, Node or npm at runtime or build time. Math typesetting
   runs as a helper process that is not resident while unused, and so does
   Neovim when it is chosen as the editor.
-- **Driven from the keyboard.** Every action has a key. The mouse is optional.
+- **Driven from the keyboard.** Every action has a key. The mouse is optional
+but still well-supported.
 - **Transparent to agents.** Agents write ordinary markdown. Nothing limpid
   asks of them looks odd in a terminal.
-- **Read-only except comments.** limpid never edits content. It writes only
-  replies and comments.
 
 ## Non-goals
 
-- Being a browser. The native viewer lays out limpid's own document model
-  (`limpid_core::doc`); it does not run HTML, CSS or JavaScript. An `.html`
-  file that is not an agent page is refused.
-- Drawing diagrams. A Mermaid fence shows its source.
+- Limpid is not a web browser. The native viewer lays out limpid's
+  own document model (`limpid_core::doc`).
 - Remote URLs for markdown and general browsing.
-- Editing documents beyond comments.
 
 ## Architecture
 
