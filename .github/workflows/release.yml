@@ -1,0 +1,194 @@
+name: Release
+
+# A `v*` tag builds the three binaries for four targets, tests them where the
+# runner can execute them, and attaches `limpid-<target>.tar.gz`, the Windows
+# zip and `SHA256SUMS` to the GitHub release of that tag.
+#
+# Running it by hand (workflow_dispatch) does everything except the release:
+# the tarballs and SHA256SUMS are left as workflow artifacts.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Strip in the linker step, the same way on every target.
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            test: true
+          # Built on the Apple silicon runner: the cc crate passes -arch for
+          # the C in tree-sitter and rquickjs-sys. Not the runner's own
+          # architecture, so its tests are the aarch64 job's.
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            test: false
+          # Ubuntu 22.04 for its older glibc (2.35). No apt packages: winit
+          # and softbuffer open the Wayland and X11 libraries at run time.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            test: true
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            test: true
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      # No display on the runners: window tests skip themselves.
+      - name: Test
+        if: matrix.test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: >
+          cargo build --release --locked --target "$TARGET"
+          -p limpid -p limpid-core -p limpid-view
+
+      - name: Package
+        shell: bash
+        env:
+          DIST: dist
+          # Keep macOS tar from adding AppleDouble `._` entries.
+          COPYFILE_DISABLE: '1'
+        run: |
+          set -euo pipefail
+          archive="$DIST/limpid-$TARGET.tar.gz"
+          mkdir -p "$DIST"
+          tar -czf "$archive" -C "target/$TARGET/release" limpid limpid-core limpid-view
+          listing="$(tar -tzf "$archive" | LC_ALL=C sort | tr '\n' ' ')"
+          if [ "$listing" != "limpid limpid-core limpid-view " ]; then
+            echo "unexpected archive contents: $listing" >&2
+            exit 1
+          fi
+          tar -tvzf "$archive"
+          file "target/$TARGET/release/limpid" "target/$TARGET/release/limpid-core" "target/$TARGET/release/limpid-view"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: limpid-${{ matrix.target }}
+          path: dist/limpid-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          # Already gzip: do not compress again.
+          compression-level: 0
+
+  # Cross-built with mingw, statically linked to its C runtime. Not run here:
+  # the Windows job of the Rust workflow tests every push.
+  windows:
+    name: build windows zip
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+
+      - run: scripts/dist-windows
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: limpid-windows-x86_64
+          path: dist/limpid-windows-x86_64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  checksums:
+    name: checksums
+    needs: [build, windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: limpid-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            test -f "limpid-$target.tar.gz" || { echo "missing limpid-$target.tar.gz" >&2; exit 1; }
+          done
+          test -f limpid-windows-x86_64.zip || { echo "missing limpid-windows-x86_64.zip" >&2; exit 1; }
+          sha256sum limpid-*.tar.gz limpid-windows-x86_64.zip > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 5
+          sha256sum --check SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: release
+    # Only a pushed tag publishes. A manual run stops at the artifacts, even
+    # when it is started from a tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows, checksums]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          assets=(
+            limpid-aarch64-apple-darwin.tar.gz
+            limpid-x86_64-apple-darwin.tar.gz
+            limpid-x86_64-unknown-linux-gnu.tar.gz
+            limpid-aarch64-unknown-linux-gnu.tar.gz
+            limpid-windows-x86_64.zip
+            SHA256SUMS
+          )
+          # A release drafted by hand for this tag gets the files; otherwise
+          # the release is created here.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            exit 0
+          fi
+          flags=(--verify-tag --title "$TAG" --generate-notes)
+          # v0.1.0-rc1 and the like must not become `releases/latest`.
+          case "$TAG" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$TAG" "${assets[@]}" "${flags[@]}"

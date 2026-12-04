@@ -271,6 +271,16 @@ impl Drop for ReplyStderr {
     }
 }
 
+/// `PATH` for a reply command, with the directory of the running program
+/// first. The default command is `limpid-core send`, and an install into a
+/// directory that is not on `PATH` must still find it.
+fn path_with_own_directory() -> Option<std::ffi::OsString> {
+    let program = std::env::current_exe().ok()?;
+    let own = program.parent()?.to_path_buf();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&inherited))).ok()
+}
+
 pub fn deliver_reply(
     command_line: &str,
     message: &str,
@@ -292,6 +302,9 @@ pub fn deliver_reply(
         .env_remove("LIMPID_SOURCE")
         .env_remove("LIMPID_PANE")
         .env("LIMPID_AGENT", agent);
+    if let Some(path) = path_with_own_directory() {
+        command.env("PATH", path);
+    }
     if let Some(value) = session {
         command.env("LIMPID_SESSION", value);
     }
@@ -1611,7 +1624,10 @@ mod tests {
             crate::page_meta::file_url(Path::new("/my notes/[draft] (1).md")),
             "file:///my%20notes/%5Bdraft%5D%20%281%29.md"
         );
-        assert_eq!(crate::page_meta::file_url(Path::new("/café.md")), "file:///caf%C3%A9.md");
+        assert_eq!(
+            crate::page_meta::file_url(Path::new("/café.md")),
+            "file:///caf%C3%A9.md"
+        );
     }
 
     #[test]
@@ -2164,6 +2180,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn should_put_its_own_directory_first_on_path_when_running_the_reply_command() {
+        let dir = std::env::temp_dir().join(format!("limpid-send-path-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let seen = dir.join("path");
+        let command = format!("cat >/dev/null; printf '%s' \"$PATH\" > {}", seen.display());
+        deliver_reply(&command, "reply", "pi", None, None, None).unwrap();
+        let own = std::env::current_exe().unwrap();
+        let own = own.parent().unwrap();
+        let path = fs::read_to_string(&seen).unwrap();
+        let mut entries = std::env::split_paths(&path);
+        assert_eq!(entries.next().as_deref(), Some(own), "{path}");
+        // What was on PATH before is still there, after it.
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        assert_eq!(
+            entries.collect::<Vec<_>>(),
+            std::env::split_paths(&inherited).collect::<Vec<_>>()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stderr_guard_removes_private_file_on_early_return() {
         use std::os::unix::fs::PermissionsExt;
         let mut path = PathBuf::new();
@@ -2208,7 +2246,7 @@ mod tests {
     #[test]
     fn agent_handoff_saves_fields_and_comments_for_review() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-replies-{}-{:?}",
+            "limpid-core-replies-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2299,7 +2337,7 @@ mod tests {
             sync::{Arc, Mutex},
         };
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-wake-{}-{:?}",
+            "limpid-core-wake-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2378,7 +2416,9 @@ mod tests {
     #[cfg(unix)]
     impl DeliveryFixture {
         fn new(name: &str) -> Self {
-            let directory = std::env::temp_dir().join(format!(
+            // Under `/tmp`, not `temp_dir()`: a socket path must stay shorter
+            // than `SUN_LEN`, and the macOS temporary directory uses half of it.
+            let directory = Path::new("/tmp").join(format!(
                 "limpid-delivery-{name}-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
@@ -2651,7 +2691,7 @@ mod tests {
     #[test]
     fn save_pending_merges_agent_replies_and_comments() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-save-agent-{}-{:?}",
+            "limpid-core-save-agent-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2687,7 +2727,7 @@ mod tests {
     #[test]
     fn has_feedback_reports_only_non_empty_text() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-feedback-{}-{:?}",
+            "limpid-core-feedback-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2714,7 +2754,7 @@ mod tests {
     #[test]
     fn save_pending_batches_file_edits_and_refuses_stale() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-save-file-{}-{:?}",
+            "limpid-core-save-file-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2769,7 +2809,7 @@ mod tests {
     #[test]
     fn save_pending_replaces_and_deletes_file_comments() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-edit-comment-{}-{:?}",
+            "limpid-core-edit-comment-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -2824,7 +2864,7 @@ mod tests {
     #[test]
     fn file_handoff_restores_edited_reply_and_rejects_stale_source() {
         let directory = std::env::temp_dir().join(format!(
-            "limpid-host-file-reply-{}-{:?}",
+            "limpid-core-file-reply-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

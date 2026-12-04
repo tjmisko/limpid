@@ -346,7 +346,7 @@ impl Readers {
     /// Answer `request` on a thread, or `None` when too many are running.
     fn start(&self, request: PathRequest, lister: Arc<dyn Lister>) -> Option<Receiver<Found>> {
         self.running
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
                 (running < self.limit).then_some(running + 1)
             })
             .ok()?;

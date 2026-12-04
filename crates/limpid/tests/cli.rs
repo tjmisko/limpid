@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use limpid_core::transport::{Handoff, Scheme, socket_path, view_socket_path};
+use limpid_core::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
     io::{Read, Write},
@@ -10,10 +10,6 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-
-fn receive_handoff(runtime: &Path, scheme: Scheme) -> JoinHandle<Option<Handoff>> {
-    listen_on(socket_path(runtime, scheme))
-}
 
 fn receive_view_handoff(runtime: &Path, scheme: Scheme) -> JoinHandle<Option<Handoff>> {
     listen_on(view_socket_path(runtime, scheme))
@@ -27,7 +23,10 @@ fn listen_on(socket: std::path::PathBuf) -> JoinHandle<Option<Handoff>> {
         while Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // An accepted socket inherits non-blocking mode on macOS, which                    // also refuses a timeout once the client has closed.                    let _ = stream.set_nonblocking(false);                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    // An accepted socket inherits non-blocking mode on macOS, which
+                    // also refuses a timeout once the client has closed.
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
                     let mut bytes = Vec::new();
                     stream.read_to_end(&mut bytes).unwrap();
                     if !bytes.is_empty() {
@@ -132,9 +131,8 @@ fn pick_frame(runtime: &Path, cwd: &Path, args: &[&str]) -> String {
         // The launcher first connects only to see that the viewer is up.
         loop {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            // macOS refuses a timeout once the client has closed.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut bytes = String::new();
             stream.read_to_string(&mut bytes).unwrap();
             if !bytes.is_empty() {
@@ -160,7 +158,9 @@ fn pick_frame(runtime: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 fn scratch_dir(name: &str) -> std::path::PathBuf {
-    let directory = std::env::temp_dir().join(format!(
+    // Under `/tmp`, not `temp_dir()`: the socket path must stay shorter than
+    // `SUN_LEN`, and the macOS temporary directory alone uses half of it.
+    let directory = Path::new("/tmp").join(format!(
         "limpid-{name}-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
@@ -259,48 +259,6 @@ fn should_refuse_several_targets_with_out() {
 }
 
 #[test]
-fn markdown_open_with_the_host_forced_renders_html_and_uses_the_host_socket() {
-    let directory = std::path::Path::new("/tmp")
-        .canonicalize()
-        .unwrap()
-        .join(format!(
-            "limpid-forced-host-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("notes.md");
-    fs::write(
-        &source,
-        "# Notes\n\n## Questions\n\n1. Which?\n   - SQLite\n",
-    )
-    .unwrap();
-    let receiver = receive_handoff(&directory, Scheme::Dark);
-    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .args(["--viewer", "host"])
-        .arg(&source)
-        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
-        .env(limpid_platform::dirs::CACHE_HOME, &directory)
-        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let request = receiver.join().unwrap().expect("no handoff received");
-    assert!(request.path.starts_with(&directory));
-    assert!(
-        fs::read_to_string(&request.path)
-            .unwrap()
-            .contains("class=\"question-field\"")
-    );
-    assert_eq!(request.source, Some(source.canonicalize().unwrap()));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
 fn agent_page_with_a_markdown_sidecar_opens_the_sidecar_in_the_view() {
     let directory = std::path::Path::new("/tmp")
         .canonicalize()
@@ -376,75 +334,86 @@ fn standard_input_opens_as_cached_markdown_in_the_view() {
 }
 
 #[test]
-fn unknown_viewer_names_are_rejected() {
+fn should_reject_the_viewer_flag_when_there_is_only_one_viewer() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .args(["--viewer", "gtk", "x.md"])
+        .args(["--viewer", "view", "x.md"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown viewer"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown option: --viewer"));
 }
 
 #[test]
-fn forcing_the_view_on_plain_html_fails_before_starting_anything() {
-    let directory = std::path::Path::new("/tmp")
-        .canonicalize()
-        .unwrap()
-        .join(format!("limpid-view-html-{}", std::process::id()));
-    fs::create_dir_all(&directory).unwrap();
-    let page = directory.join("page.html");
-    fs::write(&page, "<p>x</p>").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .args(["--viewer", "view"])
-        .arg(&page)
-        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
-        .output()
-        .unwrap();
+fn should_refuse_plain_html_and_point_at_a_browser_when_it_has_no_markdown_beside_it() {
+    for name in ["page.html", "page.htm", "PAGE.HTML"] {
+        let directory = scratch_dir("plain-html");
+        let page = directory.join(name);
+        fs::write(&page, "<!doctype html><p>x</p>").unwrap();
+        // Markdown beside it without a meta file is an export, not an agent page.
+        fs::write(page.with_extension("md"), "# x\n").unwrap();
+        for flags in [&[][..], &["--source-backed"], &["--separate"]] {
+            let output = run_limpid_isolated(
+                &directory,
+                &directory,
+                &[flags, &[page.to_str().unwrap()]].concat(),
+            );
+            assert_eq!(output.status.code(), Some(1), "{name} {flags:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                "limpid: limpid reads Markdown and agent pages; open HTML files in a browser\n",
+                "{name} {flags:?}"
+            );
+        }
+        assert!(
+            !view_socket_path(&directory, Scheme::Dark).exists(),
+            "no viewer is started for {name}"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn should_refuse_plain_html_when_it_is_one_of_several_targets() {
+    let directory = scratch_dir("plain-html-several");
+    fs::write(directory.join("page.html"), "<p>x</p>").unwrap();
+    fs::write(directory.join("a.md"), "# A\n").unwrap();
+    let output = run_limpid_isolated(&directory, &directory, &["page.html", "a.md"]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no Markdown"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("open HTML files in a browser"), "{stderr}");
     fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
-fn html_source_backed_is_explicit() {
-    for (suffix, flag, expected) in [("default", false, false), ("flagged", true, true)] {
-        let directory = std::path::Path::new("/tmp")
-            .canonicalize()
-            .unwrap()
-            .join(format!(
-                "limpid-html-{suffix}-{}-{:?}",
-                std::process::id(),
-                std::thread::current().id()
-            ));
-        fs::create_dir_all(&directory).unwrap();
-        let page = directory.join("page.html");
-        fs::write(
-            &page,
-            "<!doctype html><html><body><p>Text</p></body></html>",
-        )
+fn should_ignore_a_leftover_viewer_variable_when_opening_markdown() {
+    // Under /tmp: a socket path has to fit in SUN_LEN, and macOS's own
+    // temporary directory is too deep for that.
+    let directory = std::path::Path::new("/tmp")
+        .canonicalize()
+        .unwrap()
+        .join(format!("limpid-leftover-viewer-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("a.md");
+    fs::write(&source, "# A\n").unwrap();
+    let receiver = receive_view_handoff(&directory, Scheme::Dark);
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
+        .arg(&source)
+        .env("LIMPID_VIEWER", "host")
+        .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
+        .env(limpid_platform::dirs::CACHE_HOME, &directory)
+        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
+        .stdin(Stdio::null())
+        .output()
         .unwrap();
-        let receiver = receive_handoff(&directory, Scheme::Dark);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_limpid"));
-        if flag {
-            command.arg("--source-backed");
-        }
-        let output = command
-            .arg("--dark")
-            .arg(&page)
-            .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
-            .env(limpid_platform::dirs::CACHE_HOME, &directory)
-            .env(limpid_platform::dirs::CONFIG_HOME, &directory)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let request = receiver.join().unwrap().expect("no handoff received");
-        assert_eq!(request.source_backed, expected);
-        fs::remove_dir_all(directory).unwrap();
-    }
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let request = receiver.join().unwrap().expect("no handoff received");
+    assert_eq!(request.path, source.canonicalize().unwrap());
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -614,10 +583,6 @@ fn opening_markdown_starts_the_view_and_its_socket_when_a_display_exists() {
     );
     let socket = view_socket_path(&runtime, Scheme::Dark);
     assert!(socket.exists(), "the view should be listening");
-    assert!(
-        !socket_path(&runtime, Scheme::Dark).exists(),
-        "the host must not have been started"
-    );
     // Test-only close request: accepted because the class is set.
     let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
     stream.write_all(b"{\"close\":true}\n").unwrap();
@@ -630,63 +595,6 @@ fn opening_markdown_starts_the_view_and_its_socket_when_a_display_exists() {
         "the view should exit and remove its socket"
     );
     let _ = fs::remove_dir_all(runtime);
-}
-
-#[test]
-fn should_print_help_when_the_environment_viewer_is_bogus() {
-    let help = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .arg("--help")
-        .env("LIMPID_VIEWER", "bogus")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: limpid"));
-}
-
-#[test]
-fn should_export_when_the_environment_viewer_is_bogus() {
-    let directory = std::path::Path::new("/tmp")
-        .canonicalize()
-        .unwrap()
-        .join(format!("limpid-bogus-out-{}", std::process::id()));
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("a.md");
-    let out = directory.join("a.html");
-    fs::write(&source, "# Title\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .arg("--out")
-        .arg(&out)
-        .arg(&source)
-        .env("LIMPID_VIEWER", "bogus")
-        .env(limpid_platform::dirs::CONFIG_HOME, &directory)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(fs::read_to_string(&out).unwrap().contains("Title"));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn should_reject_a_bogus_environment_viewer_when_a_viewer_is_needed() {
-    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .arg("x.md")
-        .env("LIMPID_VIEWER", "bogus")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("LIMPID_VIEWER"), "{stderr}");
-}
-
-#[test]
-fn should_let_the_viewer_flag_win_when_the_environment_viewer_is_bogus() {
-    let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .args(["--viewer", "view", "/nonexistent/x.md"])
-        .env("LIMPID_VIEWER", "bogus")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stderr.contains("LIMPID_VIEWER"), "{stderr}");
 }
 
 #[test]
@@ -799,9 +707,8 @@ fn isolated_frame(scratch: &Path, scheme: Scheme, args: &[&str]) -> serde_json::
         // The launcher first connects only to see that the viewer is up.
         loop {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
+            // macOS refuses a timeout once the client has closed.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut bytes = String::new();
             stream.read_to_string(&mut bytes).unwrap();
             if !bytes.is_empty() {

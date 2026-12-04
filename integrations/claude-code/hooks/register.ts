@@ -13,181 +13,23 @@ const TIMEOUT_MS = 30_000
 // stays under the viewer's 10 s send wait.
 const QUEUED_ACK_MS = 6_000
 
-// Binds the wake socket. Each frame is printed with an id and answered only
-// after the plugin acknowledges it on a second connection, `{"ack": id, "ok":
-// bool, "queued": bool}`, once `$.prompt.submit` has accepted or refused the
+// `limpid-core listen SOCKET` binds the wake socket. Each frame is printed with
+// an id and answered only after the plugin acknowledges it on a second
+// connection, `{"ack": id, "ok": bool, "queued": bool}` (`limpid-core ack
+// SOCKET ID 0|1 [queued]`), once `$.prompt.submit` has accepted or refused the
 // prompt, or once the plugin holds it queued behind a running turn. A frame
-// nobody acknowledges within 9 s is dropped without an answer, so the host
+// nobody acknowledges within 9 s is dropped without an answer, so the viewer
 // reports the result as uncertain instead of claiming a prompt that may not
-// exist. A listener whose session is gone fails to connect and the host falls
+// exist. A listener whose session is gone fails to connect and the viewer falls
 // back.
-const LISTENER = `
-import json, os, socket, sys, threading
-path = sys.argv[1]
-os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-try: os.unlink(path)
-except FileNotFoundError: pass
-server = socket.socket(socket.AF_UNIX)
-server.bind(path)
-os.chmod(path, 0o600)
-server.listen()
-lock = threading.Lock()
-pending = {}
-counter = 0
+const LIMPID_CORE = 'limpid-core'
 
-def read_line(connection):
-    buffer = b""
-    while b"\\n" not in buffer:
-        chunk = connection.recv(65536)
-        if not chunk: return None
-        buffer += chunk
-    return buffer.split(b"\\n", 1)[0]
+// Where the installer puts limpid's binaries, tried when PATH has none.
+function installedBinary(home: string, binary: string): string {
+  return `${home}/.local/bin/${binary}`
+}
 
-def answer(connection, body):
-    connection.sendall(json.dumps(body).encode() + b"\\n")
-
-def serve(connection):
-    global counter
-    with connection:
-        connection.settimeout(5)
-        try:
-            line = read_line(connection)
-            if line is None: return
-            try: frame = json.loads(line)
-            except ValueError: frame = None
-            if not isinstance(frame, dict):
-                answer(connection, {"ok": False, "error": "malformed frame"})
-                return
-            if "ack" in frame:
-                with lock: entry = pending.get(frame["ack"])
-                if entry:
-                    entry["ok"] = frame.get("ok") is True
-                    entry["queued"] = frame.get("queued") is True
-                    entry["done"].set()
-                return
-            with lock:
-                counter += 1
-                ident = str(counter)
-                entry = {"done": threading.Event(), "ok": False, "queued": False}
-                pending[ident] = entry
-            try:
-                frame["id"] = ident
-                sys.stdout.write(json.dumps(frame) + "\\n")
-                sys.stdout.flush()
-                confirmed = entry["done"].wait(9)
-            finally:
-                with lock: pending.pop(ident, None)
-            if not confirmed: return
-            if entry["ok"] and entry["queued"]: answer(connection, {"ok": True, "queued": True})
-            elif entry["ok"]: answer(connection, {"ok": True})
-            else: answer(connection, {"ok": False, "error": "the agent did not accept the prompt"})
-        except OSError: return
-
-while True:
-    connection, _ = server.accept()
-    threading.Thread(target=serve, args=(connection,), daemon=True).start()
-`
-
-const WINDOWS_LISTENER = `
-import ctypes, json, sys, threading
-from ctypes import wintypes
-
-name = sys.argv[1]
-kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-PIPE_ACCESS_DUPLEX = 0x00000003
-PIPE_UNLIMITED_INSTANCES = 255
-ERROR_PIPE_CONNECTED = 535
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
-kernel32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
-kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
-kernel32.DisconnectNamedPipe.argtypes = [wintypes.HANDLE]
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-kernel32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-kernel32.WriteFile.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
-
-lock = threading.Lock()
-pending = {}
-counter = 0
-
-def read_line(handle):
-    buffer = b""
-    while b"\\n" not in buffer:
-        chunk = ctypes.create_string_buffer(65536)
-        read = wintypes.DWORD()
-        if not kernel32.ReadFile(handle, chunk, 65536, ctypes.byref(read), None) or read.value == 0: return None
-        buffer += chunk.raw[:read.value]
-    return buffer.split(b"\\n", 1)[0]
-
-def answer(handle, body):
-    data = json.dumps(body).encode() + b"\\n"
-    written = wintypes.DWORD()
-    kernel32.WriteFile(handle, data, len(data), ctypes.byref(written), None)
-
-def serve(handle):
-    global counter
-    try:
-        line = read_line(handle)
-        if line is None: return
-        try: frame = json.loads(line)
-        except ValueError: frame = None
-        if not isinstance(frame, dict):
-            answer(handle, {"ok": False, "error": "malformed frame"})
-            return
-        if "ack" in frame:
-            with lock: entry = pending.get(frame["ack"])
-            if entry:
-                entry["ok"] = frame.get("ok") is True
-                entry["queued"] = frame.get("queued") is True
-                entry["done"].set()
-            return
-        with lock:
-            counter += 1
-            ident = str(counter)
-            entry = {"done": threading.Event(), "ok": False, "queued": False}
-            pending[ident] = entry
-        try:
-            frame["id"] = ident
-            sys.stdout.write(json.dumps(frame) + "\\n")
-            sys.stdout.flush()
-            confirmed = entry["done"].wait(9)
-        finally:
-            with lock: pending.pop(ident, None)
-        if not confirmed: return
-        if entry["ok"] and entry["queued"]: answer(handle, {"ok": True, "queued": True})
-        elif entry["ok"]: answer(handle, {"ok": True})
-        else: answer(handle, {"ok": False, "error": "the agent did not accept the prompt"})
-    except OSError: return
-    finally:
-        kernel32.DisconnectNamedPipe(handle)
-        kernel32.CloseHandle(handle)
-
-while True:
-    handle = kernel32.CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX, 0, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, None)
-    if handle in (None, INVALID_HANDLE_VALUE): break
-    connected = kernel32.ConnectNamedPipe(handle, None)
-    if not connected and ctypes.get_last_error() != ERROR_PIPE_CONNECTED:
-        kernel32.CloseHandle(handle)
-        continue
-    threading.Thread(target=serve, args=(handle,), daemon=True).start()
-`
-
-// Tells the listener whether the prompt in frame argv[2] was accepted.
-const ACKNOWLEDGER = `
-import json, socket, sys
-connection = socket.socket(socket.AF_UNIX)
-connection.settimeout(2)
-connection.connect(sys.argv[1])
-connection.sendall(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
-`
-
-const WINDOWS_ACKNOWLEDGER = `
-import json, sys
-with open(sys.argv[1], 'r+b', buffering=0) as connection:
-    connection.write(json.dumps({"ack": sys.argv[2], "ok": sys.argv[3] == "1", "queued": sys.argv[4:] == ["queued"]}).encode() + b"\\n")
-`
-
+type ListenerStream = ReturnType<EngineInterface['process']['spawn']>
 type Listener = { stream: AsyncGenerator<unknown, unknown>, socket: string }
 
 // One listener per session id this process has had. A /clear moves the
@@ -219,11 +61,15 @@ async function ensureListener($: EngineInterface): Promise<void> {
   const home = (await $.env.get('HOME')) ?? '~'
   const windows = (await $.env.get('OS')) === 'Windows_NT'
   const directory = runtime ? `${runtime}/limpid` : `${home}/.cache/limpid/run`
+  // On Windows the listener serves a named pipe instead of a socket file.
   const socket = windows
     ? `\\\\.\\pipe\\limpid-claude-${sessionId.replace(/[^A-Za-z0-9_.-]/g, '-')}`
     : `${directory}/claude-${sessionId}.sock`
-  const stream = $.process.spawn({ argv: ['python3', '-c', windows ? WINDOWS_LISTENER : LISTENER, socket] })
-  const entry: Listener = { stream, socket }
+  // `$.process.spawn` takes the executable as given, so the listener is tried
+  // from PATH, then from ~/.local/bin, the order `runLimpid` uses. Whichever
+  // one starts also acknowledges that listener's frames.
+  const first = spawnListener($, LIMPID_CORE, socket)
+  const entry: Listener = { stream: first, socket }
   listeners.set(sessionId, entry)
   feedbackSock = socket
   // Inside herdr-app, Alt-R finds this terminal's session here.
@@ -234,26 +80,46 @@ async function ensureListener($: EngineInterface): Promise<void> {
   }
   const owner = sessionId
   void (async () => {
-    let buffer = ''
-    try {
-      for await (const chunk of stream) {
-        if (chunk.stream !== 'stdout') continue
-        buffer += chunk.text
-        let newline
-        while ((newline = buffer.indexOf('\n')) >= 0) {
-          const line = buffer.slice(0, newline)
-          buffer = buffer.slice(newline + 1)
-          try {
-            const signal = JSON.parse(line)
-            if (typeof signal.message === 'string') void submitAndAcknowledge($, socket, signal)
-          } catch { /* ignore malformed frames */ }
-        }
-      }
-    } catch { /* listener could not start */ }
+    const outcome = await readListener($, first, LIMPID_CORE, socket)
+    if (outcome === 'unstarted' && listeners.get(owner) === entry) {
+      const installed = installedBinary(home, LIMPID_CORE)
+      const second = spawnListener($, installed, socket)
+      entry.stream = second
+      await readListener($, second, installed, socket)
+    }
     if (listeners.get(owner) !== entry) return
     listeners.delete(owner)
     if (feedbackSock === socket) feedbackSock = undefined
   })()
+}
+
+function spawnListener($: EngineInterface, limpidCore: string, socket: string): ListenerStream {
+  return $.process.spawn({ argv: [limpidCore, 'listen', socket] })
+}
+
+// Reads a listener's frames until it ends, submitting each. A spawn that
+// cannot start rejects its first pull: that is 'unstarted', and so is any
+// other failure before the first piece of output.
+async function readListener($: EngineInterface, stream: ListenerStream, limpidCore: string, socket: string): Promise<'unstarted' | 'ended'> {
+  let buffer = ''
+  let started = false
+  try {
+    for await (const chunk of stream) {
+      started = true
+      if (chunk.stream !== 'stdout') continue
+      buffer += chunk.text
+      let newline
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline)
+        buffer = buffer.slice(newline + 1)
+        try {
+          const signal = JSON.parse(line)
+          if (typeof signal.message === 'string') void submitAndAcknowledge($, limpidCore, socket, signal)
+        } catch { /* ignore malformed frames */ }
+      }
+    }
+  } catch { return started ? 'ended' : 'unstarted' }
+  return 'ended'
 }
 
 type SubmitVerdict = { accepted: true } | { accepted: false, reason: string }
@@ -282,7 +148,7 @@ type RunInit = Parameters<EngineInterface['process']['run']>[1]
 async function runLimpid($: EngineInterface, binary: string, args: string[], init?: RunInit): Promise<RunResult | undefined> {
   try { return await $.process.run([binary, ...args], init) } catch { /* not on PATH */ }
   const home = (await $.env.get('HOME')) ?? '~'
-  try { return await $.process.run([`${home}/.local/bin/${binary}`, ...args], init) } catch { return undefined }
+  try { return await $.process.run([installedBinary(home, binary), ...args], init) } catch { return undefined }
 }
 
 // The user-facing failure of a run that started: its first stderr line, else
@@ -320,14 +186,17 @@ async function sessionInput($: EngineInterface): Promise<Record<string, unknown>
 // its own submit settles, with the real verdict, when that happens within
 // QUEUED_ACK_MS. Past that, the plugin has taken the frame and holds it on the
 // chain, so it acknowledges `{"ok":true,"queued":true}` instead of letting the
-// listener's wait run out and the host fall back to typing a duplicate.
+// listener's wait run out and the viewer fall back to typing a duplicate.
 //
 // A queued acknowledgment makes the viewer record the page's feedback as
 // delivered. When that submit later drops or rejects, the plugin runs
 // `limpid-core undeliver PAGE --reason TEXT`, so the page is unsent again and
 // the failure is logged. A frame acknowledged `ok:false` needs none of that:
 // the viewer already fell back on its side.
-async function submitAndAcknowledge($: EngineInterface, socket: string, signal: { id?: unknown, page?: unknown, message: string }): Promise<void> {
+//
+// `limpidCore` is the binary the frame's listener runs from, so the
+// acknowledgment needs no second search for it.
+async function submitAndAcknowledge($: EngineInterface, limpidCore: string, socket: string, signal: { id?: unknown, page?: unknown, message: string }): Promise<void> {
   const submitted = enqueueSubmit($, signal.message)
   if (typeof signal.id !== 'string') return
   const deadline = new AbortController()
@@ -335,9 +204,8 @@ async function submitAndAcknowledge($: EngineInterface, socket: string, signal: 
   const waited = $.clock.sleep(QUEUED_ACK_MS, { signal: deadline.signal }).then(() => 'queued' as const, () => submitted)
   const verdict = await Promise.race([submitted, waited])
   deadline.abort()
-  const acknowledger = socket.startsWith('\\\\.\\pipe\\') ? WINDOWS_ACKNOWLEDGER : ACKNOWLEDGER
   const refused = verdict !== 'queued' && !verdict.accepted
-  const argv = ['python3', '-c', acknowledger, socket, signal.id, refused ? '0' : '1']
+  const argv = [limpidCore, 'ack', socket, signal.id, refused ? '0' : '1']
   if (verdict === 'queued') argv.push('queued')
   try { await $.process.run(argv, { timeoutMs: 5_000 }) } catch { /* the listener reports the lost acknowledgment */ }
   if (verdict !== 'queued') return

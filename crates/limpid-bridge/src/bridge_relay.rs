@@ -500,7 +500,7 @@ pub fn open_through_relay(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::os::unix::fs::PermissionsExt;
 
     fn os(value: &str) -> Option<OsString> {
         Some(value.into())
@@ -710,7 +710,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn should_see_a_live_child_when_reading_the_real_proc() {
-        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
         assert!(has_children(std::process::id() as i32, Path::new("/proc")));
         child.kill().unwrap();
         child.wait().unwrap();

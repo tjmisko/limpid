@@ -541,10 +541,7 @@ fn should_launch_the_native_viewer_with_the_agent_page_when_using_the_launcher_o
         .open(&imported, Scheme::Light)
         .unwrap();
     let args = fs::read_to_string(log).unwrap();
-    assert_eq!(
-        args.trim(),
-        format!("--viewer view --light {}", imported.page.display())
-    );
+    assert_eq!(args.trim(), format!("--light {}", imported.page.display()));
     fs::remove_dir_all(dir).unwrap();
 }
 

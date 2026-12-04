@@ -11,8 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-/// How long a half-typed sequence waits for its next key. Matches the host's
-/// `GG_TIMEOUT_MS`.
+/// How long a half-typed sequence waits for its next key.
 pub const SEQUENCE_TIMEOUT_MS: u64 = 1000;
 
 /// Largest count a user can type; keeps `99999999j` from overflowing.

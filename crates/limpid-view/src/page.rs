@@ -1056,7 +1056,7 @@ impl DocPage {
         self.laid_for = None;
     }
 
-    /// Math or Mermaid output for `hashes` reached the cache: draw it from the
+    /// Math output for `hashes` reached the cache: draw it from the
     /// first block that shows one. Returns whether the page needs a repaint.
     pub fn refresh_pending(&mut self, hashes: &[String]) -> bool {
         self.layout
@@ -1389,21 +1389,10 @@ impl DocPage {
     /// Ask the window to show `path`, as a new buffer or the one that has it.
     /// This page stays open, hidden, with its feedback unsent.
     fn open_here(&mut self, path: &Path) {
-        let handoff = match picker::handoff_for(path, self.theme.scheme) {
-            Some(Ok(handoff)) => handoff,
-            Some(Err(error)) => {
-                self.flash(error);
-                return;
-            }
-            None => {
-                // Only the WebKit host shows this page, so it gets a window of its own.
-                if let Err(error) = picker::open_selected(path) {
-                    self.flash(error);
-                }
-                return;
-            }
-        };
-        self.outbox.push(WindowRequest::Open(handoff));
+        match picker::handoff_for(path, self.theme.scheme) {
+            Ok(handoff) => self.outbox.push(WindowRequest::Open(handoff)),
+            Err(error) => self.flash(error),
+        }
     }
 
     /// Show a fleeting buffer for every shell command that has finished.
@@ -3090,8 +3079,7 @@ mod tests {
         let layout = page.layout().unwrap();
         let rect = layout.blocks[1].rect;
         let tinted = blend(theme.bg, theme.teal, 31).to_owned();
-        // Inset past the rounded corners, where the band may show as it did
-        // on the WebKit page.
+        // Inset past the rounded corners, where the band may show.
         let (left, right) = (
             (layout.column_x + rect.x + 12.0) as usize,
             (layout.column_x + rect.right() - 12.0) as usize,
@@ -4372,7 +4360,11 @@ mod tests {
         );
         page.overlay.finish_with(Picked::Row(1));
         page.poll_overlay();
-        assert_eq!(*opener.0.borrow(), vec![vec!["xdg-open", "/x/b.rs"]]);
+        let system_opener = match goto_file::current_os() {
+            "macos" => "open",
+            _ => "xdg-open",
+        };
+        assert_eq!(*opener.0.borrow(), vec![vec![system_opener, "/x/b.rs"]]);
         assert!(page.take_requests().is_empty(), "the window is not asked");
     }
 

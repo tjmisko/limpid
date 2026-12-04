@@ -97,8 +97,8 @@ impl JumpList {
     pub fn forward(&mut self, count: usize, alive: impl Fn(BufferId) -> bool) -> Option<Jump> {
         let mut target = None;
         let mut left = count.max(1);
-        for at in self.at + 1..self.entries.len() {
-            if !alive(self.entries[at].buffer) {
+        for (at, entry) in self.entries.iter().enumerate().skip(self.at + 1) {
+            if !alive(entry.buffer) {
                 continue;
             }
             target = Some(at);

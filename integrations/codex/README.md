@@ -6,11 +6,12 @@ and returns a blocking hook decision to prevent model generation. Codex may
 display this as a blocked prompt; that is how the local command is consumed.
 Ordinary prompts produce no hook output. Read errors also block the prompt.
 
-Install the current `limpid-core`, then run `python3 integrations/codex/install.py`
-from the repository. The installer merges `hooks.json` into the user's
-`~/.codex/hooks.json`, preserving other handlers, and installs the `read` skill.
-It refuses to overwrite a different existing `read` skill. Use an absolute path to
-`limpid-core` if it is not on the Codex process's PATH. Review and trust the
+Run `limpid setup codex`. It adds the handler to `~/.codex/hooks.json` (or
+`$CODEX_HOME/hooks.json`) without disturbing the handlers already there,
+keeps a backup, and installs the `read` skill. The handler names the
+`limpid-core` installed beside `limpid` by its full path, so Codex's PATH does
+not matter. It refuses to replace a `read` skill that is not limpid's.
+`limpid setup codex --check` says whether it is connected. Review and trust the
 handler in Codex's `/hooks` interface; do not disable hook trust globally.
 Restart the app or CLI so it loads the hook.
 

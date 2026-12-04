@@ -8,6 +8,7 @@ pub mod file_refs;
 pub mod grammars;
 pub mod highlight;
 pub mod html;
+pub mod listen;
 pub mod math;
 pub mod opencode;
 pub mod page_meta;

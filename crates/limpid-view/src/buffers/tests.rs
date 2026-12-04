@@ -1167,14 +1167,14 @@ fn should_empty_the_jumplist_on_clearjumps() {
 // The argument list.
 
 /// Opens any path, as `limpid` would for a file it can read.
-fn any_handoff(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String>> {
+fn any_handoff(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
     if path.to_string_lossy().contains("unreadable") {
-        return Some(Err(format!("{}: permission denied", path.display())));
+        return Err(format!("{}: permission denied", path.display()));
     }
-    Some(Ok(Handoff {
+    Ok(Handoff {
         theme: scheme,
         ..handoff(&path.to_string_lossy())
-    }))
+    })
 }
 
 fn with_args(names: &[&str]) -> World {

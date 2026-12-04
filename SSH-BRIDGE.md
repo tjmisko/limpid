@@ -42,7 +42,7 @@ Local machine (where the windows appear):
 Remote machine (headless; no viewer, no display):
 
 - Only `limpid` and `limpid-core` are needed, on the `PATH` of the login
-  shell. Neither links a GUI toolkit, so they build without GTK or WebKit:
+  shell. Neither links a GUI toolkit, so they build on a machine with no display libraries:
 
       cargo install --path crates/limpid-core --locked
       cargo install --path crates/limpid --locked

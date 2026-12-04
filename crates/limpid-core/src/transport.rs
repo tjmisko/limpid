@@ -51,11 +51,7 @@ pub struct Handoff {
     pub cwd: Option<PathBuf>,
 }
 
-pub fn socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
-    runtime.join(format!("limpid-{}.sock", scheme.as_str()))
-}
-
-/// The native viewer's socket; the WebKit host keeps [`socket_path`].
+/// The native viewer's handoff socket, one per colour scheme.
 pub fn view_socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
     runtime.join(format!("limpid-view-{}.sock", scheme.as_str()))
 }
@@ -294,10 +290,6 @@ mod tests {
             serde_json::from_slice::<Handoff>(&serde_json::to_vec(&request).unwrap()).unwrap(),
             request
         );
-        assert_eq!(
-            socket_path(Path::new("/run/user/1000"), Scheme::Light),
-            PathBuf::from("/run/user/1000/limpid-light.sock")
-        );
     }
 
     #[test]
@@ -329,17 +321,15 @@ mod tests {
     }
 
     #[test]
-    fn should_name_view_and_host_sockets_apart_when_both_use_one_runtime_directory() {
+    fn should_name_one_view_socket_per_scheme_when_both_use_one_runtime_directory() {
         let runtime = Path::new("/run/user/1000");
-        for scheme in [Scheme::Dark, Scheme::Light] {
-            assert_ne!(
-                view_socket_path(runtime, scheme),
-                socket_path(runtime, scheme)
-            );
-        }
         assert_eq!(
             view_socket_path(runtime, Scheme::Dark),
             PathBuf::from("/run/user/1000/limpid-view-dark.sock")
+        );
+        assert_eq!(
+            view_socket_path(runtime, Scheme::Light),
+            PathBuf::from("/run/user/1000/limpid-view-light.sock")
         );
     }
 

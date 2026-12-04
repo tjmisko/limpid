@@ -1,5 +1,5 @@
 //! Keeps an open page current: reloads it when its file changes and starts
-//! the math and Mermaid helpers for blocks that are not cached yet.
+//! the math helper for blocks that are not cached yet.
 //!
 //! [`WatchedPage`] wraps a [`DocPage`] and is what the windows show. All of
 //! its work happens in [`Page::tick`], which the event loop calls while the
@@ -13,7 +13,7 @@ use crate::{
     picker::FixedList,
     window::{Page, PointerEvent, WindowRequest},
 };
-use limpid_core::{doc::Mode, replies::source_hash, settings::Settings};
+use limpid_core::{replies::source_hash, settings::Settings};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -97,8 +97,6 @@ pub struct WatchedPage {
     deferred: Vec<HelperJob>,
     /// The source changed (or the page just opened): plan helpers again.
     replan: bool,
-    /// How the page was parsed; helpers must see the same blocks.
-    mode: Mode,
     /// Hash of the text most recently handed to the page to parse, while that
     /// parse runs. A file that changes back to what the page still shows must
     /// not be mistaken for "no change" while a newer text is on its way.
@@ -109,7 +107,6 @@ pub struct WatchedPage {
 
 impl WatchedPage {
     pub fn new(page: DocPage, file: PathBuf, settings: &Settings) -> Self {
-        let mode = page.mode();
         let interval = Duration::from_millis(settings.view.watch_interval_ms);
         Self {
             page,
@@ -120,17 +117,10 @@ impl WatchedPage {
             attempted: HashSet::new(),
             deferred: Vec::new(),
             replan: true,
-            mode,
             requested: None,
             locate: Box::new(helpers::locate_installed),
             cached: Box::new(helpers::is_cached),
         }
-    }
-
-    /// The mode the page was parsed in (agent pages use [`Mode::Agent`]).
-    pub fn with_mode(mut self, mode: Mode) -> Self {
-        self.mode = mode;
-        self
     }
 
     /// Where helper programs are found; tests point this at fakes.
@@ -203,7 +193,6 @@ impl WatchedPage {
         self.replan = false;
         let jobs = helpers::plan(
             &self.page.doc().source,
-            self.mode,
             &self.file,
             &self.settings,
             &self.attempted,
@@ -365,7 +354,7 @@ impl Page for WatchedPage {
 mod tests {
     use super::*;
     use crate::{paint::Canvas, text::Fonts, window::TICK_INTERVAL};
-    use limpid_core::transport::Scheme;
+    use limpid_core::{doc::Mode, transport::Scheme};
     use std::{cell::RefCell, rc::Rc};
 
     fn scratch(name: &str) -> PathBuf {
@@ -907,7 +896,6 @@ mod tests {
         let settings = fast_watch();
         let page = DocPage::open_as(&path, &settings, Scheme::Dark, fonts, Mode::Agent).unwrap();
         let mut watched = WatchedPage::new(page, path.clone(), &settings);
-        assert_eq!(watched.mode, Mode::Agent);
         write_at(&path, "<script>x</script>\n\ntext\n", 2);
         std::thread::sleep(Duration::from_millis(5));
         assert!(watched.step(Instant::now()));
