@@ -4,20 +4,19 @@ limpid is for reading and responding to agent-written text from
 the keyboard. It opens agent responses and markdown files as clean
 pages in a lightweight window and allows you to comment inline on
 blocks of agent text and send your feedback back in compact form
-to the at a keystroke. 
+to the agent at a keystroke.
 
-
-## Guiding Priniciples
+## Guiding principles
 
 - **Fast to readable text.** With a viewer already running, under 150 ms
   from command to visible window for a 2,000-line file. Cold start under
-  0.3 s. 
+  0.3 s.
 - **Small.** One Rust workspace and one native viewer process shared by all
   windows. No Python, Node or npm at runtime or build time. Math typesetting
   runs as a helper process that is not resident while unused, and so does
   Neovim when it is chosen as the editor.
 - **Driven from the keyboard.** Every action has a key. The mouse is optional
-but still well-supported.
+  but still well supported.
 - **Transparent to agents.** Agents write ordinary markdown. Nothing limpid
   asks of them looks odd in a terminal.
 
@@ -75,29 +74,28 @@ limpid --turns INDEX               pick a response from a turn index
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
 limpid --out FILE <target>         write a self-contained page, don't open
-limpid setup claude [--check]      connect limpid to Claude Code / say whether it is
-limpid setup codex [--check]       the same for Codex
-limpid setup pi [--check]          the same for pi
+limpid setup AGENT [--check]       connect limpid to an agent / say whether it is
 
 limpid-core render FILE.md         render to the cache, print the page path
 limpid-core math FILE.md [--json]  typeset the formulas that are not cached
-limpid-core claude [spec]          newest Claude Code turn(s) -> page path
-limpid-core codex  [spec]
-limpid-core pi     [spec]
+limpid-core AGENT [spec]           the agent's newest turn(s) -> page path
 limpid-core grammars sync | list   install the configured grammars / show catalog
 limpid-core instructions           the one-line agent instruction (see Questions)
 limpid-core feedback <page.html>   saved answers and comments (--json, --session)
 limpid-core send                   reply command: type stdin into $LIMPID_PANE
 limpid-core unsent                 pages whose saved feedback was not delivered
-limpid-core listen SOCKET          wake listener of the Claude Code plugin: print each frame
+limpid-core listen SOCKET          wake listener for an integration that cannot bind sockets
 limpid-core ack SOCKET ID 0|1 [queued]
                                    tell that listener what became of frame ID
 ```
 
-Turn specs keep today's grammar: `0`, `3`, `0..2`, `1..=3`, `2..`, `..4`, `..`.
+`AGENT` is `claude` (Claude Code), `codex` or `pi`. Turn specs are `0`, `3`,
+`0..2`, `1..=3`, `2..`, `..4` and `..`.
 
-Integrations are thin wrappers. `/read` in Claude Code, pi's `Ctrl-R` and
-`!limpid codex` all run `limpid "$(limpid-core <agent> <spec>)"`.
+Integrations are thin wrappers: each renders the agent's transcript with
+`limpid-core <agent> <spec>` and opens the page with `limpid`. pi binds
+`/read` and `Ctrl-R`, Claude Code `/read`, and Codex a `UserPromptSubmit`
+hook that answers `$read` and `limpid-read`.
 
 ### Files
 
@@ -199,7 +197,7 @@ footnotes, YAML front matter and math enabled.
 
 | Feature | How it renders | Cost at first paint |
 |---|---|---|
-| Headings, TOC | `id`s with slug deduplication; the rail and the narrow-screen `<details>` stay as they are today | none |
+| Headings, TOC | `id`s with slug deduplication; with the rail and, on narrow screens, a `<details>` outline | none |
 | Code | tree-sitter with injections (see Highlighting); plain escaped text for languages with no grammar installed | one query compile per language per page, measured in phase 0 |
 | Math | LaTeX turned into MathML when the page renders (`pulldown-latex`); browsers draw MathML natively | microseconds |
 | Mermaid | `<pre class="mermaid">` source first, then `mermaid.js` loads after first paint | none; the diagram appears later |
@@ -291,7 +289,7 @@ off screen. The cursor starts on the first stop in the restored viewport, so
 something is always focused. Editors and saved comments appear at the end of
 the heading's section.
 
-The rest of the keys stay: `r`, `+ - 0`, `[ ]` back and forward, `/ n N` with
+Other keys: `r`, `+ - 0`, `[ ]` back and forward, `/ n N` with
 smartcase, and `Esc`. `n` and `N` center the current match like Vim's `nzz`.
 Code blocks carry a hover copy button.
 
@@ -447,7 +445,7 @@ with no turn:
 
 - pi: `sendMessage({customType:"limpid-open", …}, {triggerTurn:false})`.
 - Claude Code: return `{context:[…]}` from `command.run`.
-- Codex: the note is just the line `limpid` prints.
+- Codex: the hook blocks the prompt, and the block reason names the page.
 
 The note carries the page path and says the feedback is complete; the pull
 command is a fallback for when it is unclear. It reaches the model on the next
@@ -488,23 +486,24 @@ limpid-view ── connect, one JSON line ──▶ $XDG_RUNTIME_DIR/limpid/<ses
                               Claude Code plugin: $.prompt.submit(message)
 ```
 
-- The integration binds the socket in `session_start` (mode 0600 under a 0700
-directory) and removes it in `session_shutdown`. Claude Code mods have no
-sockets, so its plugin runs `limpid-core listen SOCKET` as a child. That
-prints each frame with an id, and answers the viewer only after the plugin
-has submitted the prompt and said so with `limpid-core ack SOCKET ID 0|1
-[queued]`. It removes its socket file when it exits.
+- The integration binds the socket when its session starts (mode 0600 under
+  a 0700 directory) and removes it when the session ends. An integration that
+  cannot bind sockets itself (the Claude Code plugin) runs
+  `limpid-core listen SOCKET` as a child. That prints each frame with an id,
+  and answers the viewer only after the integration has submitted the prompt
+  and said so with `limpid-core ack SOCKET ID 0|1 [queued]`. It removes its
+  socket file when it exits.
 - It passes the path as `feedback_sock` in the JSON it already sends to
-`limpid-core`, which records it in `<page>.meta.json`, so the viewer needs no
-global state to find it.
-- On `:wq` the viewer composes the feedback, connects, writes `{page, message}`
-as one newline-terminated frame, and waits for `{ok}`. The listener replies,
-then calls `sendUserMessage` (or `{deliverAs:"followUp"}` while streaming).
-The message is the composed feedback followed by a note that it is complete,
-with the pull command as a fallback when something is unclear.
-- No socket, a refused connection, or no `{ok}` — the agent is gone, or it is
-Codex or a plain file — falls back to `reply.command`, the same delivery path
-used today.
+  `limpid-core`, which records it in `<page>.meta.json`, so the viewer needs
+  no global state to find it.
+- On `:wq` the viewer composes the feedback, connects, writes
+  `{page, message}` as one newline-terminated frame, and waits for `{ok}`.
+  The listener replies, then submits the message as a user prompt (queued as
+  a follow-up while the agent is busy). The message is the composed feedback
+  followed by a note that it is complete, with the pull command as a fallback
+  when something is unclear.
+- No socket, a refused connection, or no `{ok}` (the agent is gone, or it is
+  Codex or a plain file) falls back to `reply.command`.
 
 `:wq` writes the sidecar before it attempts delivery, so feedback is never
 lost when the wake fails. The socket exists only to auto-send and start a turn;
@@ -564,9 +563,9 @@ source: nothing renders diagrams.
 
 ## Dependencies
 
-- **Runtime:** macOS, Windows, or Linux with a Wayland or X11 session. On
-  Linux a clipboard tool (`wl-copy`, `xclip` or `xsel`, or `[clipboard]`
-  commands); macOS and Windows need none. `wezterm` for `send` to type into a
+- **Runtime:** macOS, or Linux with a Wayland or X11 session. Windows is not
+  supported yet. On Linux a clipboard tool (`wl-copy`, `xclip` or `xsel`, or
+  `[clipboard]` commands); macOS needs none. `wezterm` for `send` to type into a
   pane. `nvim` only with `editor.mode = "nvim"`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
@@ -585,10 +584,6 @@ source: nothing renders diagrams.
 - **Golden pages:** fixed `.md` inputs and the expected HTML for headings, TOC,
   tables, code (including Rust macro bodies), math, question fields, saved
   replies, escaping and sanitizing. Changes are reviewed as diffs.
-- **Parity:** the existing TypeScript tests (spec, codex, page, cli, the Claude
-  Code `read` tests) are ported first and must pass before the TypeScript code
-  is deleted. Agent pages rendered from the existing fixtures must match the
-  TypeScript output, ignoring whitespace and highlighting.
 - **Adversarial input:**
   - **Headings:** duplicate, empty, emoji and very long headings, and a
     document with no headings.
@@ -605,10 +600,6 @@ source: nothing renders diagrams.
   layout and through PNG snapshots (`limpid-view --snapshot WxH --out FILE.png`).
   Window tests are display-gated, set `LIMPID_WINDOW_CLASS=limpid-test`, and
   cover the handoff socket and the close request.
-- **Benchmarks:** `bench/` holds the measurement scripts from
-  `~/.cache/htmlview-bench/`, adapted for limpid. Each phase that touches the
-  hot path reports cold start, warm start and private memory for 1, 2 and 3
-  windows.
 
 ## Open questions
 
@@ -618,5 +609,3 @@ source: nothing renders diagrams.
   limpid ships its own `injections.scm` override for Rust.
 - Is MathML output from `pulldown-latex` good enough, or does KaTeX need to load
   lazily as a fallback?
-- Can pi receive a reply directly through its extension API instead of through
-  the terminal?
