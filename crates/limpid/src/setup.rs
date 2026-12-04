@@ -1,4 +1,6 @@
-//! `limpid setup claude`: connect limpid to Claude Code.
+//! `limpid setup claude|codex|pi`: connect limpid to an agent. This file is
+//! Claude Code's setup and what the three share; Codex and pi have a module
+//! each.
 //!
 //! Claude Code loads a plugin from every directory named in the environment
 //! variable `CLAUDE_CODE_PLUGIN_DIRS`, which users set under the top-level
@@ -20,6 +22,9 @@ use std::{
 
 use serde_json::Value;
 
+mod codex;
+mod pi;
+
 /// The variable Claude Code reads its plugin directories from.
 const PLUGIN_DIRS: &str = "CLAUDE_CODE_PLUGIN_DIRS";
 
@@ -31,7 +36,7 @@ const SEPARATOR: char = ':';
 /// The last sentence of every message that leaves limpid connected.
 const NEXT_STEP: &str = "Restart Claude Code, then type /read.";
 
-const USAGE: &str = "Usage: limpid setup claude [--check]\n       limpid setup claude          connect limpid to Claude Code\n       limpid setup claude --check  say whether it is connected, and change nothing\n       Supported: claude";
+const USAGE: &str = "Usage: limpid setup AGENT [--check]\n       limpid setup claude          connect limpid to Claude Code\n       limpid setup codex           connect limpid to Codex\n       limpid setup pi              connect limpid to pi\n       limpid setup AGENT --check   say whether it is connected, and change nothing\n       Supported: claude, codex, pi";
 
 /// The files Claude Code needs to run the plugin, by their path inside the
 /// plugin directory. The plugin's tests and its `tsconfig.json` are for
@@ -81,9 +86,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<bool, String> {
     }
     match agent.as_deref() {
         Some("claude") => {}
+        Some("codex") => return codex::run(check),
+        Some("pi") => return pi::run(check),
         Some(other) => {
             return Err(format!(
-                "setup does not know \"{other}\"; the only agent it supports is claude\n{USAGE}"
+                "setup does not know \"{other}\"; it supports claude, codex and pi\n{USAGE}"
             ));
         }
         None => return Err(format!("setup needs the name of an agent\n{USAGE}")),

@@ -165,7 +165,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("bridge") => return bridge(&arguments[1..]),
         #[cfg(unix)]
         Some("--bridge-relay") if arguments.len() == 1 => return bridge_relay(),
-        // `limpid setup claude`; a file named `setup` opens as `limpid ./setup`.
+        // `limpid setup AGENT`; a file named `setup` opens as `limpid ./setup`.
         #[cfg(unix)]
         Some("setup") => {
             if !setup::run(arguments.into_iter().skip(1))? {
@@ -200,7 +200,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Some("--light") => scheme = Scheme::Light,
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | page.html | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude|codex|pi [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
                 );
                 return Ok(());
             }

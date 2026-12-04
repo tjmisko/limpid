@@ -657,7 +657,7 @@ fn should_list_what_is_supported_when_no_agent_is_named() {
 fn should_list_what_is_supported_when_the_agent_is_unknown() {
     let home = Home::new("unknown-agent");
     for args in [
-        &["codex"][..],
+        &["gemini"][..],
         &["Claude"],
         &["claude", "codex"],
         &["claude", "--force"],
