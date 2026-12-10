@@ -171,7 +171,7 @@ fn open_request(
     windows: &Rc<RefCell<Vec<WindowState>>>,
     request: Handoff,
 ) -> Result<(), Box<dyn Error>> {
-    let path = fs::canonicalize(&request.path)?;
+    let path = limpid_platform::files::canonical(&request.path)?;
     if !path.is_file() || path.extension().and_then(|extension| extension.to_str()) != Some("html")
     {
         return Err("handoff target must be a local HTML file".into());

@@ -827,8 +827,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
             return None;
         }
         return Some(
-            markdown
-                .canonicalize()
+            limpid_platform::files::canonical(&markdown)
                 .map(|markdown| Handoff {
                     path: markdown,
                     theme: scheme,
@@ -844,7 +843,7 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
     }
     // A file is its own source: replies and comments are written into it.
     let opened = std::fs::read(path)
-        .and_then(|bytes| Ok((bytes, path.canonicalize()?)))
+        .and_then(|bytes| Ok((bytes, limpid_platform::files::canonical(path)?)))
         .map(|(bytes, canonical)| Handoff {
             path: canonical.clone(),
             theme: scheme,
@@ -3321,7 +3320,7 @@ mod tests {
         let file = dir.join("notes.md");
         std::fs::write(&file, "# Notes\n").unwrap();
         let handoff = handoff_for(&file, Scheme::Light).unwrap().unwrap();
-        let canonical = file.canonicalize().unwrap();
+        let canonical = limpid_platform::files::canonical(&file).unwrap();
         assert_eq!(handoff.path, canonical);
         assert_eq!(handoff.source, Some(canonical));
         assert!(handoff.source_hash.is_some());
@@ -3341,7 +3340,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             handoff.path,
-            dir.join("claude-1.md").canonicalize().unwrap()
+            limpid_platform::files::canonical(dir.join("claude-1.md")).unwrap()
         );
         assert_eq!(handoff.source, None);
         assert!(!handoff.source_backed);
