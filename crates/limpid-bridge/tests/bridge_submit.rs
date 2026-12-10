@@ -1,5 +1,5 @@
 //! Stage 5: `:wq` on a transferred page submits the saved feedback to the
-//! agent session the page came from, and to no other.
+//! agent session the page came from.
 //!
 //! Each login is a hub, an importer cache and a save service. The sender keeps
 //! agent pages whose meta names a feedback listener; the listeners here are
