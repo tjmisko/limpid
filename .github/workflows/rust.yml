@@ -34,6 +34,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p limpid-core -p limpid -p limpid-view
 
+  # Type-check the whole workspace for Windows from Linux; warnings fail.
+  windows-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: scripts/check-windows
+
   # The WebKit host, behind the `webkit` feature, on Linux only.
   webkit:
     runs-on: ubuntu-latest
