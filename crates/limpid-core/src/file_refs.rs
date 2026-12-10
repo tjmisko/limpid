@@ -12,7 +12,6 @@
 
 use crate::doc::{Block, BlockKind, Doc, Inline, Mode};
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -124,7 +123,7 @@ impl Fs for RealFs {
                     .stdout
                     .split(|byte| *byte == 0)
                     .filter(|name| !name.is_empty())
-                    .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name)))
+                    .map(|name| PathBuf::from(limpid_platform::os_string_from_bytes(name)))
                     .collect();
                 files.sort();
                 files.dedup();
