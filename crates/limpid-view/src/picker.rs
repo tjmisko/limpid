@@ -22,7 +22,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     rc::Rc,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
@@ -632,7 +632,7 @@ fn capture_files(root: PathBuf) -> Vec<PathBuf> {
 }
 
 fn capture_with_rg(root: &Path) -> Option<Vec<PathBuf>> {
-    let mut command = Command::new("rg");
+    let mut command = limpid_platform::process::command("rg");
     command
         .arg("--files")
         .arg("--null")
@@ -798,15 +798,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
 }
 
 pub fn open_selected(path: &Path) -> Result<(), String> {
-    let sibling = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .with_file_name("limpid");
-    let executable = if sibling.exists() {
-        sibling
-    } else {
-        PathBuf::from("limpid")
-    };
-    Command::new(executable)
+    limpid_platform::process::command(limpid_platform::process::exe_sibling_or_path("limpid"))
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

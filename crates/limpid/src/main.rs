@@ -319,12 +319,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     let mut generated = false;
     if target == "codex" {
-        let sibling = std::env::current_exe()?.with_file_name("limpid-core");
-        let executable = if sibling.exists() {
-            sibling
-        } else {
-            PathBuf::from("limpid-core")
-        };
+        let executable = limpid_platform::process::exe_sibling_or_path("limpid-core");
         let mut command = Command::new(executable);
         command.arg("codex");
         if let Some(spec) = turn_spec {
@@ -523,12 +518,7 @@ fn open_turn_picker(scheme: Scheme, index: &Path) -> Result<(), Box<dyn Error>> 
 /// The picker in a process of its own, for a separate viewer or the bridge.
 /// `dir` lists only the files under it (`limpid DIR`).
 fn pick_file(scheme: Scheme, dir: Option<&Path>) -> Result<Option<PathBuf>, Box<dyn Error>> {
-    let sibling = std::env::current_exe()?.with_file_name("limpid-view");
-    let executable = if sibling.exists() {
-        sibling
-    } else {
-        PathBuf::from("limpid-view")
-    };
+    let executable = limpid_platform::process::exe_sibling_or_path("limpid-view");
     let mut command = Command::new(executable);
     command.arg("--picker").arg(scheme_flag(scheme));
     if let Some(dir) = dir {
@@ -737,12 +727,7 @@ fn launch_error(viewer: Viewer, error: &std::io::Error) -> String {
 }
 
 fn viewer_command(viewer: Viewer) -> Result<Command, Box<dyn Error>> {
-    let sibling = std::env::current_exe()?.with_file_name(viewer.program());
-    let executable = if sibling.exists() {
-        sibling
-    } else {
-        PathBuf::from(viewer.program())
-    };
+    let executable = limpid_platform::process::exe_sibling_or_path(viewer.program());
     Ok(detached_command(executable))
 }
 
