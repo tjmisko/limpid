@@ -68,7 +68,6 @@ fn markdown_open_hands_the_file_to_the_view() {
         .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
         .env(limpid_platform::dirs::CACHE_HOME, &directory)
         .env(limpid_platform::dirs::CONFIG_HOME, &directory)
-        .env("WEZTERM_PANE", "4242")
         .output()
         .unwrap();
     assert!(
@@ -78,7 +77,6 @@ fn markdown_open_hands_the_file_to_the_view() {
     );
     let request = receiver.join().unwrap().expect("no handoff received");
     assert_eq!(request.theme, Scheme::Light);
-    assert_eq!(request.pane.as_deref(), Some("4242"));
     assert_eq!(request.source, Some(source.canonicalize().unwrap()));
     assert!(request.source_hash.is_some());
     assert!(request.source_backed);

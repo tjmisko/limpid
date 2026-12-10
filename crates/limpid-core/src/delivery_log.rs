@@ -228,7 +228,6 @@ fn agent_page_request(page: &Path) -> Handoff {
     Handoff {
         path,
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -376,7 +375,6 @@ fn unsent_page(meta_path: &Path, markdown: &Path) -> Option<(SystemTime, UnsentP
     let request = Handoff {
         path: markdown.to_path_buf(),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -539,7 +537,7 @@ mod tests {
             session_id: Some("session-1".into()),
             turn_ordinal: None,
             feedback_hash: "hash".into(),
-            via: DeliveryVia::Pane,
+            via: DeliveryVia::Command,
             socket: "absent".into(),
             error,
         }
@@ -566,7 +564,6 @@ mod tests {
         Handoff {
             path: markdown,
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -712,7 +709,7 @@ mod tests {
             ..Paths::default()
         };
         let report = DeliveryReport {
-            via: DeliveryVia::Pane,
+            via: DeliveryVia::Command,
             socket_outcome: None,
             error: None,
             feedback_hash: "hash".into(),

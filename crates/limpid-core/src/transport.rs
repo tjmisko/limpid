@@ -32,8 +32,6 @@ pub struct Handoff {
     pub path: PathBuf,
     pub theme: Scheme,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
@@ -255,7 +253,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/closed.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -279,7 +276,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/agent.html".into(),
             theme: Scheme::Dark,
-            pane: Some("3".into()),
             source: None,
             source_hash: None,
             source_backed: false,
@@ -309,7 +305,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/a.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -338,7 +333,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/agent.html".into(),
             theme: Scheme::Dark,
-            pane: Some("3".into()),
             source: None,
             source_hash: None,
             source_backed: false,
@@ -355,7 +349,6 @@ mod tests {
         let handoff = Handoff {
             path: "/tmp/a.html".into(),
             theme: Scheme::Light,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -387,7 +380,7 @@ mod tests {
     #[test]
     fn handoff_limits_payload_size_and_preserves_optional_fields() {
         let request = receive(&b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\"}\n"[..]).unwrap();
-        assert!(request.pane.is_none());
+        assert!(request.source.is_none());
 
         let oversized = "x".repeat(1 << 20);
         let payload = format!("{{\"path\":\"{oversized}\",\"theme\":\"dark\"}}\n");
@@ -489,7 +482,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/valid.html".into(),
             theme: Scheme::Light,
-            pane: Some("7".into()),
             source: None,
             source_hash: None,
             source_backed: false,

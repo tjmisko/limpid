@@ -121,8 +121,7 @@ finds them. `limpid setup codex` and `limpid setup pi` do the same later; see
 [integrations/codex/README.md](integrations/codex/README.md) for what Codex
 then needs from you. With Codex, the
 default reply command hands your comments to the `codex` command; for a page
-that did not come from an agent, it types them into the WezTerm pane that
-opened the page, or copies them to the clipboard when there is none.
+whose agent has no listener, it copies them to the clipboard.
 ## Open a page
 
 ```sh

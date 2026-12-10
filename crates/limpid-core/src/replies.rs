@@ -287,7 +287,6 @@ pub fn deliver_reply(
     agent: &str,
     session: Option<&str>,
     source: Option<&Path>,
-    pane: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // A reply command may daemonize (wl-copy does) and keep inherited pipes
     // open, so capture stderr in a file instead of waiting for a pipe to close.
@@ -300,7 +299,6 @@ pub fn deliver_reply(
         .env_remove("LIMPID_AGENT")
         .env_remove("LIMPID_SESSION")
         .env_remove("LIMPID_SOURCE")
-        .env_remove("LIMPID_PANE")
         .env("LIMPID_AGENT", agent);
     if let Some(path) = path_with_own_directory() {
         command.env("PATH", path);
@@ -310,9 +308,6 @@ pub fn deliver_reply(
     }
     if let Some(value) = source {
         command.env("LIMPID_SOURCE", value);
-    }
-    if let Some(value) = pane {
-        command.env("LIMPID_PANE", value);
     }
     let mut child = command.spawn()?;
     child
@@ -1024,8 +1019,10 @@ pub fn deliver_changed_with(
 pub enum DeliveryVia {
     /// The agent's feedback listener accepted the prompt.
     Socket,
-    /// The reply command (typing into the pane, or the clipboard) succeeded.
-    Pane,
+    /// The reply command succeeded (`codex queue`, the clipboard, or a
+    /// configured command). Logs written before 0.1 call it `pane`.
+    #[serde(alias = "pane")]
+    Command,
     /// Neither route worked: the agent did not get the feedback.
     None,
 }
@@ -1146,7 +1143,7 @@ fn deliver_or_wake_checked(
     };
     let Err(pane_error) = deliver_with_command(request, &pane_message, command) else {
         return Ok(DeliveryReport {
-            via: DeliveryVia::Pane,
+            via: DeliveryVia::Command,
             socket_outcome,
             error: None,
             feedback_hash: String::new(),
@@ -1279,7 +1276,7 @@ pub fn export_feedback(
     let path = PathBuf::from(name);
     atomic_write(&path, message.as_bytes())?;
     if !hook.trim().is_empty() {
-        deliver_reply(hook, &message, "file", None, Some(base), None).map_err(|error| {
+        deliver_reply(hook, &message, "file", None, Some(base)).map_err(|error| {
             format!(
                 "exported to {}, but export hook failed: {error}",
                 path.display()
@@ -1545,7 +1542,8 @@ fn load_settings(paths: &Paths) -> Result<crate::settings::Settings, Box<dyn Err
 }
 
 /// A page imported over the bridge is a read-only preview until the return
-/// path exists; it must never reach a local pane, clipboard or listener.
+/// path exists; it must never reach a local reply command, clipboard or
+/// listener.
 fn delivery_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
     let meta = page_meta(request)?;
     if meta.get("remote").is_some_and(|remote| !remote.is_null()) {
@@ -1603,7 +1601,6 @@ pub fn deliver_with_command(
             .unwrap_or("file"),
         meta.get("session_id").and_then(serde_json::Value::as_str),
         source.as_deref(),
-        request.pane.as_deref(),
     )
 }
 
@@ -2017,7 +2014,6 @@ mod tests {
         Handoff {
             path: page.to_path_buf(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -2156,7 +2152,6 @@ mod tests {
             "pi",
             None,
             None,
-            None,
         )
         .unwrap();
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
@@ -2168,7 +2163,6 @@ mod tests {
             "cat >/dev/null; printf 'bad \\377 error' >&2; exit 7",
             "reply",
             "pi",
-            None,
             None,
             None,
         )
@@ -2185,7 +2179,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let seen = dir.join("path");
         let command = format!("cat >/dev/null; printf '%s' \"$PATH\" > {}", seen.display());
-        deliver_reply(&command, "reply", "pi", None, None, None).unwrap();
+        deliver_reply(&command, "reply", "pi", None, None).unwrap();
         let own = std::env::current_exe().unwrap();
         let own = own.parent().unwrap();
         let path = fs::read_to_string(&seen).unwrap();
@@ -2222,7 +2216,7 @@ mod tests {
         let message_path = dir.join("message");
         let context_path = dir.join("context");
         let command = format!(
-            "cat > {}; printf '%s|%s|%s|%s' \"$LIMPID_AGENT\" \"$LIMPID_SESSION\" \"$LIMPID_SOURCE\" \"$LIMPID_PANE\" > {}",
+            "cat > {}; printf '%s|%s|%s' \"$LIMPID_AGENT\" \"$LIMPID_SESSION\" \"$LIMPID_SOURCE\" > {}",
             message_path.display(),
             context_path.display()
         );
@@ -2232,13 +2226,12 @@ mod tests {
             "pi",
             Some("session-42"),
             Some(Path::new("/tmp/turn.jsonl")),
-            Some("7"),
         )
         .unwrap();
         assert_eq!(fs::read_to_string(&message_path).unwrap(), "q1: SQLite");
         assert_eq!(
             fs::read_to_string(&context_path).unwrap(),
-            "pi|session-42|/tmp/turn.jsonl|7"
+            "pi|session-42|/tmp/turn.jsonl"
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -2271,7 +2264,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: Some("7".into()),
             source: None,
             source_hash: None,
             source_backed: false,
@@ -2300,7 +2292,7 @@ mod tests {
         assert!(review.contains("Use SQLite"));
         assert!(review.contains("Check size"));
         let command = format!(
-            "cat > '{}'; printf '%s\\n' \"$LIMPID_AGENT\" \"$LIMPID_SESSION\" \"$LIMPID_SOURCE\" \"$LIMPID_PANE\" > '{}'",
+            "cat > '{}'; printf '%s\\n' \"$LIMPID_AGENT\" \"$LIMPID_SESSION\" \"$LIMPID_SOURCE\" > '{}'",
             delivered.display(),
             context.display()
         );
@@ -2311,7 +2303,7 @@ mod tests {
                 .unwrap()
                 .lines()
                 .collect::<Vec<_>>(),
-            vec!["codex", "session-1", source.to_str().unwrap(), "7"]
+            vec!["codex", "session-1", source.to_str().unwrap()]
         );
 
         fs::remove_file(context).unwrap();
@@ -2350,7 +2342,6 @@ mod tests {
         let request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -2444,7 +2435,6 @@ mod tests {
                 request: Handoff {
                     path: page,
                     theme: Scheme::Dark,
-                    pane: None,
                     source: None,
                     source_hash: None,
                     source_backed: false,
@@ -2560,7 +2550,7 @@ mod tests {
                 server.join().unwrap();
             }
 
-            assert_eq!(report.via, DeliveryVia::Pane, "{name}");
+            assert_eq!(report.via, DeliveryVia::Command, "{name}");
             assert_eq!(
                 crate::delivery_log::socket_label(report.socket_outcome.as_ref()),
                 label
@@ -2582,7 +2572,7 @@ mod tests {
         let fixture = DeliveryFixture::new("both-fail").with_socket();
 
         // Reading stdin first keeps the write from racing the exit (EPIPE).
-        let report = fixture.attempt("cat > /dev/null; echo pane is gone >&2; exit 3");
+        let report = fixture.attempt("cat > /dev/null; echo command failed >&2; exit 3");
 
         assert_eq!(report.via, DeliveryVia::None);
         assert!(matches!(
@@ -2591,7 +2581,7 @@ mod tests {
         ));
         let error = report.error.unwrap();
         assert!(error.contains("no agent is listening"), "{error}");
-        assert!(error.contains("pane is gone"), "{error}");
+        assert!(error.contains("command failed"), "{error}");
         assert!(feedback_changed(&fixture.request).unwrap());
         assert!(deliver_changed_with(&fixture.request, "Answer", "exit 3").is_err());
     }
@@ -2603,7 +2593,7 @@ mod tests {
 
         let report = fixture.attempt(&fixture.working_command());
 
-        assert_eq!(report.via, DeliveryVia::Pane);
+        assert_eq!(report.via, DeliveryVia::Command);
         assert_eq!(report.socket_outcome, None);
         assert!(fixture.delivered.exists());
     }
@@ -2677,14 +2667,14 @@ mod tests {
                 .unwrap()
                 .contains("reply command")
         );
-        assert_eq!(lines[1]["via"], "pane");
+        assert_eq!(lines[1]["via"], "command");
         assert!(lines[1]["error"].is_null());
         assert_eq!(
             lines[1]["feedback_hash"],
             delivered_hash(&fixture.request).unwrap().unwrap()
         );
         let meta = page_meta(&fixture.request).unwrap();
-        assert_eq!(meta["last_delivery"]["via"], "pane");
+        assert_eq!(meta["last_delivery"]["via"], "command");
         assert!(meta["last_delivery"]["error"].is_null());
     }
 
@@ -2705,7 +2695,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -2736,7 +2725,6 @@ mod tests {
         let request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -2766,7 +2754,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
@@ -2821,7 +2808,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
@@ -2876,7 +2862,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
             source_backed: false,
@@ -2960,7 +2945,6 @@ mod tests {
         let mut request = Handoff {
             path: page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some(page.clone()),
             source_hash: Some(hash),
             source_backed: false,

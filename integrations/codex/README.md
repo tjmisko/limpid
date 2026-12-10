@@ -31,8 +31,8 @@ the default `reply.command = "limpid-core send"`. Custom reply commands still
 take precedence. Feedback contains the question/comment context and the page
 pull command. Delivery errors preserve the saved feedback. A resume warning
 is reported even if queue exits successfully; check the queue before retrying
-to avoid duplicating an already queued message. Clipboard and terminal-pane
-fallbacks remain available for non-Codex pages.
+to avoid duplicating an already queued message. For other pages without a
+listener, the default command copies the feedback to the clipboard.
 
 Requires Codex with `UserPromptSubmit` hooks and `queue --resume` (developed
 against 0.166.0). Local daemon sessions are the initial delivery target;

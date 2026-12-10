@@ -1406,7 +1406,6 @@ impl DocPage {
             let handoff = Handoff {
                 path,
                 theme: self.theme.scheme,
-                pane: None,
                 source: None,
                 source_hash: None,
                 source_backed: false,
@@ -3935,7 +3934,6 @@ mod tests {
         let handoff = Handoff {
             path: path.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -4070,7 +4068,6 @@ mod tests {
         Handoff {
             path: path.to_path_buf(),
             theme: Scheme::Dark,
-            pane: None,
             source: source.map(Path::to_path_buf),
             source_hash: None,
             source_backed: true,

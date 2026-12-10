@@ -492,7 +492,6 @@ fn handoff(path: PathBuf, source: Option<(PathBuf, &str)>) -> Handoff {
     Handoff {
         path,
         theme: Scheme::Dark,
-        pane: None,
         source_backed: source.is_some(),
         source,
         source_hash: hash,

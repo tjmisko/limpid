@@ -231,7 +231,6 @@ mod tests {
             source: Some(path.into()),
             source_hash: None,
             source_backed: false,
-            pane: None,
             theme: Scheme::Dark,
             args: Vec::new(),
             cwd: None,

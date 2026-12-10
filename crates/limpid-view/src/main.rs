@@ -168,7 +168,6 @@ fn handoff_for(target: &Path, scheme: Scheme) -> Handoff {
     Handoff {
         path: target.to_path_buf(),
         theme: scheme,
-        pane: None,
         source: Some(target.to_path_buf()),
         source_hash: None,
         source_backed: false,
@@ -400,7 +399,6 @@ mod tests {
         let request = Handoff {
             path: "/cache/page.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some("/work/notes.md".into()),
             source_hash: None,
             source_backed: true,

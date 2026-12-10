@@ -39,8 +39,7 @@ limpid-core <agent> [spec]  ─▶  ~/.cache/limpid/<page>.html + <page>.md + <p
 limpid <file.md | page.html | ->      small binary, does not link winit
    │   .md, stdin and agent pages → limpid-view
    │   plain .html                → refused: open it in a browser
-   │   captures $WEZTERM_PANE, if set (reply fallback, see Delivery)
-   │   Unix socket: {path, theme, pane, source}
+   │   Unix socket: {path, theme, source}
    ▼
 limpid-view
  winit + softbuffer, own layout
@@ -399,17 +398,13 @@ variables:
 | `LIMPID_AGENT` | `claude`, `codex`, `pi` or `file` | page meta |
 | `LIMPID_SESSION` | Session id, when the page came from a transcript | page meta |
 | `LIMPID_SOURCE` | Path of the page's source | page meta |
-| `LIMPID_PANE` | Terminal pane that opened the page | `$WEZTERM_PANE`, captured by `limpid` and sent in the handoff |
 
 The default command, `limpid-core send`, queues Codex feedback to the page's
 session ID with `codex queue --thread ID --message TEXT --resume`. Queue or
 resume errors are reported without retrying a possibly queued message.
-For other pages, when `limpid` was started inside WezTerm, it types the
-message into that pane with `wezterm cli send-text --pane-id $LIMPID_PANE` and
-does **not** press Enter, so you can still review it in the agent's own
-prompt. Otherwise it copies the message to the clipboard. The WezTerm step
-predates the listeners and is the only terminal-specific code in limpid; no
-other terminal is supported there.
+For other pages it copies the message to the clipboard. limpid never types
+into a terminal: an agent without a listener gets its feedback by paste, or
+by `limpid-core feedback`.
 
 ## Feedback loop
 
@@ -581,8 +576,8 @@ source: nothing renders diagrams.
 
 - **Runtime:** macOS, or Linux with a Wayland or X11 session. Windows is not
   supported yet. On Linux a clipboard tool (`wl-copy`, `xclip` or `xsel`, or
-  `[clipboard]` commands); macOS needs none. `wezterm` for `send` to type into a
-  pane. `nvim` only with `editor.mode = "nvim"`.
+  `[clipboard]` commands); macOS needs none. `nvim` only with
+  `editor.mode = "nvim"`.
 - **Installing grammars:** `git` and a C compiler.
 - **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
   `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`; in

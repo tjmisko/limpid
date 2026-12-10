@@ -136,7 +136,6 @@ fn harness_with(name: &str, source: &str, file_backed: bool, settings: &str) -> 
     let handoff = Handoff {
         path: page.clone(),
         theme: Scheme::Dark,
-        pane: None,
         source: file_backed.then(|| page.clone()),
         source_hash: None,
         source_backed: false,
@@ -1227,7 +1226,6 @@ fn should_show_what_the_sidecar_already_holds_when_the_page_opens() {
     let handoff = Handoff {
         path: page,
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -1444,11 +1442,11 @@ fn should_keep_the_page_open_with_disconnected_from_agent_session_when_socket_an
 
 #[cfg(unix)]
 #[test]
-fn should_close_the_page_and_record_delivery_when_the_pane_fallback_succeeds() {
-    let dir = scratch("pane-fallback");
+fn should_close_the_page_and_record_delivery_when_the_reply_command_succeeds() {
+    let dir = scratch("command-fallback");
     let delivered = dir.join("delivered.txt");
     let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
-    let mut h = harness_with("pane-fallback-page", QUESTIONS, false, &settings);
+    let mut h = harness_with("command-fallback-page", QUESTIONS, false, &settings);
     h.point_at_socket(&h.dir.join("gone.sock"));
     h.fb.act(FeedbackAction::PickOption(2), Some(&h.field_src("q1")));
 
@@ -1468,7 +1466,7 @@ fn should_close_the_page_and_record_delivery_when_the_pane_fallback_succeeds() {
     );
     let log = h.delivery_log();
     assert_eq!(log.len(), 1);
-    assert_eq!(log[0]["via"], "pane");
+    assert_eq!(log[0]["via"], "command");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1529,7 +1527,7 @@ fn should_not_block_the_event_loop_while_a_send_waits_for_the_agent() {
 
     assert!(frame.contains("Postgres"), "{frame}");
     assert!(h.fb.take_close(), "the agent accepted: the page closes");
-    assert!(!delivered.exists(), "the socket took it; no pane fallback");
+    assert!(!delivered.exists(), "the socket took it; no reply command");
     assert_eq!(h.delivery_log()[0]["via"], "socket");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1870,7 +1868,6 @@ fn should_pass_the_configured_command_and_size_to_the_spawner() {
     let handoff = Handoff {
         path: page,
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -1909,7 +1906,6 @@ fn should_flash_a_problem_when_the_sidecar_cannot_be_read() {
     let handoff = Handoff {
         path: page,
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -1934,7 +1930,6 @@ fn second_window(h: &Harness) -> Feedback {
     let handoff = Handoff {
         path: h.page.clone(),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,

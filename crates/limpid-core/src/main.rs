@@ -9,9 +9,9 @@ use limpid_core::{
 use serde_json::Value;
 use std::{
     error::Error,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 fn main() {
@@ -626,23 +626,6 @@ fn send() -> Result<(), Box<dyn Error>> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() || stderr.to_ascii_lowercase().contains("warning") {
             return Err(format!("Codex feedback delivery needs attention (do not resend without checking the queue): {}", stderr.trim()).into());
-        }
-        return Ok(());
-    }
-    let pane = std::env::var("LIMPID_PANE")
-        .ok()
-        .filter(|pane| !pane.is_empty());
-    if let Some(pane) = pane {
-        let mut command = Command::new("wezterm");
-        command.args(["cli", "send-text", "--pane-id", &pane]);
-        let mut child = command.stdin(Stdio::piped()).spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("reply command has no stdin")?
-            .write_all(message.as_bytes())?;
-        if !child.wait()?.success() {
-            return Err("reply command failed".into());
         }
         return Ok(());
     }

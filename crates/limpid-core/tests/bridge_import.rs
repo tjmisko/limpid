@@ -272,7 +272,6 @@ fn should_match_an_ordinary_local_agent_page_when_comparing_files_and_handoff() 
         Handoff {
             path: imported.markdown.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,

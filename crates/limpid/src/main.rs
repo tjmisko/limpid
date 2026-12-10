@@ -395,8 +395,7 @@ struct Opening {
 
 /// Hand the page to its viewer, starting the viewer when it is not running.
 fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
-    let pane = std::env::var("WEZTERM_PANE").ok();
-    let handoff = view_handoff(opening, pane)?;
+    let handoff = view_handoff(opening)?;
     if opening.separate {
         let mut child = viewer_command()?
             .arg("--separate")
@@ -500,7 +499,7 @@ fn picked_path(bytes: &[u8]) -> Option<PathBuf> {
 /// The native viewer reads the Markdown itself. A file named on the command
 /// line is its own source; an agent page opens its sidecar Markdown and keeps
 /// its replies beside it; standard input becomes a cached Markdown file.
-fn view_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<dyn Error>> {
+fn view_handoff(opening: &Opening) -> Result<Handoff, Box<dyn Error>> {
     let (path, source, source_hash) = match &opening.target {
         Target::Markdown(path) => {
             let bytes = std::fs::read(path)?;
@@ -536,7 +535,6 @@ fn view_handoff(opening: &Opening, pane: Option<String>) -> Result<Handoff, Box<
     Ok(Handoff {
         path,
         theme: opening.scheme,
-        pane,
         source,
         source_hash,
         source_backed: opening.source_backed,

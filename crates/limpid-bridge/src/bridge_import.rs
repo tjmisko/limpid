@@ -229,7 +229,6 @@ pub fn handoff_for(imported: &Imported, theme: Scheme) -> Handoff {
     Handoff {
         path: imported.markdown.clone(),
         theme,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,

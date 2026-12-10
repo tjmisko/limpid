@@ -144,7 +144,6 @@ fn handoff(path: &str) -> Handoff {
     Handoff {
         path: PathBuf::from(path),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -908,7 +907,6 @@ mod sending {
             let handoff = Handoff {
                 path: self.page.clone(),
                 theme: Scheme::Dark,
-                pane: None,
                 source: None,
                 source_hash: None,
                 source_backed: false,
@@ -1023,7 +1021,6 @@ mod sending {
         let saved = limpid_core::replies::saved_replies(&Handoff {
             path: agent.page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,

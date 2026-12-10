@@ -810,7 +810,6 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
         .is_some_and(|extension| {
             extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
         });
-    let pane = std::env::var("WEZTERM_PANE").ok();
     let describe = |error: std::io::Error, path: &Path| format!("{}: {error}", path.display());
     if is_html {
         // An agent page: its Markdown sidecar, with replies kept beside it.
@@ -823,7 +822,6 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
             .map(|markdown| Handoff {
                 path: markdown,
                 theme: scheme,
-                pane,
                 source: None,
                 source_hash: None,
                 source_backed: false,
@@ -838,7 +836,6 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
         .map(|(bytes, canonical)| Handoff {
             path: canonical.clone(),
             theme: scheme,
-            pane,
             source: Some(canonical),
             source_hash: Some(limpid_core::replies::source_hash(&bytes)),
             source_backed: true,
@@ -2979,7 +2976,6 @@ mod tests {
         let request = Handoff {
             path: markdown,
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
