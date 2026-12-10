@@ -6,10 +6,13 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -106,8 +109,20 @@ impl Drop for Home {
 }
 
 impl Run {
+    /// Retries a spawn that fails with "Text file busy": the copy of `limpid`
+    /// was just written, and a child forked by another test thread can hold
+    /// that write handle open until it execs.
     fn of(mut command: Command) -> Self {
-        let output = command.output().unwrap();
+        let mut attempts = 0;
+        let output = loop {
+            match command.output() {
+                Err(error) if error.kind() == ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                    attempts += 1;
+                    thread::sleep(Duration::from_millis(20));
+                }
+                result => break result.unwrap(),
+            }
+        };
         Self {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
