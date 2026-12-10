@@ -1,24 +1,24 @@
-# limpid design
+Limpid is for reading and responding to markdown, especially
+agent-written markdown, from the keyboard. It opens agent
+responses and markdown files as clean pages in a lightweight
+window and allows you to comment inline on blocks of agent text
+and send your feedback back in compact form to the agent at a
+keystroke.
 
-limpid is for reading and responding to agent-written text from
-the keyboard. It opens agent responses and markdown files as clean
-pages in a lightweight window and allows you to comment inline on
-blocks of agent text and send your feedback back in compact form
-to the agent at a keystroke.
+## Guiding Principles
 
-## Guiding principles
-
-- **Fast to readable text.** With a viewer already running, under 150 ms
+- **Fast.** With a limpid process already running, under 150 ms
   from command to visible window for a 2,000-line file. Cold start under
-  0.3 s.
+  300 ms.
 - **Small.** One Rust workspace and one native viewer process shared by all
-  windows. No Python, Node or npm at runtime or build time. Math typesetting
-  runs as a helper process that is not resident while unused, and so does
-  Neovim when it is chosen as the editor.
-- **Driven from the keyboard.** Every action has a key. The mouse is optional
-  but still well supported.
-- **Transparent to agents.** Agents write ordinary markdown. Nothing limpid
-  asks of them looks odd in a terminal.
+  windows. No Python, Node or npm at runtime or build time. Math
+  typesetting runs as a helper process that is not resident while
+  unused, as does Neovim when it is chosen as the editor.
+- **Keyboard Driven.** Every action has a key. The mouse is optional
+  but supported.
+- **Transparent.** Agents write ordinary markdown, and receive plaintext
+  responses keyed to the text. Agents have to do almost nothing to use
+  limpid effectively.
 
 ## Non-goals
 
@@ -58,8 +58,8 @@ the other three link it.
 | `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the text box for replies and comments (built in, or an embedded Neovim), delivery, file watching and the math helper process. |
 | `limpid-platform` | lib | What differs between macOS and Linux: the home, config, cache, data and runtime directories, the local sockets, private files, detached child processes and the clipboard commands. No GUI toolkit. |
 
-`limpid` must not link a GUI toolkit. The dynamic linker maps every linked
-library at startup, so keeping winit out of `limpid` keeps the handoff path to
+`limpid` does not link a GUI toolkit. The dynamic linker maps every linked
+library at startup; keeping winit out of `limpid` keeps the handoff path to
 a few milliseconds.
 
 ### Commands

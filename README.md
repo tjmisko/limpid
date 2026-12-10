@@ -1,28 +1,27 @@
----
-name: limpid
-canonical: Limpid
----
-
-# limpid
+# Limpid
 
 Limpid renders Markdown as clean, clear, keyboard-navigable pages in a small
 native window.
 
-You can also comment on any rendered block and send a compact
-reply back to your agent.
+From a coding agent session in the terminal, type `/read` to open
+the full response, with nice table rendering, syntax highlighting
+for codeblocks, a section navigation rail, and vim-style `:!`
+execution. Add comments or edit agent-written text inline, and
+when you leave, your feedback is automatically sent back to the
+session you opened the window from.
 
-Limpid is built for working with coding agent artifacts and transcripts, but it's
+Limpid is built for working with coding agent responses, but it's
 also a snappy markdown reader.
 
 
 ## Use Case
-* You want to use coding agents from a harness in the terminal, but sometimes you
-want a nicer reading environment for long agent responses that include tables, 
-codeblocks, and latex.
-* You want to navigate agent responses quickly using a keyboard-first, vim-inspired
-workflow.
-* Leave comments to steer the agent and ask questions *in situ* in the agent's 
-response as you read it.
+* Leave comments to steer the agent or ask questions
+  *in situ* in the agent's response as you read it.
+* Navigate agent responses quickly using a minimal,
+  keyboard-first, vim-flavored interface.
+* Keep using coding agents from a harness in the terminal
+  while dealing with long responses with tables, codeblocks,
+  and LaTeX without squinting or terminal scrollback problems.
 
 ## Install
 
