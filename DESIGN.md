@@ -39,7 +39,7 @@ limpid-core <agent> [spec]  ─▶  ~/.cache/limpid/<page>.html + <page>.md + <p
 limpid <file.md | page.html | ->      small binary, does not link winit
    │   .md, stdin and agent pages → limpid-view
    │   plain .html                → refused: open it in a browser
-   │   captures $WEZTERM_PANE
+   │   captures $WEZTERM_PANE, if set (reply fallback, see Delivery)
    │   Unix socket: {path, theme, pane, source}
    ▼
 limpid-view
@@ -49,6 +49,15 @@ limpid-view
    │  child process, never blocking the UI
    └─▶ limpid-core math FILE        typeset formulas → ~/.cache/limpid/math
 ```
+
+An **agent page** is one or more turns of an agent session, rendered by
+`limpid-core <agent> <spec>` into three files in `~/.cache/limpid`:
+`<page>.md` (the turns as Markdown, which the viewer shows),
+`<page>.meta.json` (agent, session id, title, and the session's feedback
+listener when it has one) and `<page>.html`. The `.html` path is the page's
+identity: integrations print it, `limpid` accepts it, and comments and replies
+are stored beside it. `limpid` treats an `.html` file as an agent page only
+when both sibling files exist; any other HTML is refused.
 
 One Cargo workspace of four crates. `limpid-platform` is not in the diagram:
 the other three link it.
@@ -84,7 +93,7 @@ limpid-core AGENT [spec]           the agent's newest turn(s) -> page path
 limpid-core grammars sync | list   install the configured grammars / show catalog
 limpid-core instructions           the one-line agent instruction (see Questions)
 limpid-core feedback <page.html>   saved answers and comments (--json, --session)
-limpid-core send                   reply command: type stdin into $LIMPID_PANE
+limpid-core send                   default reply command (see Delivery)
 limpid-core unsent                 pages whose saved feedback was not delivered
 limpid-core listen SOCKET          wake listener for an integration that cannot bind sockets
 limpid-core ack SOCKET ID 0|1 [queued]
@@ -378,8 +387,12 @@ question is an answer to that question. Unanswered fields are left out.
 
 ### Delivery
 
-The viewer delivers a reply by running `reply.command`, with the message on stdin
-and these environment variables:
+When the page's meta names a feedback listener (the Claude Code plugin and
+the pi extension each run one per session), the viewer sends the message to
+that socket, and the agent receives it as its next prompt. That is the normal
+path. When there is no listener, or it does not accept, the viewer runs
+`reply.command` instead, with the message on stdin and these environment
+variables:
 
 | Variable | Meaning | Source |
 |---|---|---|
@@ -391,12 +404,12 @@ and these environment variables:
 The default command, `limpid-core send`, queues Codex feedback to the page's
 session ID with `codex queue --thread ID --message TEXT --resume`. Queue or
 resume errors are reported without retrying a possibly queued message.
-For other pages it types the message into the agent's pane with
-`wezterm cli send-text --pane-id $LIMPID_PANE` and does **not** press Enter, so
-you can still review it in the agent's own prompt. It falls back to the
-clipboard when no pane is known. Agent-specific delivery (for example a pi
-extension that receives the message directly) plugs in through the same
-setting.
+For other pages, when `limpid` was started inside WezTerm, it types the
+message into that pane with `wezterm cli send-text --pane-id $LIMPID_PANE` and
+does **not** press Enter, so you can still review it in the agent's own
+prompt. Otherwise it copies the message to the clipboard. The WezTerm step
+predates the listeners and is the only terminal-specific code in limpid; no
+other terminal is supported there.
 
 ## Feedback loop
 
@@ -508,9 +521,10 @@ limpid-view ── connect, one JSON line ──▶ $XDG_RUNTIME_DIR/limpid/<ses
   Codex or a plain file) falls back to `reply.command`.
 
 `:wq` writes the sidecar before it attempts delivery, so feedback is never
-lost when the wake fails. The socket exists only to auto-send and start a turn;
-without it (Codex, or an agent that has exited) the user
-says the feedback is in limpid and the agent pulls it with
+lost when the wake fails. The socket exists only to auto-send and start a turn.
+Codex has no socket; `reply.command` queues its feedback with `codex queue`
+(see Delivery). When nothing reaches the agent (it has exited, or the queue
+failed), the user says the feedback is in limpid and the agent pulls it with
 `limpid-core feedback <page>`. Delivery is a convenience, not the record.
 
 ### Waiting without burning turns
