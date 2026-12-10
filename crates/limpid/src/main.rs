@@ -109,7 +109,7 @@ fn choose_viewer(target: &Target, forced: Option<Viewer>) -> Result<Viewer, Stri
         (Target::Html { sidecar: None, .. }, Some(Viewer::View)) => {
             Err("the native viewer opens Markdown; this HTML page has no Markdown beside it".into())
         }
-        (Target::Html { sidecar: None, .. }, _) if cfg!(not(target_os = "linux")) => {
+        (Target::Html { sidecar: None, .. }, _) if !limpid_platform::launch::WEB_HOST => {
             Err(host_unavailable())
         }
         (_, Some(viewer)) => Ok(viewer),

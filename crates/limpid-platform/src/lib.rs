@@ -25,6 +25,10 @@ pub use os::{files::create_private, launch::detached, launch::shell};
 pub mod launch {
     pub use crate::os::launch::*;
 
+    /// Whether limpid-host, the WebKitGTK window for HTML pages, is built
+    /// for this OS. Without it, HTML opens only through its Markdown sidecar.
+    pub const WEB_HOST: bool = cfg!(target_os = "linux");
+
     /// The program that opens a file in the desktop's default application on
     /// `os` (as in [`std::env::consts::OS`]), or `None` where there is no
     /// such program to run.
