@@ -19,7 +19,7 @@ use std::{
     ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Stdio},
+    process::{Command, Stdio},
     sync::mpsc::{Receiver, channel},
     thread,
     time::{Duration, Instant},
@@ -241,7 +241,7 @@ impl Helpers {
             match spawn(&job) {
                 Ok((child, stderr)) => self.running.push(Running {
                     job,
-                    child: Group::new(child),
+                    child,
                     started: Instant::now(),
                     stderr,
                 }),
@@ -315,15 +315,16 @@ impl Drop for Helpers {
     }
 }
 
-fn spawn(job: &HelperJob) -> std::io::Result<(Child, Receiver<String>)> {
-    let mut child = limpid_platform::detached(&job.program)
-        .args(&job.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
+fn spawn(job: &HelperJob) -> std::io::Result<(Group, Receiver<String>)> {
+    let mut child = Group::spawn(
+        Command::new(&job.program)
+            .args(&job.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )?;
     let (sender, receiver) = channel();
-    if let Some(mut pipe) = child.stderr.take() {
+    if let Some(mut pipe) = child.take_stderr() {
         thread::spawn(move || {
             let mut kept = Vec::new();
             let _ = (&mut pipe)
