@@ -1,3 +1,5 @@
+# Limpid
+
 Limpid is for reading and responding to markdown, especially
 agent-written markdown, from the keyboard. It opens agent
 responses and markdown files as clean pages in a lightweight
