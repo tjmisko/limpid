@@ -798,7 +798,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
 }
 
 /// Why an HTML file with no Markdown beside it cannot be opened.
-pub const PLAIN_HTML: &str = "limpid reads Markdown and agent pages; open HTML files in a browser";
+pub const PLAIN_HTML: &str = "Limpid reads Markdown and agent pages; open HTML files in a browser";
 
 /// What opening `path` in this window takes: the handoff `limpid <path>` would
 /// send. An HTML file that is not an agent page is an error: there is no
@@ -1956,7 +1956,7 @@ impl PickerPage {
 
 impl Page for PickerPage {
     fn title(&self) -> String {
-        "limpid".into()
+        "Limpid".into()
     }
 
     fn paint(&mut self, canvas: &mut Canvas, scale: f32) {

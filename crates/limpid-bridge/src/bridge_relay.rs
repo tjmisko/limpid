@@ -406,11 +406,11 @@ fn connect_message(socket: &Path, error: &BridgeError) -> String {
             code: ErrorCode::IncompatibleVersion,
             message,
         } => format!(
-            "this host and the machine running `limpid bridge serve` run incompatible limpid versions \
-             ({message}); install the same limpid release on both"
+            "this host and the machine running `limpid bridge serve` run incompatible Limpid versions \
+             ({message}); install the same Limpid release on both"
         ),
         BridgeError::Remote { code, message } => {
-            format!("the local limpid refused the connection ({code:?}): {message}")
+            format!("the local Limpid refused the connection ({code:?}): {message}")
         }
         other => format!("bridge handshake failed: {other}"),
     }
@@ -820,13 +820,13 @@ mod tests {
         };
         let message = connect_message(Path::new("/tmp/x.sock"), &error);
         assert!(
-            message.contains("incompatible limpid versions"),
+            message.contains("incompatible Limpid versions"),
             "{message}"
         );
         assert!(
             message.contains("speaks version 2") && message.contains("speaks 1"),
             "{message}"
         );
-        assert!(message.contains("same limpid release"), "{message}");
+        assert!(message.contains("same Limpid release"), "{message}");
     }
 }

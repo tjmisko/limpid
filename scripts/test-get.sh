@@ -113,7 +113,7 @@ esac
 case $name in
   limpid)
     if [ "\${FAKE_LIMPID_EXIT:-0}" != 0 ]; then
-      echo "settings.json is not valid JSON, so limpid changed nothing in it." >&2
+      echo "settings.json is not valid JSON, so Limpid changed nothing in it." >&2
     fi
     exit "\${FAKE_LIMPID_EXIT:-0}"
     ;;
@@ -442,8 +442,8 @@ test_setup_runs_for_codex_and_pi() {
   check "ran limpid setup codex" contains "$case_log" "limpid setup codex"
   check "ran limpid setup pi" contains "$case_log" "limpid setup pi"
   check "did not run limpid setup claude" lacks "$case_log" "setup claude"
-  check "says it is connecting Codex" contains "$case_out" "Connecting limpid to Codex"
-  check "says it is connecting pi" contains "$case_out" "Connecting limpid to pi"
+  check "says it is connecting Codex" contains "$case_out" "Connecting Limpid to Codex"
+  check "says it is connecting pi" contains "$case_out" "Connecting Limpid to pi"
   check "codex folder untouched" empty_dir "$case_home/.codex"
   check "pi folder untouched" empty_dir "$case_home/.pi"
 }
@@ -477,7 +477,7 @@ test_other_setup_declined() {
   check "exit status 0" status_is 0
   check "three executables installed" three_installed "$sandbox/prefix/bin"
   check "says it is installed but not connected" contains "$case_err" \
-    "limpid is installed, but it is not connected to Codex yet."
+    "Limpid is installed, but it is not connected to Codex yet."
   check "says how to try again" contains "$case_err" "$sandbox/prefix/bin/limpid setup codex"
   check "no failure reported" lacks "$case_err" "The step that failed"
   check "no issue link" lacks "$case_err" "issues/new"
@@ -513,7 +513,7 @@ test_setup_declined() {
   check "three executables installed" three_installed "$sandbox/prefix/bin"
   check "prints what setup said" contains "$case_out" "settings.json is not valid JSON"
   check "says it is installed but not connected" contains "$case_err" \
-    "limpid is installed, but it is not connected to Claude Code yet."
+    "Limpid is installed, but it is not connected to Claude Code yet."
   check "does not claim the plugin is registered" lacks "$case_out" "Claude Code plugin registered"
   check "no failure reported" lacks "$case_err" "The step that failed"
   check "no issue link" lacks "$case_err" "issues/new"
@@ -521,7 +521,7 @@ test_setup_declined() {
   check "gh not called" absent "$gh_log"
   check "still prints the PATH hint" contains "$case_err" "is not on your PATH"
   check "next steps start with connecting" contains "$case_out" \
-    "1. Connect limpid to Claude Code: follow the message above, or run: $sandbox/prefix/bin/limpid setup claude"
+    "1. Connect Limpid to Claude Code: follow the message above, or run: $sandbox/prefix/bin/limpid setup claude"
   check "next steps end with /read" contains <(tail -n 1 "$case_out") "type /read"
   check "temporary folder cleaned up" empty_dir "$case_tmp"
 }
@@ -548,7 +548,7 @@ cannot_start() {
   check "names the start step" failed_at "start the installed programs"
   check "says which program" contains "$case_err" "Expected: $1 to start"
   check "says the build does not run here" contains "$case_err" \
-    "this build of limpid does not run on this system"
+    "this build of Limpid does not run on this system"
   check "says to build from source" contains "$case_err" "build from source"
   check "shows what the program said" contains "$case_err" "GLIBC_2.35"
   check "says the programs are in place" contains "$case_err" "The three programs are in $sandbox/prefix/bin"

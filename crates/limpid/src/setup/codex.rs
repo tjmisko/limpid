@@ -1,4 +1,4 @@
-//! `limpid setup codex`: connect limpid to Codex.
+//! `limpid setup codex`: connect Limpid to Codex.
 //!
 //! Codex runs the `UserPromptSubmit` handlers listed in `hooks.json` of its
 //! home (`$CODEX_HOME`, else `~/.codex`). Setup adds one that runs
@@ -79,7 +79,7 @@ impl Places {
     /// A refusal to touch `hooks.json`, with what to add by hand.
     fn hooks_problem(&self, problem: &str, command: &str) -> String {
         format!(
-            "{} {problem}, so limpid changed nothing in it. To connect limpid by hand, add this to the \"{EVENT}\" list under \"hooks\" in that file:\n    {}",
+            "{} {problem}, so Limpid changed nothing in it. To connect Limpid by hand, add this to the \"{EVENT}\" list under \"hooks\" in that file:\n    {}",
             self.hooks.display(),
             group_text(command),
         )
@@ -92,7 +92,7 @@ impl Places {
             return None;
         }
         Some(format!(
-            "{} is another skill named read, shadowing limpid. Limpid will not work whie shadowed.",
+            "{} is another skill named read, shadowing Limpid. Limpid will not work while shadowed.",
             self.skill.display()
         ))
     }
@@ -108,19 +108,19 @@ impl Places {
         let plan = plan(existing.as_deref().unwrap_or(""), &command)
             .map_err(|problem| format!("{} {problem}", self.hooks.display()))?;
         Ok(match plan {
-            Plan::Write(_) => (false, format!("limpid is not connected to Codex. {HOW}")),
+            Plan::Write(_) => (false, format!("Limpid is not connected to Codex. {HOW}")),
             Plan::Registered | Plan::Elsewhere(_) if !file_is(&self.skill, SKILL) => (
                 false,
                 format!(
-                    "limpid is not connected to Codex: its read skill {} is missing or out of date. {HOW}",
+                    "Limpid is not connected to Codex: its read skill {} is missing or out of date. {HOW}",
                     self.skill.display()
                 ),
             ),
             Plan::Elsewhere(command) => (
                 true,
-                format!("limpid is connected to Codex, through `{command}`."),
+                format!("Limpid is connected to Codex, through `{command}`."),
             ),
-            Plan::Registered => (true, "limpid is connected to Codex.".to_owned()),
+            Plan::Registered => (true, "Limpid is connected to Codex.".to_owned()),
         })
     }
 
@@ -138,17 +138,17 @@ impl Places {
             Plan::Write(text) => text,
             Plan::Elsewhere(other) => {
                 return Ok(format!(
-                    "limpid is already connected to Codex through `{other}`, so its hooks were not changed. {NEXT_STEP}"
+                    "Limpid is already connected to Codex through `{other}`, so its hooks were not changed. {NEXT_STEP}"
                 ));
             }
             Plan::Registered if skill_updated => {
                 return Ok(format!(
-                    "limpid's read skill for Codex was updated. {NEXT_STEP}"
+                    "Limpid's read skill for Codex was updated. {NEXT_STEP}"
                 ));
             }
             Plan::Registered => {
                 return Ok(format!(
-                    "limpid is already connected to Codex, so nothing was changed. {NEXT_STEP}"
+                    "Limpid is already connected to Codex, so nothing was changed. {NEXT_STEP}"
                 ));
             }
         };
@@ -156,10 +156,10 @@ impl Places {
             .map_err(|problem| self.hooks_problem(&problem, &command))?;
         Ok(match backup {
             Some(backup) => format!(
-                "limpid is now connected to Codex; your hooks from before are kept in {}. {NEXT_STEP}",
+                "Limpid is now connected to Codex; your hooks from before are kept in {}. {NEXT_STEP}",
                 backup.display()
             ),
-            None => format!("limpid is now connected to Codex. {NEXT_STEP}"),
+            None => format!("Limpid is now connected to Codex. {NEXT_STEP}"),
         })
     }
 
@@ -193,7 +193,7 @@ fn limpid_core() -> Result<PathBuf, String> {
     let beside = own.with_file_name("limpid-core");
     let missing = || {
         format!(
-            "limpid-core was not found at {}, so there is nothing for Codex to run. Install limpid again",
+            "limpid-core was not found at {}, so there is nothing for Codex to run. Install Limpid again",
             beside.display()
         )
     };

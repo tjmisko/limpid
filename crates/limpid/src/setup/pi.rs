@@ -1,4 +1,4 @@
-//! `limpid setup pi`: connect limpid to pi.
+//! `limpid setup pi`: connect Limpid to pi.
 //!
 //! pi loads every `*.ts` file in the `extensions` folder of its agent
 //! directory (`$PI_CODING_AGENT_DIR`, else `~/.pi/agent`). The extension is
@@ -57,35 +57,35 @@ fn check_message(extension: &Path, package: Option<&Path>) -> (bool, String) {
     if let Some(package) = package {
         return (
             true,
-            format!("limpid is connected to pi, from {}.", package.display()),
+            format!("Limpid is connected to pi, from {}.", package.display()),
         );
     }
     if file_is(extension, EXTENSION) {
-        return (true, "limpid is connected to pi.".to_owned());
+        return (true, "Limpid is connected to pi.".to_owned());
     }
     if extension.exists() {
         return (
             false,
             format!(
-                "limpid is not connected to pi: its extension {} is out of date. {HOW}",
+                "Limpid is not connected to pi: its extension {} is out of date. {HOW}",
                 extension.display()
             ),
         );
     }
-    (false, format!("limpid is not connected to pi. {HOW}"))
+    (false, format!("Limpid is not connected to pi. {HOW}"))
 }
 
 fn connect(extension: &Path, package: Option<&Path>) -> Result<String, String> {
     // A second copy would register /read twice.
     if let Some(package) = package {
         return Ok(format!(
-            "limpid is already connected to pi from {}, so nothing was changed. {NEXT_STEP}",
+            "Limpid is already connected to pi from {}, so nothing was changed. {NEXT_STEP}",
             package.display()
         ));
     }
     if file_is(extension, EXTENSION) {
         return Ok(format!(
-            "limpid is already connected to pi, so nothing was changed. {NEXT_STEP}"
+            "Limpid is already connected to pi, so nothing was changed. {NEXT_STEP}"
         ));
     }
     let updating = extension.exists();
@@ -95,9 +95,9 @@ fn connect(extension: &Path, package: Option<&Path>) -> Result<String, String> {
     write_atomically(extension, EXTENSION.as_bytes(), 0o644)
         .map_err(|error| format!("could not write {shown}: {error}"))?;
     Ok(if updating {
-        format!("limpid's extension for pi was updated. {NEXT_STEP}")
+        format!("Limpid's extension for pi was updated. {NEXT_STEP}")
     } else {
-        format!("limpid is now connected to pi. {NEXT_STEP}")
+        format!("Limpid is now connected to pi. {NEXT_STEP}")
     })
 }
 

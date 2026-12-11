@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install limpid into $PREFIX/bin (default ~/.local/bin).
+# Install Limpid into $PREFIX/bin (default ~/.local/bin).
 #
 #   ./install.sh                  native viewer, command and helpers
 #   ./install.sh --dry-run        print what would run, change nothing
@@ -45,5 +45,5 @@ run "$prefix/bin/limpid-core" grammars sync
 if [ "$dry_run" = 1 ]; then
   echo "Dry run: nothing was installed"
 else
-  echo "Installed limpid in $prefix/bin"
+  echo "Installed Limpid in $prefix/bin"
 fi

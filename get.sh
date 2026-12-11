@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a prebuilt limpid release into ${PREFIX:-$HOME/.local}/bin.
+# Install a prebuilt Limpid release into ${PREFIX:-$HOME/.local}/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh -s -- --dry-run
@@ -16,14 +16,14 @@ BINARIES='limpid limpid-core limpid-view'
 
 usage() {
   cat <<'EOF'
-Install limpid: the binaries limpid, limpid-core and limpid-view.
+Install Limpid: the binaries limpid, limpid-core and limpid-view.
 
   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh -s -- [options]
 
 Options:
   --dry-run    print what would happen, change nothing
-  --no-setup   do not connect limpid to Claude Code, Codex or pi
+  --no-setup   do not connect Limpid to Claude Code, Codex or pi
   --help       show this help
 
 Environment:
@@ -154,7 +154,7 @@ report_failure() {
   failed_found=$(printf '%s\n' "$3" | tail -n 6 | cut -c1-400)
 
   warn ""
-  warn "limpid was not installed correctly. The step that failed: $failed_step"
+  warn "Limpid was not installed correctly. The step that failed: $failed_step"
   warn ""
   warn "  Expected: $failed_expected"
   warn "  Found:    $failed_found"
@@ -167,7 +167,7 @@ report_failure() {
 
   issue_title=$(printf '%s\n' "get.sh failed: $failed_step (${target:-$os $machine})" | scrub)
   issue_body=$(scrub <<EOF
-The limpid installer (get.sh) stopped.
+The Limpid installer (get.sh) stopped.
 
 Step: $failed_step
 Expected: $failed_expected
@@ -460,7 +460,7 @@ check_binaries_start() {
 # fail_cannot_start NAME OUTPUT
 fail_cannot_start() {
   fail "$step" "$1 to start" \
-    "this build of limpid does not run on this system; build from source instead (clone the repository and run ./install.sh). $1 said: ${2:-nothing}"
+    "this build of Limpid does not run on this system; build from source instead (clone the repository and run ./install.sh). $1 said: ${2:-nothing}"
 }
 
 sync_grammars() {
@@ -474,7 +474,7 @@ sync_grammars() {
   if "$bin_dir/limpid-core" grammars sync; then
     return 0
   fi
-  warn "Warning: limpid-core grammars sync did not finish. limpid still works, and"
+  warn "Warning: limpid-core grammars sync did not finish. Limpid still works, and"
   warn "eight languages are built in. To try again later, run: limpid-core grammars sync"
 }
 
@@ -498,7 +498,7 @@ setup_claude() {
   # has just said what to add by hand. That is not an installer failure.
   if [ "$setup_status" -ne 0 ]; then
     warn ""
-    warn "limpid is installed, but it is not connected to Claude Code yet."
+    warn "Limpid is installed, but it is not connected to Claude Code yet."
     warn "Follow the message above, or fix what it names and run: $bin_dir/limpid setup claude"
     setup_declined=1
     return 0
@@ -507,14 +507,14 @@ setup_claude() {
   say "Claude Code plugin registered"
 }
 
-# setup_other AGENT NAME: connect limpid to Codex or pi when it is installed.
+# setup_other AGENT NAME: connect Limpid to Codex or pi when it is installed.
 # Says nothing about an agent that is not: Claude Code is the one the next
 # steps are written for.
 setup_other() {
-  step="connect limpid to $2"
+  step="connect Limpid to $2"
   [ "$run_setup" = 1 ] || return 0
   "$1_present" || return 0
-  say "Connecting limpid to $2 (limpid setup $1)"
+  say "Connecting Limpid to $2 (limpid setup $1)"
   setup_output=$("$bin_dir/limpid" setup "$1" 2>&1)
   setup_status=$?
   if [ -n "$setup_output" ]; then
@@ -523,7 +523,7 @@ setup_other() {
   # As for Claude Code: a refusal has said what to do, and is not a failure.
   if [ "$setup_status" -ne 0 ]; then
     warn ""
-    warn "limpid is installed, but it is not connected to $2 yet."
+    warn "Limpid is installed, but it is not connected to $2 yet."
     warn "Follow the message above, or fix what it names and run: $bin_dir/limpid setup $1"
   fi
 }
@@ -565,16 +565,16 @@ next_steps() {
   if [ "$claude_registered" = 1 ]; then
     say "1. Restart Claude Code: quit it and open it again."
     say "2. In any conversation, type /read and press Enter."
-    say "3. The latest response opens in a limpid window. Press c to comment, then type :wq to send your comments back."
+    say "3. The latest response opens in a Limpid window. Press c to comment, then type :wq to send your comments back."
     return 0
   fi
   if [ "$setup_declined" = 1 ]; then
-    say "1. Connect limpid to Claude Code: follow the message above, or run: $bin_dir/limpid setup claude"
+    say "1. Connect Limpid to Claude Code: follow the message above, or run: $bin_dir/limpid setup claude"
   else
     say "1. When Claude Code is installed, run: $bin_dir/limpid setup claude"
   fi
   say "2. Restart Claude Code: quit it and open it again."
-  say "3. In any conversation, type /read and press Enter. The latest response opens in a limpid window."
+  say "3. In any conversation, type /read and press Enter. The latest response opens in a Limpid window."
 }
 
 dry_run_report() {

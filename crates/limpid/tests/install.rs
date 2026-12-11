@@ -39,7 +39,7 @@ fn should_say_nothing_was_installed_when_dry_running() {
         stdout.contains("Dry run: nothing was installed"),
         "{stdout}"
     );
-    assert!(!stdout.contains("Installed limpid"), "{stdout}");
+    assert!(!stdout.contains("Installed Limpid"), "{stdout}");
     assert!(!PathBuf::from("/nonexistent/prefix").exists());
 }
 

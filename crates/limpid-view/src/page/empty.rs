@@ -144,7 +144,7 @@ impl EmptyPage {
 
 impl Page for EmptyPage {
     fn title(&self) -> String {
-        "limpid".into()
+        "Limpid".into()
     }
 
     fn paint(&mut self, canvas: &mut Canvas, scale: f32) {

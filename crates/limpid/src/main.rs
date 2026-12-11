@@ -72,7 +72,7 @@ fn agent_sidecar(page: &Path) -> Option<PathBuf> {
 
 /// limpid shows Markdown; an HTML file with no Markdown beside it is not a
 /// page it can open.
-const PLAIN_HTML: &str = "limpid reads Markdown and agent pages; open HTML files in a browser";
+const PLAIN_HTML: &str = "Limpid reads Markdown and agent pages; open HTML files in a browser";
 
 /// `limpid bridge serve`: the long-lived local hub plain `ssh` logins forward to.
 fn paths() -> Paths {
@@ -477,7 +477,7 @@ fn pick_file(scheme: Scheme, dir: Option<&Path>) -> Result<Option<PathBuf>, Box<
         .output()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                "limpid-view is not installed; reinstall limpid".to_owned()
+                "limpid-view is not installed; reinstall Limpid".to_owned()
             } else {
                 format!("could not start the picker: {error}")
             }
@@ -625,7 +625,7 @@ fn launch_error(error: &std::io::Error) -> String {
     if error.kind() != std::io::ErrorKind::NotFound {
         return format!("could not start {VIEWER}: {error}");
     }
-    format!("{VIEWER} is not installed; reinstall limpid")
+    format!("{VIEWER} is not installed; reinstall Limpid")
 }
 
 fn viewer_command() -> Result<Command, Box<dyn Error>> {
@@ -782,7 +782,7 @@ mod tests {
     fn should_say_to_reinstall_when_the_viewer_is_not_installed() {
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         let message = launch_error(&missing);
-        assert!(message.contains("reinstall limpid"), "{message}");
+        assert!(message.contains("reinstall Limpid"), "{message}");
         assert!(!message.contains("install.sh"), "{message}");
         let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(launch_error(&other).contains("limpid-view"));

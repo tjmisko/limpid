@@ -165,7 +165,7 @@ fn should_write_the_handler_and_the_skill_when_codex_has_no_files() {
     let home = Home::new("codex-fresh");
     let run = home.run(&["codex"]).succeeded(CODEX_NEXT_STEP);
     assert!(
-        run.stdout.starts_with("limpid is now connected to Codex."),
+        run.stdout.starts_with("Limpid is now connected to Codex."),
         "{}",
         run.stdout
     );
@@ -319,7 +319,7 @@ fn should_fail_and_write_nothing_when_limpid_core_is_not_beside_limpid() {
         run.stderr
     );
     assert!(
-        run.stderr.contains("Install limpid again"),
+        run.stderr.contains("Install Limpid again"),
         "{}",
         run.stderr
     );
@@ -379,7 +379,7 @@ fn should_report_the_state_and_change_nothing_when_checking_codex() {
     home.run(&["codex"]).succeeded(CODEX_NEXT_STEP);
     let run = home.run(&["codex", "--check"]);
     assert_eq!(run.code, Some(0), "{}", run.stdout);
-    assert_eq!(run.stdout.trim_end(), "limpid is connected to Codex.");
+    assert_eq!(run.stdout.trim_end(), "Limpid is connected to Codex.");
 
     fs::remove_file(home.skill()).unwrap();
     let run = home.run(&["codex", "--check"]).failed();
@@ -394,7 +394,7 @@ fn should_write_the_extension_when_pi_has_no_files() {
     let home = Home::new("pi-fresh");
     let run = home.run(&["pi"]).succeeded(PI_NEXT_STEP);
     assert!(
-        run.stdout.starts_with("limpid is now connected to pi."),
+        run.stdout.starts_with("Limpid is now connected to pi."),
         "{}",
         run.stdout
     );
@@ -499,7 +499,7 @@ fn should_report_the_state_and_change_nothing_when_checking_pi() {
     home.run(&["pi"]).succeeded(PI_NEXT_STEP);
     let run = home.run(&["pi", "--check"]);
     assert_eq!(run.code, Some(0), "{}", run.stdout);
-    assert_eq!(run.stdout.trim_end(), "limpid is connected to pi.");
+    assert_eq!(run.stdout.trim_end(), "Limpid is connected to pi.");
 }
 
 #[test]
