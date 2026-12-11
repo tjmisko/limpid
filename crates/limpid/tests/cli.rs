@@ -257,7 +257,7 @@ fn should_refuse_several_targets_with_out() {
 }
 
 #[test]
-fn agent_page_with_a_markdown_sidecar_opens_the_sidecar_in_the_view() {
+fn should_keep_feedback_in_the_sidecar_when_the_target_is_an_agent_page() {
     let directory = std::path::Path::new("/tmp")
         .canonicalize()
         .unwrap()
@@ -267,10 +267,13 @@ fn agent_page_with_a_markdown_sidecar_opens_the_sidecar_in_the_view() {
             std::thread::current().id()
         ));
     fs::create_dir_all(&directory).unwrap();
-    let page = directory.join("claude-abc.html");
-    fs::write(&page, "<!doctype html><p>page</p>").unwrap();
-    fs::write(directory.join("claude-abc.md"), "# Answer\n").unwrap();
-    fs::write(directory.join("claude-abc.meta.json"), "{}").unwrap();
+    let page = directory.join("claude-abc.md");
+    fs::write(&page, "# Answer\n").unwrap();
+    fs::write(
+        directory.join("claude-abc.meta.json"),
+        r#"{"agent":"claude"}"#,
+    )
+    .unwrap();
     let receiver = receive_view_handoff(&directory, Scheme::Dark);
     let output = Command::new(env!("CARGO_BIN_EXE_limpid"))
         .arg("--source-backed")
@@ -342,13 +345,13 @@ fn should_reject_the_viewer_flag_when_there_is_only_one_viewer() {
 }
 
 #[test]
-fn should_refuse_plain_html_and_point_at_a_browser_when_it_has_no_markdown_beside_it() {
+fn should_refuse_html_and_point_at_a_browser_even_when_an_agent_page_is_beside_it() {
     for name in ["page.html", "page.htm", "PAGE.HTML"] {
         let directory = scratch_dir("plain-html");
         let page = directory.join(name);
         fs::write(&page, "<!doctype html><p>x</p>").unwrap();
-        // Markdown beside it without a meta file is an export, not an agent page.
         fs::write(page.with_extension("md"), "# x\n").unwrap();
+        fs::write(page.with_extension("meta.json"), r#"{"agent":"claude"}"#).unwrap();
         for flags in [&[][..], &["--source-backed"], &["--separate"]] {
             let output = run_limpid_isolated(
                 &directory,
@@ -358,7 +361,7 @@ fn should_refuse_plain_html_and_point_at_a_browser_when_it_has_no_markdown_besid
             assert_eq!(output.status.code(), Some(1), "{name} {flags:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                "limpid: Limpid reads Markdown and agent pages; open HTML files in a browser\n",
+                "limpid: Limpid reads Markdown; open HTML files in a browser\n",
                 "{name} {flags:?}"
             );
         }

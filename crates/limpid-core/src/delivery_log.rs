@@ -3,6 +3,7 @@
 //! and the pages whose saved feedback never reached an agent.
 
 use crate::{
+    page_meta::is_agent_page,
     paths::Paths,
     replies::{self, DeliveryReport, DeliveryVia},
     transport::{FeedbackOutcome, Handoff, Scheme},
@@ -132,7 +133,7 @@ pub fn record_attempt(
     };
     let record = DeliveryRecord {
         at: at.clone(),
-        page: page_path(&request.path),
+        page: request.path.clone(),
         agent: text("agent"),
         session_id: text("session_id"),
         turn_ordinal: meta.get("turn_ordinal").and_then(serde_json::Value::as_u64),
@@ -150,16 +151,6 @@ pub fn record_attempt(
     let log = log_path(paths).ok_or("a data directory is required for the delivery log")?;
     append(&log, &record).map_err(|error| format!("{}: {error}", log.display()))?;
     meta_result.map_err(|error| format!("could not record last_delivery: {error}"))
-}
-
-/// An agent page's `.md` (what the viewer opens) is logged as its `.html`,
-/// the path every other tool names the page by.
-fn page_path(path: &Path) -> PathBuf {
-    let is_markdown = path.extension().is_some_and(|extension| extension == "md");
-    if is_markdown && path.with_extension("meta.json").is_file() {
-        return path.with_extension("html");
-    }
-    path.to_path_buf()
 }
 
 /// Sets `last_delivery` in the page's meta. A page without a meta has nowhere
@@ -193,15 +184,15 @@ pub const DROPPED_AFTER_QUEUEING: &str = "agent dropped the prompt after queuein
 /// again, and records a failed attempt in the meta and the log. The log's
 /// socket outcome is `refused`, since the agent turned the prompt down.
 pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<(), String> {
-    let request = agent_page_request(page);
-    let meta_path = request.path.with_extension("meta.json");
-    if !meta_path.is_file() {
+    let meta_path = page.with_extension("meta.json");
+    if !is_agent_page(page) {
         return Err(format!(
-            "{} is not an agent page: it has no {}",
+            "{} is not an agent page: it needs a .md and a {}",
             page.display(),
             meta_path.display()
         ));
     }
+    let request = agent_page_request(page);
     let saved = replies::saved_replies(&request).map_err(|error| error.to_string())?;
     let report = DeliveryReport {
         via: DeliveryVia::None,
@@ -213,20 +204,11 @@ pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<()
     record_attempt(paths, &request, &report)
 }
 
-/// The handoff the native viewer opens an agent page with: its `.md` when the
-/// page was named by its `.html`, so the feedback read is the one it saved.
+/// The handoff the native viewer opens an agent page with, so the hashes
+/// agree with the ones it records.
 fn agent_page_request(page: &Path) -> Handoff {
-    let is_html = page
-        .extension()
-        .is_some_and(|extension| extension == "html");
-    let markdown = page.with_extension("md");
-    let path = if is_html && markdown.is_file() {
-        markdown
-    } else {
-        page.to_path_buf()
-    };
     Handoff {
-        path,
+        path: page.to_path_buf(),
         theme: Scheme::Dark,
         source: None,
         source_hash: None,
@@ -355,8 +337,8 @@ pub fn unsent_pages(cache: &Path, since: Option<SystemTime>) -> io::Result<Vec<U
         let Some(stem) = name.strip_suffix(".meta.json") else {
             continue;
         };
-        let markdown = meta_path.with_file_name(format!("{stem}.md"));
-        let Some((saved_at, page)) = unsent_page(&meta_path, &markdown) else {
+        let page = meta_path.with_file_name(format!("{stem}.md"));
+        let Some((saved_at, page)) = unsent_page(&meta_path, &page) else {
             continue;
         };
         let predates_recording = since.is_some_and(|since| saved_at < since);
@@ -369,27 +351,15 @@ pub fn unsent_pages(cache: &Path, since: Option<SystemTime>) -> io::Result<Vec<U
     Ok(unsent.into_iter().map(|(_, page)| page).collect())
 }
 
-fn unsent_page(meta_path: &Path, markdown: &Path) -> Option<(SystemTime, UnsentPage)> {
-    // The handoff the native viewer opens an agent page with, so the hashes
-    // agree with the ones it records.
-    let request = Handoff {
-        path: markdown.to_path_buf(),
-        theme: Scheme::Dark,
-        source: None,
-        source_hash: None,
-        source_backed: false,
-        args: Vec::new(),
-        cwd: None,
-    };
-    if !replies::feedback_changed(&request).ok()? {
+fn unsent_page(meta_path: &Path, page: &Path) -> Option<(SystemTime, UnsentPage)> {
+    if !replies::feedback_changed(&agent_page_request(page)).ok()? {
         return None;
     }
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(meta_path).ok()?).ok()?;
-    let saved_at = fs::metadata(replies::sidecar_path(markdown))
+    let saved_at = fs::metadata(replies::sidecar_path(page))
         .or_else(|_| fs::metadata(meta_path))
         .and_then(|metadata| metadata.modified())
         .ok();
-    let page = markdown.with_extension("html");
     let title = meta
         .get("title")
         .and_then(serde_json::Value::as_str)
@@ -403,7 +373,7 @@ fn unsent_page(meta_path: &Path, markdown: &Path) -> Option<(SystemTime, UnsentP
     Some((
         saved_at.unwrap_or(SystemTime::UNIX_EPOCH),
         UnsentPage {
-            page,
+            page: page.to_path_buf(),
             title,
             session_id: meta
                 .get("session_id")
@@ -546,7 +516,6 @@ mod tests {
     fn agent_page(cache: &Path, stem: &str, feedback: Option<&str>) -> Handoff {
         let markdown = cache.join(format!("{stem}.md"));
         fs::write(&markdown, "# Answer\n").unwrap();
-        fs::write(cache.join(format!("{stem}.html")), "<html></html>").unwrap();
         fs::write(
             cache.join(format!("{stem}.meta.json")),
             serde_json::to_vec(&serde_json::json!({
@@ -656,8 +625,8 @@ mod tests {
         assert_eq!(
             listed,
             [
-                directory.0.join("claude-new.html"),
-                directory.0.join("claude-tried.html"),
+                directory.0.join("claude-new.md"),
+                directory.0.join("claude-tried.md"),
             ],
             "new feedback and pages with a delivery attempt stay, newest first"
         );
@@ -672,7 +641,7 @@ mod tests {
         let unsent = unsent_pages(&directory.0, None).unwrap();
 
         assert_eq!(unsent.len(), 1);
-        assert_eq!(unsent[0].page, directory.0.join("claude-old.html"));
+        assert_eq!(unsent[0].page, directory.0.join("claude-old.md"));
     }
 
     #[test]
@@ -890,7 +859,7 @@ mod tests {
         let unsent = unsent_pages(&directory.0, None).unwrap();
 
         assert_eq!(unsent.len(), 1, "a page without feedback is not unsent");
-        assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(unsent[0].page, directory.0.join("claude-a.md"));
         assert_eq!(unsent[0].title, "Title of claude-a");
         assert_eq!(unsent[0].session_id.as_deref(), Some("session-1"));
         assert!(unsent[0].feedback_at.as_deref().unwrap().ends_with('Z'));
@@ -925,7 +894,7 @@ mod tests {
         let unsent = unsent_pages(&directory.0, None).unwrap();
 
         assert_eq!(unsent.len(), 1);
-        assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(unsent[0].page, directory.0.join("claude-a.md"));
     }
 
     fn delivered_page(directory: &TestDir) -> (Handoff, Paths) {
@@ -944,11 +913,9 @@ mod tests {
         let directory = TestDir::new("undeliver");
         let (request, paths) = delivered_page(&directory);
 
-        // The listener's frame names the page by the `.md` the viewer opened;
-        // the `.html` the tools name it by works the same.
         record_undelivered(
             &paths,
-            &directory.0.join("claude-a.html"),
+            &directory.0.join("claude-a.md"),
             "a hook refused it",
         )
         .unwrap();
@@ -966,7 +933,7 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(lines[0].page, directory.0.join("claude-a.md"));
         assert_eq!(lines[0].via, DeliveryVia::None);
         assert_eq!(lines[0].socket, "refused");
         assert_eq!(lines[0].error.as_deref(), Some(error));
@@ -985,7 +952,7 @@ mod tests {
 
         let unsent = unsent_pages(&directory.0, None).unwrap();
         assert_eq!(unsent.len(), 1);
-        assert_eq!(unsent[0].page, directory.0.join("claude-a.html"));
+        assert_eq!(unsent[0].page, directory.0.join("claude-a.md"));
         assert_eq!(
             unsent[0].last_delivery.as_ref().unwrap().error.as_deref(),
             Some("agent dropped the prompt after queueing it: interrupted")
@@ -1007,7 +974,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "{} is not an agent page: it has no {}",
+                "{} is not an agent page: it needs a .md and a {}",
                 page.display(),
                 directory.0.join("notes.meta.json").display()
             )
@@ -1024,7 +991,7 @@ mod tests {
         };
 
         let error =
-            record_undelivered(&paths, &directory.0.join("claude-gone.html"), "x").unwrap_err();
+            record_undelivered(&paths, &directory.0.join("claude-gone.md"), "x").unwrap_err();
 
         assert!(error.contains("is not an agent page"), "{error}");
     }

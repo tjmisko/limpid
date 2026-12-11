@@ -257,7 +257,7 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
     const MESSAGE: &str = "q1: yes; $(touch SHOULD_NOT_EXIST)\ncomment: café";
     if let Some(root) = std::env::var_os(CHILD_ROOT) {
         let request = limpid_core::transport::Handoff {
-            path: PathBuf::from(root).join("page.html"),
+            path: PathBuf::from(root).join("page.md"),
             theme: limpid_core::transport::Scheme::Dark,
             source: None,
             source_hash: None,
@@ -276,8 +276,8 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
     }
 
     let h = Harness::new("default-delivery");
-    let page = h.root.join("page.html");
-    fs::write(&page, "<article>Response</article>").unwrap();
+    let page = h.root.join("page.md");
+    fs::write(&page, "Response\n").unwrap();
     fs::write(
         page.with_extension("meta.json"),
         json!({"agent":"codex", "session_id":"page-thread", "turn_spec":"0"}).to_string(),

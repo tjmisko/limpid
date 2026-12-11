@@ -39,31 +39,30 @@ fn unavailable(message: impl Into<String>) -> SaveError {
     (ErrorCode::DeliveryUnavailable, message.into())
 }
 
-/// Submit the feedback of the page at `html` as saved at `revision`.
+/// Submit the feedback of the page at `page` as saved at `revision`.
 /// Returns the revision submitted.
 pub fn submit_feedback(
-    html: &Path,
+    page: &Path,
     session: &str,
     page_id: &str,
     revision: u64,
     wait: Duration,
 ) -> Result<u64, SaveError> {
-    let markdown_path = html.with_extension("md");
-    let markdown = File::open(&markdown_path)
-        .map_err(|error| unavailable(format!("{}: {error}", markdown_path.display())))?;
+    let markdown =
+        File::open(page).map_err(|error| unavailable(format!("{}: {error}", page.display())))?;
     // The same lock saves take: no save lands between composing and delivering.
     markdown
         .lock()
         .map_err(|error| unavailable(format!("could not lock the page: {error}")))?;
-    let bytes = std::fs::read(&markdown_path)
-        .map_err(|error| unavailable(format!("{}: {error}", markdown_path.display())))?;
+    let bytes =
+        std::fs::read(page).map_err(|error| unavailable(format!("{}: {error}", page.display())))?;
     if page_id_of(&bytes) != page_id {
         return Err((
             ErrorCode::PageMismatch,
             "the page changed on the remote since it was opened".into(),
         ));
     }
-    let stored = read_revision(html).map_err(unavailable)?;
+    let stored = read_revision(page).map_err(unavailable)?;
     if stored.revision != revision {
         return Err((
             ErrorCode::Rejected,
@@ -74,7 +73,7 @@ pub fn submit_feedback(
         ));
     }
     let handoff = Handoff {
-        path: html.to_path_buf(),
+        path: page.to_path_buf(),
         theme: Scheme::Dark,
         source: None,
         source_hash: None,
@@ -83,7 +82,7 @@ pub fn submit_feedback(
         cwd: None,
     };
     let meta = limpid_core::replies::page_meta(&handoff)
-        .map_err(|error| unavailable(format!("{}: {error}", html.display())))?;
+        .map_err(|error| unavailable(format!("{}: {error}", page.display())))?;
     let meta_text = |key: &str| {
         meta.get(key)
             .and_then(serde_json::Value::as_str)
@@ -95,7 +94,7 @@ pub fn submit_feedback(
             "the page no longer names the agent session it was opened for".into(),
         ));
     }
-    let replies = read_feedback(html).map_err(unavailable)?;
+    let replies = read_feedback(page).map_err(unavailable)?;
     if !replies.has_feedback() {
         return Err((ErrorCode::Rejected, "there is no feedback to submit".into()));
     }
@@ -108,8 +107,8 @@ pub fn submit_feedback(
     let message = compose_for_page(&handoff, meta_text("title").unwrap_or(""), &replies)
         .map_err(|error| unavailable(format!("could not compose the feedback: {error}")))?;
     let signal = FeedbackSignal {
-        page: html.to_path_buf(),
-        message: wake_message(html, &message),
+        page: page.to_path_buf(),
+        message: wake_message(page, &message),
     };
     match send_feedback_checked(Path::new(listener), &signal, wait) {
         FeedbackOutcome::Accepted => Ok(revision),

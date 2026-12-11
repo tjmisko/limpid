@@ -1,9 +1,24 @@
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+/// `/read` writes Markdown and meta only.
+fn assert_no_html(cache_home: &Path) {
+    let names: Vec<String> = fs::read_dir(cache_home.join("limpid"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.is_empty());
+    assert!(
+        names
+            .iter()
+            .all(|name| name.ends_with(".md") || name.ends_with(".meta.json")),
+        "{names:?}"
+    );
+}
 
 #[test]
 fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
@@ -19,11 +34,6 @@ fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
         let markdown = dir.join("page.md");
         fs::write(&markdown, "old wording\n").unwrap();
         if agent {
-            fs::write(
-                markdown.with_extension("html"),
-                "<html><body>page</body></html>",
-            )
-            .unwrap();
             fs::write(markdown.with_extension("meta.json"), serde_json::json!({
                 "agent": "codex", "session_id": "test", "turn_spec": "0", "source": null, "title": "Plan"
             }).to_string()).unwrap();
@@ -102,8 +112,11 @@ fn pi_command_writes_page_and_metadata() {
         String::from_utf8_lossy(&output.stderr)
     );
     let path = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let html = fs::read_to_string(&path).unwrap();
-    assert!(html.contains("class=\"question-field\""));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "## Questions\n\n1. Which?\n   - A"
+    );
+    assert_no_html(&temp);
     let mut meta = path.clone();
     meta.set_extension("meta.json");
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(meta).unwrap()).unwrap();
@@ -150,11 +163,7 @@ fn claude_read_uses_latest_completed_turn_and_ignores_read_invocation() {
         String::from_utf8_lossy(&output.stderr)
     );
     let page = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let html = fs::read_to_string(&page).unwrap();
-    assert!(html.contains("final answer"));
-    assert!(!html.contains("first answer"));
-    assert!(!html.contains("<command-name>/read"));
-    let markdown = fs::read_to_string(page.with_extension("md")).unwrap();
+    let markdown = fs::read_to_string(&page).unwrap();
     assert_eq!(markdown, "final answer");
     let mut meta_path = page;
     meta_path.set_extension("meta.json");
@@ -218,20 +227,12 @@ fn claude_read_keeps_outcome_answer_before_background_agent_followup() {
             String::from_utf8_lossy(&output.stderr)
         );
         let page = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-        let markdown = fs::read_to_string(page.with_extension("md")).unwrap();
-        let html = fs::read_to_string(&page).unwrap();
+        let markdown = fs::read_to_string(&page).unwrap();
         if spec == "0..3" {
             let positions = [recorded, outcome, followup].map(|text| markdown.find(text).unwrap());
             assert!(positions[0] < positions[1] && positions[1] < positions[2]);
-            assert!(html.contains("The problem"));
         } else {
             assert_eq!(markdown, expected, "spec {spec}");
-            let visible = if spec == "1" {
-                "Value, Failed and Absent."
-            } else {
-                expected
-            };
-            assert!(html.contains(visible), "spec {spec}");
         }
         // Previous read invocations must not consume an index on later reads.
         input["messages"]
@@ -272,9 +273,10 @@ fn codex_command_selects_fixture_turn_and_records_source() {
         String::from_utf8_lossy(&output.stderr)
     );
     let path = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let html = fs::read_to_string(&path).unwrap();
-    assert!(html.contains("second answer"));
-    assert!(!html.contains("first answer"));
+    assert_no_html(&temp);
+    let markdown = fs::read_to_string(&path).unwrap();
+    assert!(markdown.contains("second answer"));
+    assert!(!markdown.contains("first answer"));
     let mut meta = path.clone();
     meta.set_extension("meta.json");
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(meta).unwrap()).unwrap();
@@ -331,10 +333,11 @@ fn pi_page_path_is_stable_and_session_specific() {
 fn feedback_reads_agent_pages_and_file_annotations() {
     let temp = std::env::temp_dir().join(format!("limpid-feedback-cli-{}", std::process::id()));
     fs::create_dir_all(&temp).unwrap();
-    let page = temp.join("pi-abc.html");
+    let page = temp.join("pi-abc.md");
+    fs::write(&page, "# Plan\n").unwrap();
     fs::write(
-        &page,
-        r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"SQLite"},"comments":{}}</script></body></html>"#,
+        page.with_extension("replies.json"),
+        r#"{"replies":{"q1":"SQLite"},"comments":{}}"#,
     )
     .unwrap();
     let mut meta = page.clone();
@@ -411,9 +414,12 @@ fn feedback_resolves_sessions_and_reports_empty_and_unknown() {
             .unwrap(),
         )
         .unwrap();
-        let mut sidecar = cache.join(format!("{name}.html"));
-        sidecar.set_extension("replies.json");
-        fs::write(&sidecar, br#"{"replies":{},"comments":{}}"#).unwrap();
+        fs::write(cache.join(format!("{name}.md")), "# Answer\n").unwrap();
+        fs::write(
+            cache.join(format!("{name}.replies.json")),
+            br#"{"replies":{},"comments":{}}"#,
+        )
+        .unwrap();
     }
     let old = cache.join("pi-old.meta.json");
     let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
@@ -441,7 +447,7 @@ fn feedback_resolves_sessions_and_reports_empty_and_unknown() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("pi-old"));
     let output = run(&["--session", "missing"]);
     assert!(!output.status.success());
-    let output = run(&[cache.join("missing.html").to_str().unwrap()]);
+    let output = run(&[cache.join("missing.md").to_str().unwrap()]);
     assert!(!output.status.success());
     fs::remove_dir_all(temp).unwrap();
 }
@@ -498,8 +504,6 @@ fn should_print_view_saved_replies_when_pulling_feedback_for_an_agent_page() {
     let temp = std::env::temp_dir().join(format!("limpid-feedback-view-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     fs::create_dir_all(&temp).unwrap();
-    let page = temp.join("claude-abc.html");
-    fs::write(&page, "<html><body></body></html>").unwrap();
     fs::write(temp.join("claude-abc.md"), "# Q\n").unwrap();
     fs::write(
         temp.join("claude-abc.meta.json"),
@@ -511,20 +515,18 @@ fn should_print_view_saved_replies_when_pulling_feedback_for_an_agent_page() {
         r#"{"replies":{"q1":"SQLite"}}"#,
     )
     .unwrap();
-    for target in ["claude-abc.html", "claude-abc.md"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
-            .arg("feedback")
-            .arg(temp.join(target))
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(stdout.contains("q1: SQLite"), "{target}: {stdout}");
-        assert!(stdout.contains("Pick a store"), "{target}: {stdout}");
-    }
+    let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
+        .arg("feedback")
+        .arg(temp.join("claude-abc.md"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("q1: SQLite"), "{stdout}");
+    assert!(stdout.contains("Pick a store"), "{stdout}");
     fs::remove_dir_all(temp).unwrap();
 }

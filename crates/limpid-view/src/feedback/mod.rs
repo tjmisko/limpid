@@ -1024,8 +1024,8 @@ impl Feedback {
 
     fn save_locally(&mut self) -> Result<(), String> {
         let value = self.pending.to_value();
-        let file_backed = replies::save_pending(&crate::paths::paths(), &mut self.handoff, &value)
-            .map_err(|error| error.to_string())?;
+        let file_backed =
+            replies::save_pending(&mut self.handoff, &value).map_err(|error| error.to_string())?;
         self.pending.saved(file_backed);
         if file_backed {
             self.reload = true;

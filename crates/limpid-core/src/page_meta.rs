@@ -43,8 +43,22 @@ pub enum DeliveryState {
     Sent { at: Option<SystemTime> },
 }
 
-/// Read the display info for an agent page (`X.html` or `X.md` beside
-/// `X.meta.json`). `None` for a plain file or a page with no title. Its
+/// Whether `path` is an agent page: an `X.md` with the `X.meta.json` Limpid
+/// writes beside it. Feedback on an agent page goes to its sidecar; feedback
+/// on any other Markdown file goes into that file, so a `.meta.json` some
+/// other tool wrote must not count. One that cannot be read does count: the
+/// sidecar is the place that never damages a file.
+pub fn is_agent_page(path: &Path) -> bool {
+    if path.extension().is_none_or(|extension| extension != "md") || !path.is_file() {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(path.with_extension("meta.json")) else {
+        return path.with_extension("meta.json").is_file();
+    };
+    serde_json::from_slice::<Value>(&bytes).map_or(true, |meta| meta["agent"].is_string())
+}
+
+/// Read the display info for an agent page (`X.md` beside `X.meta.json`). `None` for a plain file or a page with no title. Its
 /// delivery state applies no cutoff: see [`page_info_since`].
 pub fn page_info(page: &Path, home: Option<&Path>) -> Option<PageInfo> {
     page_info_since(page, home, None)
@@ -97,11 +111,9 @@ pub fn delivery_cutoff(paths: &Paths) -> Option<SystemTime> {
 }
 
 /// Where the feedback saved beside `page` stands, read from its parsed `meta`
-/// and its replies sidecar, the way `delivery_log::unsent_pages` reads them:
-/// through the page's `.md`, with no source file.
+/// and its replies sidecar, the way `delivery_log::unsent_pages` reads them.
 fn delivery_state(page: &Path, meta: &Value, since: Option<SystemTime>) -> Option<DeliveryState> {
-    let markdown = page.with_extension("md");
-    let saved = replies::read_annotations_file(&markdown).ok()?;
+    let saved = replies::read_annotations_file(page).ok()?;
     if !saved.has_feedback() {
         return None;
     }
@@ -126,7 +138,7 @@ fn delivery_state(page: &Path, meta: &Value, since: Option<SystemTime>) -> Optio
         return Some(DeliveryState::Unsent);
     };
     // Only stat the sidecar for undelivered, never-attempted feedback.
-    let saved_at = std::fs::metadata(replies::sidecar_path(&markdown))
+    let saved_at = std::fs::metadata(replies::sidecar_path(page))
         .or_else(|_| std::fs::metadata(page.with_extension("meta.json")))
         .and_then(|metadata| metadata.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -439,19 +451,8 @@ pub fn response_link(meta: &Value, page: &Path) -> String {
         .replace('\\', "\\\\")
         .replace('[', "\\[")
         .replace(']', "\\]");
-    format!("[{label}]({})", file_url(&link_target(page)))
-}
-
-/// The page a link should open: the rendered `.html` beside a `.md` the
-/// viewer opened, as an absolute path.
-fn link_target(page: &Path) -> PathBuf {
-    let html = page.with_extension("html");
-    let page = if page.extension().is_some_and(|extension| extension == "md") && html.is_file() {
-        html
-    } else {
-        page.to_path_buf()
-    };
-    std::path::absolute(&page).unwrap_or(page)
+    let absolute = std::path::absolute(page).unwrap_or_else(|_| page.to_path_buf());
+    format!("[{label}]({})", file_url(&absolute))
 }
 
 #[cfg(test)]
@@ -574,7 +575,7 @@ mod tests {
             r#"{"agent":"claude","session_id":"abc-123","title":"A `title`"}"#,
         )
         .unwrap();
-        let info = page_info(&cache.join("claude-1.html"), Some(&home)).unwrap();
+        let info = page_info(&cache.join("claude-1.md"), Some(&home)).unwrap();
         assert_eq!(
             info,
             PageInfo {
@@ -664,7 +665,7 @@ mod tests {
         .unwrap();
         fs::write(home.join("claude-1.meta.json"), r#"{"session_id":"abc-1"}"#).unwrap();
         assert_eq!(
-            session_cwd(&home.join("claude-1.html"), Some(&home)),
+            session_cwd(&home.join("claude-1.md"), Some(&home)),
             Some(PathBuf::from("/work/limpid"))
         );
         let _ = fs::remove_dir_all(home);
@@ -768,27 +769,30 @@ mod tests {
     #[test]
     fn should_percent_encode_spaces_and_link_syntax_when_building_a_file_url() {
         assert_eq!(
-            file_url(Path::new("/home/me/My Pages/a (1)[x].html")),
-            "file:///home/me/My%20Pages/a%20%281%29%5Bx%5D.html"
+            file_url(Path::new("/home/me/My Pages/a (1)[x].md")),
+            "file:///home/me/My%20Pages/a%20%281%29%5Bx%5D.md"
         );
         assert_eq!(file_url(Path::new("/c/é%.md")), "file:///c/%C3%A9%25.md");
     }
 
     #[test]
-    fn should_link_the_html_page_when_the_viewer_opened_its_markdown() {
-        let dir = scratch("link-html");
-        fs::write(dir.join("claude-1.html"), "").unwrap();
-        let link = response_link(
-            &serde_json::json!({"turn_spec": "2", "turn_ordinal": 7}),
-            &dir.join("claude-1.md"),
-        );
-        assert_eq!(
-            link,
-            format!(
-                "[turn 2 · response #7]({})",
-                file_url(&dir.join("claude-1.html"))
-            )
-        );
+    fn should_be_an_agent_page_only_when_limpids_meta_is_beside_a_markdown_file() {
+        let dir = scratch("is-agent");
+        let page = dir.join("claude-1.md");
+        let meta = dir.join("claude-1.meta.json");
+        fs::write(&meta, r#"{"agent":"claude"}"#).unwrap();
+        assert!(!is_agent_page(&page), "the page itself is missing");
+        fs::write(&page, "# Answer\n").unwrap();
+        fs::write(dir.join("claude-1.html"), "<p>x</p>").unwrap();
+        assert!(is_agent_page(&page));
+        assert!(!is_agent_page(&dir.join("claude-1.html")));
+        assert!(!is_agent_page(&meta));
+        fs::write(&meta, "{half").unwrap();
+        assert!(is_agent_page(&page), "never write into a page in doubt");
+        fs::write(&meta, r#"{"title":"mine"}"#).unwrap();
+        assert!(!is_agent_page(&page), "another tool's meta file");
+        fs::remove_file(&meta).unwrap();
+        assert!(!is_agent_page(&page));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -799,11 +803,11 @@ mod tests {
                 "turn_spec": "0..=2", "turn_ordinals": [10, 11, 12],
                 "turn_excerpt": "Use [SQLite]"
             }),
-            Path::new("/c/p.html"),
+            Path::new("/c/p.md"),
         );
         assert_eq!(
             link,
-            "[turn 0..=2 · responses #10–#12 · \"Use \\[SQLite\\]\"](file:///c/p.html)"
+            "[turn 0..=2 · responses #10–#12 · \"Use \\[SQLite\\]\"](file:///c/p.md)"
         );
     }
 
@@ -811,7 +815,6 @@ mod tests {
     fn agent_page(dir: &Path, stem: &str, feedback: Option<&str>) -> crate::transport::Handoff {
         let markdown = dir.join(format!("{stem}.md"));
         fs::write(&markdown, "# Answer\n").unwrap();
-        fs::write(dir.join(format!("{stem}.html")), "<html></html>").unwrap();
         fs::write(
             dir.join(format!("{stem}.meta.json")),
             r#"{"agent":"claude","session_id":"s","title":"Answer"}"#,
@@ -850,19 +853,15 @@ mod tests {
         let dir = scratch("delivery-none");
         agent_page(&dir, "claude-1", None);
         agent_page(&dir, "claude-2", Some("   "));
-        assert_eq!(state(&dir.join("claude-1.html"), None), None);
-        assert_eq!(state(&dir.join("claude-2.html"), None), None, "blank text");
+        assert_eq!(state(&dir.join("claude-1.md"), None), None);
+        assert_eq!(state(&dir.join("claude-2.md"), None), None, "blank text");
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn should_agree_whether_named_by_html_or_md_when_feedback_is_undelivered() {
+    fn should_be_unsent_when_feedback_was_never_delivered() {
         let dir = scratch("delivery-unsent");
         agent_page(&dir, "claude-1", Some("yes"));
-        assert_eq!(
-            state(&dir.join("claude-1.html"), None),
-            Some(DeliveryState::Unsent)
-        );
         assert_eq!(
             state(&dir.join("claude-1.md"), None),
             Some(DeliveryState::Unsent)
@@ -879,7 +878,7 @@ mod tests {
         // A failed attempt shows however old the feedback is.
         assert_eq!(
             state(
-                &dir.join("claude-1.html"),
+                &dir.join("claude-1.md"),
                 Some(SystemTime::now() + std::time::Duration::from_secs(60))
             ),
             Some(DeliveryState::Failed {
@@ -895,13 +894,13 @@ mod tests {
         let request = agent_page(&dir, "claude-1", Some("yes"));
         replies::record_delivered(&request).unwrap();
         assert_eq!(
-            state(&dir.join("claude-1.html"), None),
+            state(&dir.join("claude-1.md"), None),
             Some(DeliveryState::Sent { at: None })
         );
         let last = last_delivery(replies::DeliveryVia::Socket, None);
         delivery_log::write_last_delivery(&request, &last).unwrap();
         assert_eq!(
-            state(&dir.join("claude-1.html"), None),
+            state(&dir.join("claude-1.md"), None),
             Some(DeliveryState::Sent {
                 at: delivery_log::parse_utc_timestamp(&last.at)
             })
@@ -924,7 +923,7 @@ mod tests {
         saved.save(&replies::sidecar_path(&request.path)).unwrap();
         let cutoff = SystemTime::now() + std::time::Duration::from_secs(60);
         assert_eq!(
-            state(&dir.join("claude-1.html"), Some(cutoff)),
+            state(&dir.join("claude-1.md"), Some(cutoff)),
             Some(DeliveryState::Unsent),
             "an attempted page shows past the cutoff, as unsent lists it"
         );
@@ -943,9 +942,9 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let cutoff = SystemTime::now() - std::time::Duration::from_secs(86_400);
-        assert_eq!(state(&dir.join("claude-1.html"), Some(cutoff)), None);
+        assert_eq!(state(&dir.join("claude-1.md"), Some(cutoff)), None);
         assert_eq!(
-            state(&dir.join("claude-1.html"), None),
+            state(&dir.join("claude-1.md"), None),
             Some(DeliveryState::Unsent)
         );
         let _ = fs::remove_dir_all(dir);
@@ -984,8 +983,8 @@ mod tests {
     #[test]
     fn should_label_turn_0_when_the_meta_has_no_turn_spec() {
         assert_eq!(
-            response_link(&Value::Null, Path::new("/c/p.html")),
-            "[turn 0](file:///c/p.html)"
+            response_link(&Value::Null, Path::new("/c/p.md")),
+            "[turn 0](file:///c/p.md)"
         );
     }
 }

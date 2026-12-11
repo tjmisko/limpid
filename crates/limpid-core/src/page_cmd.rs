@@ -1,5 +1,6 @@
 use limpid_core::{
     doc::{self, Block, BlockKind},
+    page_meta::is_agent_page,
     paths::Paths,
     replies::{self, CheckedDelivery},
     transport::{Handoff, Scheme},
@@ -105,7 +106,7 @@ fn no_file(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
 
 fn save(page: &mut Page, value: &Value) -> Result<Value, Box<dyn Error>> {
     let old = replies::saved_replies(&page.request)?.comments;
-    replies::save_pending(&page.paths, &mut page.request, value)?;
+    replies::save_pending(&mut page.request, value)?;
     let new = replies::saved_replies(&page.request)?.comments;
     let mut mapping = Map::new();
     let mut used = BTreeSet::new();
@@ -318,7 +319,7 @@ struct Page {
 }
 
 impl Page {
-    /// An agent page (`X.md` or `X.html` beside `X.meta.json`) or a Markdown file.
+    /// An agent page (`X.md` beside `X.meta.json`) or a Markdown file.
     /// Agent pages keep feedback in `X.replies.json`, as the native viewer does.
     #[cfg(test)]
     fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
@@ -327,7 +328,7 @@ impl Page {
 
     fn open_with_paths(paths: &Paths, path: &Path) -> Result<Self, Box<dyn Error>> {
         let meta_path = path.with_extension("meta.json");
-        if meta_path.exists() {
+        if is_agent_page(path) {
             let meta: Value = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
             let title = meta
                 .get("title")
@@ -335,11 +336,10 @@ impl Page {
                 .filter(|title| !title.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| stem(path));
-            let markdown = path.with_extension("md");
             return Ok(Self {
                 paths: paths.clone(),
-                request: handoff(markdown.clone(), None),
-                markdown,
+                request: handoff(path.to_path_buf(), None),
+                markdown: path.to_path_buf(),
                 mode: doc::Mode::Agent,
                 title,
                 agent: true,

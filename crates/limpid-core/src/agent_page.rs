@@ -1,12 +1,11 @@
 use crate::{
     codex::Turn,
+    page_meta::is_agent_page,
     paths::Paths,
-    render::{self, RenderMode, Rendered, TocItem},
     spec::{self, ResolvedTurnSpec},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
     error::Error,
     path::{Path, PathBuf},
 };
@@ -50,24 +49,22 @@ pub struct PageMeta {
 #[derive(Debug, Clone, Default)]
 pub struct PageSession<'a> {
     pub agent: &'a str,
-    pub model: Option<&'a str>,
     pub session_id: Option<String>,
     pub source: Option<PathBuf>,
     pub feedback_sock: Option<String>,
     pub cwd: Option<String>,
 }
 
-/// Render the turns `spec` picks out of `turns` (oldest first) into the cache
-/// as `<agent>-<hash>.html` with its `.md` and `.meta.json`, and return the
-/// HTML path. Does not prune; call [`prune_pages`] after.
+/// Write the turns `spec` picks out of `turns` (oldest first) into the cache
+/// as `<agent>-<hash>.md` with its `.meta.json`, and return the `.md` path.
+/// Does not prune; call [`prune_pages`] after.
 pub fn write_page(
     turns: &[Turn],
     spec: &str,
     session: PageSession<'_>,
-    headings: &[String],
     paths: &Paths,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let page = build_with_paths(turns, spec, session.model, headings, paths)?;
+    let page = build(turns, spec)?;
     let cache = paths.cache_dir().ok_or("a cache directory is required")?;
     std::fs::create_dir_all(&cache)?;
     let filename = page_filename(
@@ -77,20 +74,10 @@ pub fn write_page(
         &page.content_hash,
     );
     let destination = cache.join(filename);
-    std::fs::write(
-        &destination,
-        render::externalize_assets(&page.html, &cache, paths)?,
-    )?;
-    // The native viewer opens this; its replies sidecar is keyed by the same
-    // page stem as the HTML page's.
-    let mut markdown_path = destination.clone();
-    markdown_path.set_extension("md");
-    std::fs::write(&markdown_path, &page.markdown)?;
-    let mut meta_path = destination.clone();
-    meta_path.set_extension("meta.json");
+    std::fs::write(&destination, &page.markdown)?;
     let identity = crate::page_meta::response_identity(turns, spec);
     std::fs::write(
-        meta_path,
+        destination.with_extension("meta.json"),
         serde_json::to_vec_pretty(&PageMeta {
             agent: session.agent.to_owned(),
             session_id: session.session_id,
@@ -127,25 +114,25 @@ fn newest_chosen_time(turns: &[Turn], spec: &str) -> Option<String> {
 pub fn page_filename(agent: &str, session: Option<&str>, spec: &str, content_hash: &str) -> String {
     let joined = format!("{agent}\0{}\0{spec}\0{content_hash}", session.unwrap_or(""));
     let digest = blake3::hash(joined.as_bytes()).to_hex().to_string();
-    format!("{agent}-{}.html", &digest[..16])
+    format!("{agent}-{}.md", &digest[..16])
 }
 
 /// Keep the newest [`KEEP_AGENT_PAGES`] agent pages in `cache`, plus every
 /// page with feedback and `preserve`, removing the rest with their sidecars.
+/// A `.md` that is not an agent page is never touched.
 pub fn prune_pages(cache: &Path, preserve: &Path) -> Result<(), Box<dyn Error>> {
     let mut pages = std::fs::read_dir(cache)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
-            path.extension().and_then(|extension| extension.to_str()) == Some("html")
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        ["codex-", "claude-", "pi-", "opencode-"]
-                            .iter()
-                            .any(|prefix| name.starts_with(prefix))
-                    })
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    ["codex-", "claude-", "pi-", "opencode-"]
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix))
+                })
+                && is_agent_page(path)
         })
         .collect::<Vec<_>>();
     pages.sort_by_key(|path| {
@@ -163,7 +150,7 @@ pub fn prune_pages(cache: &Path, preserve: &Path) -> Result<(), Box<dyn Error>> 
             continue;
         }
         std::fs::remove_file(&page)?;
-        for extension in ["meta.json", "md", "replies.json", "revision"] {
+        for extension in ["meta.json", "replies.json", "revision"] {
             let mut associated = page.clone();
             associated.set_extension(extension);
             if associated.exists() {
@@ -174,36 +161,19 @@ pub fn prune_pages(cache: &Path, preserve: &Path) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-/// Annotations of an agent page: those embedded in the HTML plus those the
-/// native viewer saved to the `<page>.replies.json` sidecar. The sidecar is
-/// newer, so its entries win.
-pub fn page_annotations(page: &Path) -> Result<crate::replies::AgentReplies, Box<dyn Error>> {
-    let mut merged = crate::replies::read_annotations_file(page)?;
-    let sidecar = crate::replies::AgentReplies::load(&crate::replies::sidecar_path(page))?;
-    merged.replies.extend(sidecar.replies);
-    merged.comments.extend(sidecar.comments);
-    if crate::replies::sidecar_path(page).exists() {
-        merged.edits = sidecar.edits;
-    }
-    Ok(merged)
-}
-
+/// Whether a page has feedback that pruning must not lose. A sidecar that
+/// cannot be read may hold some, so it counts.
 pub fn page_has_feedback(page: &Path) -> bool {
-    match page_annotations(page) {
-        Ok(replies) => {
-            !replies.replies.is_empty() || !replies.comments.is_empty() || !replies.edits.is_empty()
-        }
-        Err(_) => false,
-    }
+    crate::replies::read_annotations_file(page).map_or(true, |replies| {
+        !replies.replies.is_empty() || !replies.comments.is_empty() || !replies.edits.is_empty()
+    })
 }
 
 #[derive(Debug, Clone)]
 pub struct AgentPage {
-    pub html: String,
-    pub context: String,
     pub title: String,
     pub content_hash: String,
-    /// The Markdown the page was rendered from, for the native viewer.
+    /// What the page's `.md` holds.
     pub markdown: String,
 }
 
@@ -242,22 +212,7 @@ pub fn first_line(source: &str) -> String {
     crate::page_meta::shorten(&line, 80)
 }
 
-pub fn build(
-    turns: &[Turn],
-    requested: &str,
-    model: Option<&str>,
-    headings: &[String],
-) -> Result<AgentPage, String> {
-    build_with_paths(turns, requested, model, headings, &Paths::default())
-}
-
-pub fn build_with_paths(
-    turns: &[Turn],
-    requested: &str,
-    model: Option<&str>,
-    headings: &[String],
-    paths: &Paths,
-) -> Result<AgentPage, String> {
+pub fn build(turns: &[Turn], requested: &str) -> Result<AgentPage, String> {
     let kept: Vec<_> = turns
         .iter()
         .filter(|turn| !turn.response.trim().is_empty())
@@ -265,78 +220,11 @@ pub fn build_with_paths(
     let spec = spec::parse(requested)?;
     let ResolvedTurnSpec { kind, indices } = spec::resolve(&spec, kept.len())?;
     let newest = *indices.iter().min().ok_or("No response to read yet.")?;
-    let oldest = *indices.iter().max().ok_or("No response to read yet.")?;
-    let response = &kept[kept.len() - 1 - newest].response;
-    let title = first_line(response);
-    let context = if kind == "single" || indices.len() == 1 {
-        format!("turn {newest}")
-    } else {
-        format!("turns {newest}–{oldest}")
-    };
     let mut content = String::new();
     for index in &indices {
         let turn = kept[kept.len() - 1 - index];
         content.push_str(&format!("{index}\0{}\0{}", turn.prompt, turn.response));
     }
-    let content_hash = crate::replies::source_hash(content.as_bytes());
-    let rendered = if kind == "single" {
-        let mut rendered = render::render_with_paths(response, RenderMode::Agent, headings, paths);
-        rendered.title.clone_from(&title);
-        rendered
-    } else {
-        let mut used = HashMap::<String, usize>::new();
-        let mut question_number = 0usize;
-        let mut toc = Vec::<TocItem>::new();
-        let mut body = String::new();
-        let mut sources = HashMap::new();
-        for index in indices.iter().rev() {
-            let turn = kept[kept.len() - 1 - index];
-            sources.insert(format!("turn-{index}"), turn.response.clone());
-            let rendered = render::render_with_state_paths(
-                &turn.response,
-                RenderMode::Agent,
-                headings,
-                &mut used,
-                &mut question_number,
-                paths,
-            );
-            let turn_id = format!("turn-{index}");
-            toc.push(TocItem {
-                depth: 1,
-                id: turn_id.clone(),
-                text: format!("Turn {index}"),
-            });
-            toc.extend(rendered.toc.into_iter().map(|mut item| {
-                item.depth = 2;
-                item
-            }));
-            let tag = if *index == 0 {
-                "<span class=\"turn-tag\">most recent</span>"
-            } else {
-                ""
-            };
-            let prompt = if turn.prompt.trim().is_empty() {
-                "<div class=\"prompt-text placeholder\">(no prompt recorded)</div>".into()
-            } else {
-                format!(
-                    "<div class=\"prompt-text\">{}</div>",
-                    render::escape_html(&turn.prompt)
-                )
-            };
-            body.push_str(&format!("<section class=\"turn\" id=\"{turn_id}\"><div class=\"turn-head\"><span class=\"turn-index\">Turn {index}</span>{tag}</div><div class=\"prompt\"><span class=\"role\">You</span>{prompt}</div><div class=\"response\">{}</div></section>", rendered.body));
-        }
-        Rendered {
-            title: title.clone(),
-            body,
-            toc,
-            sources,
-        }
-    };
-    let meta = [model.unwrap_or(""), &context]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
     let chosen: Vec<(usize, &Turn)> = indices
         .iter()
         .rev()
@@ -344,10 +232,8 @@ pub fn build_with_paths(
         .collect();
     Ok(AgentPage {
         markdown: markdown_for(kind, &chosen),
-        html: render::page_with_paths(&rendered, &meta, paths),
-        context,
-        title,
-        content_hash,
+        title: first_line(&kept[kept.len() - 1 - newest].response),
+        content_hash: crate::replies::source_hash(content.as_bytes()),
     })
 }
 
@@ -355,35 +241,13 @@ pub fn build_with_paths(
 mod tests {
     use super::*;
     #[test]
-    fn renders_selected_turns_oldest_first_with_shared_heading_ids() {
-        let turns = [
-            Turn {
-                prompt: "first".into(),
-                response: "## Plan\n\none".into(),
-                at: None,
-            },
-            Turn {
-                prompt: "second".into(),
-                response: "## Plan\n\ntwo".into(),
-                at: None,
-            },
-        ];
-        let page = build(&turns, "0..2", Some("model"), &["Questions".into()]).unwrap();
-        assert_eq!(page.context, "turns 0–1");
-        assert!(page.html.find("Turn 1").unwrap() < page.html.find("Turn 0").unwrap());
-        assert!(page.html.contains("id=\"plan\""));
-        assert!(page.html.contains("id=\"plan-2\""));
-        assert!(page.html.contains("model · turns 0–1"));
-    }
-
-    #[test]
     fn should_use_the_response_as_markdown_when_one_turn_is_selected() {
         let turns = [Turn {
             prompt: "p".into(),
             response: "## Plan\n\n- a\n".into(),
             at: None,
         }];
-        let page = build(&turns, "", None, &[]).unwrap();
+        let page = build(&turns, "").unwrap();
         assert_eq!(page.markdown, "## Plan\n\n- a\n");
     }
 
@@ -394,35 +258,11 @@ mod tests {
             response: response.into(),
             at: None,
         };
-        let page = build(
-            &[turn("first\nask", "one"), turn("", "two")],
-            "0..2",
-            None,
-            &[],
-        )
-        .unwrap();
+        let page = build(&[turn("first\nask", "one"), turn("", "two")], "0..2").unwrap();
         assert_eq!(
             page.markdown,
             "# Turn 1\n\n> first\n> ask\n\none\n\n# Turn 0\n\ntwo\n\n"
         );
-    }
-
-    #[test]
-    fn multi_turn_pages_embed_per_turn_sources() {
-        let turn = |response: &str| Turn {
-            prompt: "p".into(),
-            response: response.into(),
-            at: None,
-        };
-        let page = build(
-            &[turn("## one\n\nalpha"), turn("## two\n\nbeta")],
-            "0..2",
-            None,
-            &[],
-        )
-        .unwrap();
-        assert!(page.html.contains("\"turn-0\":\"## two\\n\\nbeta\""));
-        assert!(page.html.contains("\"turn-1\":\"## one\\n\\nalpha\""));
     }
 
     #[test]
@@ -439,42 +279,28 @@ mod tests {
             turn("b", "two"),
             turn("c", "three"),
         ];
-        let first = build(&before, "0", None, &[]).unwrap();
+        let first = build(&before, "0").unwrap();
         assert_eq!(
             first.content_hash,
-            build(&before, "0", None, &[]).unwrap().content_hash
+            build(&before, "0").unwrap().content_hash
         );
+        assert_ne!(first.content_hash, build(&after, "0").unwrap().content_hash);
         assert_ne!(
             first.content_hash,
-            build(&after, "0", None, &[]).unwrap().content_hash
-        );
-        assert_ne!(
-            first.content_hash,
-            build(&before, "0..3", None, &[]).unwrap().content_hash
+            build(&before, "0..3").unwrap().content_hash
         );
     }
 
     #[test]
-    fn meta_line_title_and_escaping_follow_the_page_contract() {
+    fn should_title_a_page_with_its_first_line_when_it_has_one() {
         let turn = |response: &str| Turn {
             prompt: "p".into(),
             response: response.into(),
             at: None,
         };
-        let no_model = build(&[turn("# Hi")], "", None, &[]).unwrap();
-        assert!(no_model.html.contains("<p class=\"meta\">turn 0</p>"));
-        let escaped = build(&[turn("x")], "", Some("<b>m</b>"), &[]).unwrap();
-        assert!(escaped.html.contains("&lt;b&gt;m&lt;/b&gt;"));
-        assert!(!escaped.html.contains("<b>m</b>"));
-        assert_eq!(
-            build(&[turn("***")], "", None, &[]).unwrap().title,
-            "Response"
-        );
+        assert_eq!(build(&[turn("***")], "").unwrap().title, "Response");
         let long = format!("# {}", "x".repeat(200));
-        assert_eq!(
-            build(&[turn(&long)], "", None, &[]).unwrap().title.len(),
-            80
-        );
+        assert_eq!(build(&[turn(&long)], "").unwrap().title.len(), 80);
     }
 
     #[test]
@@ -482,189 +308,167 @@ mod tests {
         let name = page_filename("pi", Some("s1"), "0", "abc");
         assert_eq!(name, page_filename("pi", Some("s1"), "0", "abc"));
         assert!(name.starts_with("pi-"));
-        assert!(name.ends_with(".html"));
-        assert_eq!(name.len(), "pi-".len() + 16 + ".html".len());
+        assert!(name.ends_with(".md"));
+        assert_eq!(name.len(), "pi-".len() + 16 + ".md".len());
         assert_ne!(name, page_filename("pi", Some("s2"), "0", "abc"));
         assert_ne!(name, page_filename("pi", Some("s1"), "1", "abc"));
         assert_ne!(name, page_filename("pi", Some("s1"), "0", "def"));
         assert_ne!(name, page_filename("claude", Some("s1"), "0", "abc"));
     }
 
-    #[test]
-    fn should_remove_the_markdown_sidecar_when_pruning_an_old_page() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-prune-md-{}", std::process::id()));
+    fn prune_scratch(name: &str) -> PathBuf {
+        let cache =
+            std::env::temp_dir().join(format!("limpid-prune-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
         std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for index in 0..(KEEP_AGENT_PAGES as u64 + 1) {
-            let page = cache.join(format!("pi-{index:03}.html"));
-            File::create(&page).unwrap();
-            File::create(page.with_extension("md")).unwrap();
-            File::open(&page)
-                .unwrap()
-                .set_times(
-                    FileTimes::new().set_modified(base + std::time::Duration::from_secs(index)),
-                )
-                .unwrap();
+        cache
+    }
+
+    /// An agent page `stem`, `age` seconds after a fixed time, with `sidecar`
+    /// beside it.
+    fn aged_page(cache: &Path, stem: &str, age: u64, sidecar: Option<&str>) -> PathBuf {
+        let page = cache.join(format!("{stem}.md"));
+        std::fs::write(&page, "# Q\n").unwrap();
+        std::fs::write(page.with_extension("meta.json"), r#"{"agent":"pi"}"#).unwrap();
+        if let Some(sidecar) = sidecar {
+            std::fs::write(page.with_extension("replies.json"), sidecar).unwrap();
         }
-        let newest = cache.join(format!("pi-{:03}.html", KEEP_AGENT_PAGES));
+        set_age(&page, age);
+        page
+    }
+
+    fn set_age(path: &Path, age: u64) {
+        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(age))
+            .unwrap();
+    }
+
+    /// `KEEP_AGENT_PAGES` pages newer than any `aged_page` under 1000; returns
+    /// the newest.
+    fn fill_cache(cache: &Path) -> PathBuf {
+        let mut newest = PathBuf::new();
+        for index in 0..KEEP_AGENT_PAGES as u64 {
+            newest = aged_page(cache, &format!("pi-new-{index:03}"), 1000 + index, None);
+        }
+        newest
+    }
+
+    #[test]
+    fn should_keep_the_newest_500_pages_when_pruning() {
+        assert_eq!(KEEP_AGENT_PAGES, 500);
+        let cache = prune_scratch("newest");
+        let oldest = aged_page(&cache, "pi-old", 1, Some("{}"));
+        std::fs::write(oldest.with_extension("revision"), "{}").unwrap();
+        let newest = fill_cache(&cache);
         prune_pages(&cache, &newest).unwrap();
-        assert!(!cache.join("pi-000.html").exists());
-        assert!(
-            !cache.join("pi-000.md").exists(),
-            "the sidecar goes with its page"
-        );
-        assert!(
-            cache
-                .join(format!("pi-{:03}.md", KEEP_AGENT_PAGES))
-                .exists()
-        );
+        for extension in ["md", "meta.json", "replies.json", "revision"] {
+            assert!(
+                !oldest.with_extension(extension).exists(),
+                "{extension} goes with its page"
+            );
+        }
+        let kept = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == "md"))
+            .count();
+        assert_eq!(kept, KEEP_AGENT_PAGES);
+        assert!(cache.join("pi-new-000.meta.json").exists());
         std::fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]
-    fn pruning_keeps_pages_with_feedback() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for index in 0..(KEEP_AGENT_PAGES as u64 + 5) {
-            let page = cache.join(format!("pi-{index:02}.html"));
-            File::create(&page).unwrap();
-            File::open(&page)
-                .unwrap()
-                .set_times(
-                    FileTimes::new().set_modified(base + std::time::Duration::from_secs(index)),
-                )
-                .unwrap();
-        }
-        let protected = cache.join("pi-00.html");
-        std::fs::write(
-            &protected,
-            r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"keep"},"comments":{}}</script></body></html>"#,
-        )
-        .unwrap();
-        let corrupt = cache.join("pi-02.html");
-        std::fs::write(&corrupt, b"<html>not json</html>").unwrap();
-        File::open(&protected)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base))
-            .unwrap();
-        File::open(&corrupt)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base + std::time::Duration::from_secs(2)))
-            .unwrap();
-
-        let newest = cache.join(format!("pi-{:02}.html", KEEP_AGENT_PAGES + 4));
-        prune_pages(&cache, &newest).unwrap();
-
-        let pages = std::fs::read_dir(&cache)
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("html"))
-            .count();
-        assert_eq!(pages, KEEP_AGENT_PAGES);
-        assert!(cache.join("pi-00.html").exists());
-        assert!(protected.exists());
-        assert!(!cache.join("pi-01.html").exists());
-        assert!(!cache.join("pi-02.html").exists());
-        assert!(cache.join("pi-06.html").exists());
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    fn write_agent_page_set(cache: &Path, name: &str, sidecar: Option<&str>) -> PathBuf {
-        let page = cache.join(format!("{name}.html"));
-        std::fs::write(&page, "<html><body></body></html>").unwrap();
-        std::fs::write(page.with_extension("md"), "# Q\n").unwrap();
-        std::fs::write(
-            page.with_extension("meta.json"),
-            r#"{"agent":"claude","turn_spec":"2","title":"Pick a store"}"#,
-        )
-        .unwrap();
-        if let Some(sidecar) = sidecar {
-            std::fs::write(page.with_extension("replies.json"), sidecar).unwrap();
-        }
-        page
-    }
-
-    #[test]
-    fn should_prefer_the_sidecar_when_html_and_sidecar_answer_the_same_question() {
-        let cache = std::env::temp_dir().join(format!("limpid-side2-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let page = write_agent_page_set(&cache, "claude-def", Some(r#"{"replies":{"q1":"new"}}"#));
-        std::fs::write(
-            &page,
-            r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"old","q2":"kept"},"comments":{}}</script></body></html>"#,
-        )
-        .unwrap();
-        let merged = page_annotations(&page).unwrap();
-        assert_eq!(merged.replies["q1"], "new");
-        assert_eq!(merged.replies["q2"], "kept");
-        std::fs::remove_dir_all(&cache).unwrap();
-    }
-
-    #[test]
-    fn should_keep_and_clean_sidecars_when_pruning_agent_pages() {
-        use std::fs::{File, FileTimes};
-        let cache = std::env::temp_dir().join(format!("limpid-side3-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        let base = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let answered =
-            write_agent_page_set(&cache, "claude-000", Some(r#"{"replies":{"q1":"keep"}}"#));
-        let blank = write_agent_page_set(&cache, "claude-001", Some(r#"{}"#));
-        File::open(&answered)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base))
-            .unwrap();
-        File::open(&blank)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(base + std::time::Duration::from_secs(1)))
-            .unwrap();
-        let mut newest = blank.clone();
-        for index in 0..KEEP_AGENT_PAGES {
-            newest = write_agent_page_set(&cache, &format!("claude-1{index:02}"), None);
-            File::open(&newest)
-                .unwrap()
-                .set_times(
-                    FileTimes::new()
-                        .set_modified(base + std::time::Duration::from_secs(10 + index as u64)),
-                )
-                .unwrap();
-        }
-        prune_pages(&cache, &newest).unwrap();
-        assert!(answered.exists());
-        assert!(answered.with_extension("replies.json").exists());
-        assert!(!blank.exists());
-        assert!(
-            !blank.with_extension("replies.json").exists(),
-            "no orphan sidecar"
+    fn should_keep_every_page_with_feedback_when_pruning() {
+        let cache = prune_scratch("feedback");
+        let reply = aged_page(&cache, "pi-a", 1, Some(r#"{"replies":{"q1":"keep"}}"#));
+        let comment = aged_page(
+            &cache,
+            "claude-b",
+            2,
+            Some(r#"{"comments":{"0-3":{"text":"keep","quote":"q","start_line":1,"end_line":1}}}"#),
         );
-        std::fs::remove_dir_all(&cache).unwrap();
+        let unreadable = aged_page(&cache, "codex-c", 3, Some("{not json"));
+        let blank = aged_page(&cache, "opencode-d", 4, Some("{}"));
+        let newest = fill_cache(&cache);
+        prune_pages(&cache, &newest).unwrap();
+        for page in [&reply, &comment, &unreadable] {
+            assert!(page.exists(), "{}", page.display());
+            assert!(page.with_extension("replies.json").exists());
+            assert!(page.with_extension("meta.json").exists());
+        }
+        assert!(!blank.exists(), "an empty sidecar is not feedback");
+        std::fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]
-    fn pruning_keeps_the_new_page_when_feedback_fills_the_cache() {
-        use std::fs::File;
-        let cache = std::env::temp_dir().join(format!("limpid-prune-full-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&cache);
-        std::fs::create_dir_all(&cache).unwrap();
-        for index in 0..KEEP_AGENT_PAGES as u64 {
-            let page = cache.join(format!("pi-{index:02}.html"));
-            std::fs::write(
-                &page,
-                r#"<html><body><script type="application/json" id="limpid-annotations">{"replies":{"q1":"keep"},"comments":{}}</script></body></html>"#,
-            )
-            .unwrap();
+    fn should_never_touch_a_markdown_file_without_limpids_meta_when_pruning() {
+        let cache = prune_scratch("foreign");
+        let bare = cache.join("claude-notes.md");
+        std::fs::write(&bare, "mine").unwrap();
+        set_age(&bare, 1);
+        let foreign = cache.join("pi-notes.md");
+        std::fs::write(&foreign, "mine").unwrap();
+        std::fs::write(foreign.with_extension("meta.json"), r#"{"tags":[]}"#).unwrap();
+        set_age(&foreign, 2);
+        let stdin_page = cache.join("stdin-1.md");
+        std::fs::write(&stdin_page, "piped").unwrap();
+        set_age(&stdin_page, 3);
+        let newest = fill_cache(&cache);
+        prune_pages(&cache, &newest).unwrap();
+        for file in [bare, foreign, stdin_page] {
+            assert!(file.exists(), "{}", file.display());
         }
-        let fresh = cache.join("pi-fresh.html");
-        File::create(&fresh).unwrap();
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn should_keep_the_new_page_when_feedback_fills_the_cache() {
+        let cache = prune_scratch("full");
+        for index in 0..KEEP_AGENT_PAGES as u64 {
+            aged_page(
+                &cache,
+                &format!("pi-{index:03}"),
+                10 + index,
+                Some(r#"{"replies":{"q1":"keep"}}"#),
+            );
+        }
+        let fresh = aged_page(&cache, "pi-fresh", 1, None);
         prune_pages(&cache, &fresh).unwrap();
         assert!(fresh.exists());
-        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn should_write_only_markdown_and_meta_when_a_page_is_written() {
+        let cache = prune_scratch("written");
+        let paths = Paths {
+            cache: Some(cache.clone()),
+            ..Paths::default()
+        };
+        let turns = [Turn {
+            prompt: "p".into(),
+            response: "# Hi\n".into(),
+            at: None,
+        }];
+        let session = PageSession {
+            agent: "claude",
+            ..PageSession::default()
+        };
+        let page = write_page(&turns, "0", session, &paths).unwrap();
+        assert!(is_agent_page(&page));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "# Hi\n");
+        let mut names: Vec<_> = std::fs::read_dir(page.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        names.sort();
+        assert_eq!(names, [page.clone(), page.with_extension("meta.json")]);
+        std::fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]
@@ -709,7 +513,6 @@ mod tests {
                 session_id: Some(format!("session-{spec}")),
                 ..PageSession::default()
             },
-            &[],
             &paths,
         )
         .unwrap();
@@ -773,7 +576,6 @@ mod tests {
                 session_id: Some("timed".into()),
                 ..PageSession::default()
             },
-            &[],
             &paths,
         )
         .unwrap();

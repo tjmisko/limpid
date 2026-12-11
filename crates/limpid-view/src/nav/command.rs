@@ -526,7 +526,10 @@ impl LineEditor {
 
     /// The start of the character ending at `at`.
     fn before(&self, at: usize) -> Option<usize> {
-        self.text[..at].char_indices().next_back().map(|(start, _)| start)
+        self.text[..at]
+            .char_indices()
+            .next_back()
+            .map(|(start, _)| start)
     }
 
     /// The end of the character starting at `at`.
@@ -694,7 +697,13 @@ pub fn paint_bar_at(
             prompt::shape_around_cursor(fonts, theme, size, (text, cursor), theme.ink, room);
         canvas.draw_text(fonts, &before, x, text_y, theme.ink);
         let caret_x = x + extent(&before) + gap;
-        canvas.draw_text(fonts, &after, caret_x + caret_width + gap, text_y, theme.ink);
+        canvas.draw_text(
+            fonts,
+            &after,
+            caret_x + caret_width + gap,
+            text_y,
+            theme.ink,
+        );
         caret_x
     };
     canvas.fill_rect(
@@ -1283,7 +1292,10 @@ mod tests {
         assert_eq!(line.cursor(), 0);
         assert!(line.edit(&key(true, false, "e")));
         assert_eq!(line.cursor(), 4);
-        assert!(!line.edit(&key(true, false, "z")), "unowned keys fall through");
+        assert!(
+            !line.edit(&key(true, false, "z")),
+            "unowned keys fall through"
+        );
     }
 
     #[test]

@@ -33,12 +33,12 @@ keystroke.
 ```
 you / agent hook / integration
    │
-limpid-core <agent> [spec]  ─▶  ~/.cache/limpid/<page>.html + <page>.md + <page>.meta.json
+limpid-core <agent> [spec]  ─▶  ~/.cache/limpid/<page>.md + <page>.meta.json
    │  (page path on stdout)
    ▼
-limpid <file.md | page.html | ->      small binary, does not link winit
+limpid <file.md | ->                  small binary, does not link winit
    │   .md, stdin and agent pages → limpid-view
-   │   plain .html                → refused: open it in a browser
+   │   .html                      → refused: open it in a browser
    │   Unix socket: {path, theme, source}
    ▼
 limpid-view
@@ -49,14 +49,15 @@ limpid-view
    └─▶ limpid-core math FILE        typeset formulas → ~/.cache/limpid/math
 ```
 
-An **agent page** is one or more turns of an agent session, rendered by
-`limpid-core <agent> <spec>` into three files in `~/.cache/limpid`:
-`<page>.md` (the turns as Markdown, which the viewer shows),
+An **agent page** is one or more turns of an agent session, written by
+`limpid-core <agent> <spec>` as two files in `~/.cache/limpid`:
+`<page>.md` (the turns as Markdown, which the viewer shows) and
 `<page>.meta.json` (agent, session id, title, and the session's feedback
-listener when it has one) and `<page>.html`. The `.html` path is the page's
-identity: integrations print it, `limpid` accepts it, and comments and replies
-are stored beside it. `limpid` treats an `.html` file as an agent page only
-when both sibling files exist; any other HTML is refused.
+listener when it has one). The `.md` path is the page's identity: integrations
+print it, `limpid` opens it, and comments and replies are stored beside it in
+`<page>.replies.json`. The meta file is what makes a Markdown file an agent
+page (`page_meta::is_agent_page`): without it, comments and replies are
+written into the file itself. HTML is refused.
 
 One Cargo workspace of four crates. `limpid-platform` is not in the diagram:
 the other three link it.
@@ -76,7 +77,6 @@ a few milliseconds.
 
 ```
 limpid notes.md                    open in the native viewer
-limpid page.html                   an agent page: open its Markdown (other HTML is refused)
 limpid -                           read markdown from stdin
 limpid                             pick a recent page
 limpid DIR                         pick a page under DIR
@@ -91,7 +91,7 @@ limpid-core math FILE.md [--json]  typeset the formulas that are not cached
 limpid-core AGENT [spec]           the agent's newest turn(s) -> page path
 limpid-core grammars sync | list   install the configured grammars / show catalog
 limpid-core instructions           the one-line agent instruction (see Questions)
-limpid-core feedback <page.html>   saved answers and comments (--json, --session)
+limpid-core feedback <page.md>     saved answers and comments (--json, --session)
 limpid-core send                   default reply command (see Delivery)
 limpid-core unsent                 pages whose saved feedback was not delivered
 limpid-core listen SOCKET          wake listener for an integration that cannot bind sockets
@@ -112,8 +112,7 @@ hook that answers `$read` and `limpid-read`.
 | Path | Contents | Written by |
 |---|---|---|
 | `~/.config/limpid/config.toml` | Settings (below) | you |
-| `~/.cache/limpid/<page>.html` | Rendered pages, newest 500 kept | `limpid`, `limpid-core` |
-| `~/.cache/limpid/<page>.md` | The Markdown an agent page was rendered from; what the native viewer opens | `limpid-core` |
+| `~/.cache/limpid/<page>.md` | Agent pages, newest 500 kept and every one with feedback | `limpid-core` |
 | `~/.cache/limpid/<page>.meta.json` | Agent, session id, turn spec, source path | `limpid-core` |
 | `~/.cache/limpid/<page>.replies.json` | Replies and comments on agent pages, keyed by the page stem | viewer |
 | `$XDG_RUNTIME_DIR/limpid/<session>.sock` | Feedback wake socket, one per agent session | pi extension, Claude Code plugin |
@@ -195,7 +194,7 @@ Unknown keys are an error with the key's name, so typos don't fail silently.
 ## Rendering
 
 This section describes the HTML pages that `limpid-core` emits for `--out`
-and for agent pages' `.html` files. Limpid itself never shows them: they are
+and `limpid-core render`. Limpid itself never shows them: they are
 for a browser. The native viewer parses the same Markdown into the shared
 `Doc` model (`limpid_core::doc`) and lays that out itself: tables, code,
 quotes and question fields as described here, but math as cached SVG
@@ -418,7 +417,7 @@ them:
 
 ```
 page_id  = blake3(agent + "\0" + session_id + "\0" + turn_spec + "\0" + content_hash)
-filename = "<agent>-<first 16 hex of page_id>.html"
+filename = "<agent>-<first 16 hex of page_id>.md"
 ```
 
 `content_hash` covers the exact prompts and responses being rendered. The same
@@ -429,15 +428,15 @@ attach to new text. `session_id` keeps concurrent sessions in different
 projects from colliding.
 
 Because identity is content, the sidecar is the durable record.
-`prune_agent_pages` skips any page whose sidecar holds non-empty feedback, so
+`prune_pages` skips any page whose sidecar holds non-empty feedback, so
 pruning never drops feedback that was already saved with `:w`.
 
 ### Pull: `limpid-core feedback`
 
 ```
-limpid-core feedback <page.html>                 exact
+limpid-core feedback <page.md>                  exact
 limpid-core feedback --session <id> [--spec S]  resolve through <page>.meta.json
-limpid-core feedback --json <page.html>
+limpid-core feedback --json <page.md>
 ```
 
 It prints the compact form `compose_message` already produces (fields, then

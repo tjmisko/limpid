@@ -141,10 +141,10 @@ limpid --out response.html response.md
 limpid --separate notes.md
 ```
 
-Markdown files, standard input and agent pages open in the viewer. An HTML
-page that sits beside the `.md` and `.meta.json` that `limpid-core <agent>`
-writes is an agent page: Limpid opens its Markdown. Any other `.html` file is
-refused with a message; open it in a browser.
+Markdown files, standard input and agent pages open in the viewer. An agent
+page is a `.md` with the `.meta.json` that `limpid-core <agent>` writes beside
+it: your comments and replies are saved next to it, not in it. An `.html` file
+is refused with a message; open it in a browser.
 
 Open files are watched: save the file and the page reloads in place, keeping
 your place by the block at the top of the window.
