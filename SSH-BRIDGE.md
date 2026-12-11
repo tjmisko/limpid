@@ -1,19 +1,28 @@
 # SSH bridge: open remote agent responses locally
 
-Open the response of a Claude Code session running on another machine in a
+Open the response of an agent session running on another machine in a
 Limpid window on your desktop, and send your feedback back to that session.
+Nothing in the transfer is specific to one agent: any agent page that `limpid`
+opens on the remote comes across. Submitting feedback with `:wq` needs the
+session's feedback listener, which the Claude Code plugin and the pi extension
+run and Codex does not (see Scope).
 The design and the staged build (SSH-BRIDGE-PLAN.md) and the manual live-host
 checks (SSH-BRIDGE-RUNBOOK.md) live in the separate limpid-ops repository.
 
 ## Scope
 
 - Direct OpenSSH logins: a plain `ssh HOST` with one `RemoteForward` line in
-  `~/.ssh/config`, then `claude` and `/read` on the remote. Shells that
-  outlive their login (tmux, screen) work too: `limpid` finds the forwarded
-  socket by path, so a pane reaches whichever login currently forwards it.
-- Claude Code `/read` and the native viewer only. A page whose Markdown
-  sidecar is missing is refused on a bridged login rather than opened on the
-  remote host. Arbitrary HTML pages and remote image assets are not supported.
+  `~/.ssh/config`, then the agent and `/read` (or `$read` in Codex) on the
+  remote. Shells that outlive their login (tmux, screen) work too: `limpid`
+  finds the forwarded socket by path, so a pane reaches whichever login
+  currently forwards it.
+- Agent pages and the native viewer. A page whose Markdown sidecar is missing
+  is refused on a bridged login rather than opened on the remote host.
+  Arbitrary HTML pages and remote image assets are not supported.
+- `:w` works for every agent. `:wq` submits only to a session with a feedback
+  listener: Claude Code, and pi (not yet tried by hand over the bridge). A
+  Codex page reports `Not sent`; its saved feedback stays on the remote, where
+  `limpid-core feedback` reads it.
 - Several logins, from one client or several, may share a remote account.
   Each connection has its own route; pages from different logins stay apart.
 
@@ -42,15 +51,15 @@ Local machine (where the windows appear):
 Remote machine (headless; no viewer, no display):
 
 - Only `limpid` and `limpid-core` are needed, on the `PATH` of the login
-  shell. Neither links a GUI toolkit, so they build without GTK or WebKit:
+  shell. Neither links a GUI toolkit, so they build on a machine with no display libraries:
 
       cargo install --path crates/limpid-core --locked
       cargo install --path crates/limpid --locked
 
   Use the same release on both machines; mismatched protocol versions are
   refused with a message naming both sides.
-- The Claude Code plugin in `integrations/claude-code` (it provides `/read` and
-  acknowledges each submitted prompt). Restart Claude after updating it.
+- The agent's integration, set up with `limpid setup claude`, `limpid setup
+  codex` or `limpid setup pi`. Restart the agent after updating it.
 - `sshd` must allow remote stream-local forwarding: `AllowStreamLocalForwarding`
   must be `yes` (the default), `all` or `remote`.
 - `sshd` should replace a socket left by an ended login. sshd does not remove
@@ -68,8 +77,9 @@ Remote machine (headless; no viewer, no display):
 it is a socket owned by you with mode 0600; anything else at that path is an
 error, never used. `LIMPID_BRIDGE_SOCKET` names a different path. `/read`
 opens a window here and returns once the viewer accepted the page. In the
-window, `:w` saves your annotations here and on the remote page (Claude is not
-woken), and `:wq` also submits them to the Claude session the page came from.
+window, `:w` saves your annotations here and on the remote page (the agent is
+not woken), and `:wq` also submits them to the agent session the page came
+from.
 
 A remote page holds its forwarded connection open for `:w` and `:wq`. When the
 login's last session exits, the page lets go so ssh can exit; after that the

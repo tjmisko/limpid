@@ -14,7 +14,6 @@ pub struct Settings {
     pub view: View,
     pub editor: Editor,
     pub math: Math,
-    pub mermaid: Mermaid,
     pub events: Events,
 }
 
@@ -335,36 +334,6 @@ pub struct Events {
     pub sockets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Mermaid {
-    /// `false`: diagrams always show their source.
-    pub enabled: bool,
-    /// How long the Mermaid helper may take for one page, in seconds.
-    pub timeout_seconds: f64,
-    /// Whether the helper may show a 1x1 window when a diagram needs layout.
-    pub helper_window: HelperWindow,
-}
-
-impl Default for Mermaid {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            timeout_seconds: 20.0,
-            helper_window: HelperWindow::Auto,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HelperWindow {
-    /// Render without a window; retry in a 1x1 window when layout did not run.
-    Auto,
-    Never,
-    Always,
-}
-
 impl Settings {
     /// The font size in CSS px: `view.font_size` when set, else a positive
     /// `style.font_size`, else `DEFAULT_FONT_SIZE`.
@@ -409,12 +378,6 @@ impl Settings {
         within("view.rail_width", view.rail_width, 100, 4000)?;
         within("view.scroll_fraction", view.scroll_fraction, 0.05, 1.0)?;
         within("editor.idle_seconds", self.editor.idle_seconds, 0, 86400)?;
-        within(
-            "mermaid.timeout_seconds",
-            self.mermaid.timeout_seconds,
-            0.1,
-            3600.0,
-        )?;
         within(
             "math.timeout_seconds",
             self.math.timeout_seconds,
@@ -470,7 +433,7 @@ pub struct Style {
     /// Older spelling of `view.font_size`, which wins when both are set.
     /// `0` counts as unset.
     pub font_size: Option<u32>,
-    /// Extra stylesheet for the WebKit host. The native viewer ignores it.
+    /// Extra stylesheet for rendered HTML pages. The native viewer ignores it.
     pub css: Option<String>,
     /// Overrides `view.line_height` when set.
     pub line_height: Option<f32>,
@@ -606,9 +569,6 @@ mod tests {
         assert_eq!(settings.math.svg, SvgConverter::Auto);
         assert_eq!(settings.math.typst, "typst");
         assert_eq!(settings.math.timeout_seconds, 60.0);
-        assert!(settings.mermaid.enabled);
-        assert_eq!(settings.mermaid.timeout_seconds, 20.0);
-        assert_eq!(settings.mermaid.helper_window, HelperWindow::Auto);
         assert_eq!(settings.view.watch_interval_ms, 300);
     }
 
@@ -636,8 +596,7 @@ mod tests {
              content_width = 700\nrail_width = 180\nrail = 'off'\ncode_wrap = true\ntheme = 'light'\n\
              scroll_fraction = 0.25\n[view.keys]\nnext_block = 'n'\nhalf_down = 'ctrl+d'\n\
              [editor]\nmode = 'nvim'\ncommand = '/opt/nvim'\ninit = 'clean'\nidle_seconds = 10\n\
-             [math]\nbackend = 'typst'\nlatex = 'pdflatex'\nsvg = 'dvisvgm'\ntypst = '/bin/typst'\n\
-             [mermaid]\nenabled = false\n",
+             [math]\nbackend = 'typst'\nlatex = 'pdflatex'\nsvg = 'dvisvgm'\ntypst = '/bin/typst'\n",
         )
         .unwrap();
         assert_eq!(settings.view.font, "Inter");
@@ -660,7 +619,6 @@ mod tests {
         assert_eq!(settings.math.latex, LatexEngine::Pdflatex);
         assert_eq!(settings.math.svg, SvgConverter::Dvisvgm);
         assert_eq!(settings.math.typst, "/bin/typst");
-        assert!(!settings.mermaid.enabled);
     }
 
     #[test]
@@ -678,7 +636,6 @@ mod tests {
             ("[view]\nfontt = 'x'", "fontt"),
             ("[editor]\nidle = 1", "idle"),
             ("[math]\nengine = 'x'", "engine"),
-            ("[mermaid]\non = true", "on"),
         ] {
             let error = Settings::parse(source).unwrap_err().to_string();
             assert!(error.contains(name), "{error}");
@@ -713,28 +670,26 @@ mod tests {
             "[view]\ncode_wrap = 'yes'",
             "[view]\npath_bar = 'yes'",
             "[view.keys]\nnext_block = 5",
-            "[mermaid]\nenabled = 'true'",
         ] {
             assert!(Settings::parse(source).is_err(), "{source}");
         }
     }
 
     #[test]
-    fn should_accept_the_mermaid_helper_keys_the_host_reads_when_they_are_set() {
-        let settings = Settings::parse(
-            "[mermaid]\ntimeout_seconds = 7\nhelper_window = 'never'\n[view]\nwatch_interval_ms = 0\n",
-        )
-        .unwrap();
-        assert_eq!(settings.mermaid.timeout_seconds, 7.0);
-        assert_eq!(settings.mermaid.helper_window, HelperWindow::Never);
+    fn should_turn_watching_off_when_the_interval_is_zero() {
+        let settings = Settings::parse("[view]\nwatch_interval_ms = 0\n").unwrap();
         assert_eq!(settings.view.watch_interval_ms, 0);
     }
 
     #[test]
-    fn should_reject_a_mermaid_timeout_that_cannot_elapse_when_parsing() {
-        for value in ["0", "-1", "nan", "inf", "'soon'"] {
-            let source = format!("[mermaid]\ntimeout_seconds = {value}");
-            assert!(Settings::parse(&source).is_err(), "{source}");
+    fn should_name_the_section_when_a_config_still_has_mermaid_settings() {
+        for source in [
+            "[mermaid]\n",
+            "[mermaid]\nenabled = false\n",
+            "[mermaid]\ntimeout_seconds = 7\nhelper_window = 'never'\n",
+        ] {
+            let error = Settings::parse(source).unwrap_err().to_string();
+            assert!(error.contains("mermaid"), "{source}: {error}");
         }
     }
 
@@ -804,8 +759,6 @@ mod tests {
             "[view]\nscroll_fraction = 1.0",
             "[editor]\nidle_seconds = 0",
             "[editor]\nidle_seconds = 86400",
-            "[mermaid]\ntimeout_seconds = 0.1",
-            "[mermaid]\ntimeout_seconds = 3600",
             "[math]\ntimeout_seconds = 0.1",
             "[math]\ntimeout_seconds = 3600",
         ] {
@@ -923,16 +876,6 @@ mod tests {
                 "0 and 86400",
             ),
             (
-                "[mermaid]\ntimeout_seconds = 0.05",
-                "mermaid.timeout_seconds",
-                "0.1 and 3600",
-            ),
-            (
-                "[mermaid]\ntimeout_seconds = 3601",
-                "mermaid.timeout_seconds",
-                "0.1 and 3600",
-            ),
-            (
                 "[math]\ntimeout_seconds = 0",
                 "math.timeout_seconds",
                 "0.1 and 3600",
@@ -957,7 +900,6 @@ mod tests {
             "[view]\nscroll_fraction = nan",
             "[math]\ntimeout_seconds = nan",
             "[math]\ntimeout_seconds = inf",
-            "[mermaid]\ntimeout_seconds = inf",
         ] {
             assert!(Settings::parse(source).is_err(), "{source}");
         }

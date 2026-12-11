@@ -168,7 +168,6 @@ fn handoff_for(target: &Path, scheme: Scheme) -> Handoff {
     Handoff {
         path: target.to_path_buf(),
         theme: scheme,
-        pane: None,
         source: Some(target.to_path_buf()),
         source_hash: None,
         source_backed: false,
@@ -273,7 +272,7 @@ fn run_windows(args: Args, settings: Settings, fonts: SharedFonts) -> Result<(),
         let page = with_starting_zoom(page, &settings, request, mode)
             .with_feedback(feedback)
             .with_closer(Box::new(WindowCloser::new(factory_proxy.clone())));
-        let watched = WatchedPage::new(page, request.path.clone(), &settings).with_mode(mode);
+        let watched = WatchedPage::new(page, request.path.clone(), &settings);
         if let Err(error) = record_recent(request) {
             eprintln!("limpid-view: could not record recent file: {error}");
         }
@@ -400,7 +399,6 @@ mod tests {
         let request = Handoff {
             path: "/cache/page.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: Some("/work/notes.md".into()),
             source_hash: None,
             source_backed: true,

@@ -1,4 +1,4 @@
-//! Stage 2: the real `limpid --viewer view` launcher, run against a page the
+//! Stage 2: the real `limpid` launcher, run against a page the
 //! bridge importer wrote, hands the imported Markdown to the native viewer.
 
 #![cfg(unix)]
@@ -70,7 +70,7 @@ fn should_hand_the_imported_markdown_to_the_native_viewer_when_the_real_launcher
     let receiver = receive_view_handoff(view_socket_path(&directory, Scheme::Dark));
     // The launcher inherits these; the process-wide environment is not touched.
     let launcher = std::process::Command::new(env!("CARGO_BIN_EXE_limpid"))
-        .args(["--viewer", "view", "--dark"])
+        .arg("--dark")
         .arg(&imported.page)
         .env(limpid_platform::dirs::RUNTIME_DIR, &directory)
         .env(limpid_platform::dirs::CACHE_HOME, &directory)

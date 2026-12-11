@@ -1,15 +1,13 @@
-//! Helper processes that fill the math and Mermaid caches for an open page.
+//! Helper processes that fill the math cache for an open page.
 //!
-//! The page shows source until the cache has an SVG for a block. After a page
-//! opens (and after each reload) the viewer plans a job for each kind of
-//! block that is not cached yet and runs it as a child process: the viewer
-//! never typesets or renders diagrams itself, and never waits for a child.
+//! The page shows source until the cache has an SVG for a formula. After a
+//! page opens (and after each reload) the viewer plans a job for the formulas
+//! that are not cached yet and runs it as a child process: the viewer never
+//! typesets itself, and never waits for a child.
 //! [`Helpers::poll`] is called from the page's tick and reports which hashes
 //! reached the cache so the layout can draw them.
 
-use crate::layout::boxes::mermaid_root;
 use limpid_core::{
-    doc::{Block, BlockKind, Mode, parse},
     math,
     settings::{MathBackend, Settings},
 };
@@ -34,14 +32,9 @@ const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(200);
 /// Longest status line a helper failure puts on the page.
 const FLASH_LIMIT_CHARS: usize = 120;
 
-/// Added to `mermaid.timeout_seconds` before the viewer gives up on the host
-/// helper, which enforces the timeout itself.
-pub const MERMAID_GRACE: Duration = Duration::from_secs(10);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HelperKind {
     Math,
-    Mermaid,
 }
 
 /// One child process to run, and the hashes it is expected to produce.
@@ -84,43 +77,10 @@ pub fn duration_from_seconds(seconds: f64) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
 }
 
-/// The Mermaid fences of `source`, as `(hash)`, in document order.
-pub fn mermaid_hashes(source: &str, mode: Mode, settings: &Settings) -> Vec<String> {
-    let doc = parse(source, mode, settings);
-    let mut seen = HashSet::new();
-    let mut hashes = Vec::new();
-    collect_mermaid(&doc.blocks, &mut seen, &mut hashes);
-    hashes
-}
-
-fn collect_mermaid(blocks: &[Block], seen: &mut HashSet<String>, hashes: &mut Vec<String>) {
-    for block in blocks {
-        match &block.kind {
-            BlockKind::Mermaid { hash, .. } => {
-                if seen.insert(hash.clone()) {
-                    hashes.push(hash.clone());
-                }
-            }
-            BlockKind::List { items, .. } => {
-                for item in items {
-                    collect_mermaid(&item.blocks, seen, hashes);
-                }
-            }
-            BlockKind::Quote { blocks, .. } | BlockKind::FootnoteDef { blocks, .. } => {
-                collect_mermaid(blocks, seen, hashes);
-            }
-            _ => {}
-        }
-    }
-}
-
 /// Whether the cache already holds the output for `hash`.
 pub fn is_cached(kind: HelperKind, hash: &str) -> bool {
     match kind {
         HelperKind::Math => crate::paths::cached_math(hash).is_some(),
-        HelperKind::Mermaid => {
-            mermaid_root().is_some_and(|root| root.join(format!("{hash}.svg")).is_file())
-        }
     }
 }
 
@@ -129,7 +89,6 @@ pub fn is_cached(kind: HelperKind, hash: &str) -> bool {
 /// its program is not installed, so the page keeps showing source.
 pub fn plan(
     source: &str,
-    mode: Mode,
     file: &Path,
     settings: &Settings,
     attempted: &HashSet<String>,
@@ -158,24 +117,6 @@ pub fn plan(
         }
     }
 
-    if settings.mermaid.enabled {
-        let hashes: Vec<String> = mermaid_hashes(source, mode, settings)
-            .into_iter()
-            .filter(|hash| wanted(HelperKind::Mermaid, hash))
-            .collect();
-        if !hashes.is_empty()
-            && let Some(program) = locate.locate("limpid-host")
-        {
-            jobs.push(HelperJob {
-                kind: HelperKind::Mermaid,
-                program,
-                args: vec!["--render-mermaid".into(), file.into()],
-                hashes,
-                time_limit: duration_from_seconds(settings.mermaid.timeout_seconds)
-                    .saturating_add(MERMAID_GRACE),
-            });
-        }
-    }
     jobs
 }
 
@@ -200,7 +141,6 @@ impl HelperFailure {
     pub fn flash_text(&self) -> String {
         let name = match self.kind {
             HelperKind::Math => "math",
-            HelperKind::Mermaid => "mermaid",
         };
         let text = format!("{name}: {}", self.message);
         if text.chars().count() <= FLASH_LIMIT_CHARS {
@@ -217,7 +157,7 @@ pub fn first_error_line(stderr: &str) -> Option<&str> {
 }
 
 impl Running {
-    /// Kill the child and everything it started (WebKit spawns its own).
+    /// Kill the child and everything it started.
     fn kill(&mut self) {
         // SAFETY: the child leads its own process group (see `spawn`), so the
         // group id is the child's pid; killing a gone group is harmless.
@@ -374,7 +314,6 @@ mod tests {
     ) -> Vec<HelperJob> {
         plan(
             source,
-            Mode::File,
             Path::new("/n/a.md"),
             settings,
             attempted,
@@ -384,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn should_plan_a_math_and_a_mermaid_job_when_both_are_uncached() {
+    fn should_plan_one_math_job_and_none_for_the_diagram_when_nothing_is_cached() {
         let jobs = plan_for(
             PAGE,
             &Settings::default(),
@@ -392,23 +331,27 @@ mod tests {
             &everything_installed,
             &nothing_cached,
         );
-        let kinds: Vec<_> = jobs.iter().map(|job| job.kind).collect();
-        assert_eq!(kinds, [HelperKind::Math, HelperKind::Mermaid]);
+        assert_eq!(jobs.len(), 1, "a Mermaid fence starts no helper: {jobs:?}");
+        assert_eq!(jobs[0].kind, HelperKind::Math);
         assert_eq!(jobs[0].hashes.len(), 2);
-        assert_eq!(jobs[1].hashes.len(), 1);
         assert_eq!(
             jobs[0].args,
             [OsString::from("math"), OsString::from("/n/a.md")]
         );
-        assert_eq!(
-            jobs[1].args,
-            [
-                OsString::from("--render-mermaid"),
-                OsString::from("/n/a.md")
-            ]
-        );
         assert_eq!(jobs[0].program, PathBuf::from("/opt/bin/limpid-core"));
-        assert_eq!(jobs[1].program, PathBuf::from("/opt/bin/limpid-host"));
+    }
+
+    #[test]
+    fn should_plan_nothing_when_the_page_has_only_diagrams() {
+        let source = "```mermaid\ngraph TD; A-->B\n```\n\n> ```mermaid\n> graph LR; C-->D\n> ```\n";
+        let jobs = plan_for(
+            source,
+            &Settings::default(),
+            &HashSet::new(),
+            &everything_installed,
+            &nothing_cached,
+        );
+        assert!(jobs.is_empty(), "{jobs:?}");
     }
 
     #[test]
@@ -468,19 +411,6 @@ mod tests {
     }
 
     #[test]
-    fn should_skip_mermaid_when_the_setting_is_off() {
-        let jobs = plan_for(
-            PAGE,
-            &settings("[mermaid]\nenabled = false\n"),
-            &HashSet::new(),
-            &everything_installed,
-            &nothing_cached,
-        );
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].kind, HelperKind::Math);
-    }
-
-    #[test]
     fn should_skip_math_when_the_backend_is_none() {
         let jobs = plan_for(
             PAGE,
@@ -489,22 +419,20 @@ mod tests {
             &everything_installed,
             &nothing_cached,
         );
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].kind, HelperKind::Mermaid);
+        assert!(jobs.is_empty(), "{jobs:?}");
     }
 
     #[test]
-    fn should_skip_a_kind_when_its_program_is_not_installed() {
-        let only_core = |name: &str| (name == "limpid-core").then(|| PathBuf::from(name));
+    fn should_skip_math_when_its_program_is_not_installed() {
+        let nothing_installed = |_: &str| None;
         let jobs = plan_for(
             PAGE,
             &Settings::default(),
             &HashSet::new(),
-            &only_core,
+            &nothing_installed,
             &nothing_cached,
         );
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].kind, HelperKind::Math);
+        assert!(jobs.is_empty(), "{jobs:?}");
     }
 
     #[test]
@@ -518,32 +446,6 @@ mod tests {
             &nothing_cached,
         );
         assert!(jobs.is_empty(), "{jobs:?}");
-    }
-
-    #[test]
-    fn should_find_diagrams_inside_lists_and_quotes_when_collecting() {
-        let source = "- item\n\n  ```mermaid\n  graph LR; A-->B\n  ```\n\n> ```mermaid\n> graph LR; C-->D\n> ```\n";
-        let hashes = mermaid_hashes(source, Mode::File, &Settings::default());
-        assert_eq!(hashes.len(), 2, "{hashes:?}");
-    }
-
-    #[test]
-    fn should_list_a_repeated_diagram_once_when_collecting() {
-        let fence = "```mermaid\ngraph LR; A-->B\n```\n\n";
-        let hashes = mermaid_hashes(&format!("{fence}{fence}"), Mode::File, &Settings::default());
-        assert_eq!(hashes.len(), 1);
-    }
-
-    #[test]
-    fn should_give_mermaid_the_configured_timeout_plus_grace_when_planning() {
-        let jobs = plan_for(
-            PAGE,
-            &settings("[mermaid]\ntimeout_seconds = 5\n"),
-            &HashSet::new(),
-            &everything_installed,
-            &nothing_cached,
-        );
-        assert_eq!(jobs[1].time_limit, Duration::from_secs(5) + MERMAID_GRACE);
     }
 
     fn shell_job(kind: HelperKind, script: &str, hashes: &[&str], limit: Duration) -> HelperJob {
@@ -586,7 +488,7 @@ mod tests {
     fn should_report_cached_hashes_when_a_child_fails() {
         let mut helpers = Helpers::default();
         helpers.launch(vec![shell_job(
-            HelperKind::Mermaid,
+            HelperKind::Math,
             "exit 3",
             &["aa"],
             Duration::from_secs(30),
@@ -679,15 +581,12 @@ mod tests {
             &["aa"],
             Duration::from_secs(60),
         )]);
-        let deferred = helpers.launch(vec![
-            shell_job(HelperKind::Math, "exit 0", &["bb"], Duration::from_secs(60)),
-            shell_job(
-                HelperKind::Mermaid,
-                "sleep 30",
-                &["cc"],
-                Duration::from_secs(60),
-            ),
-        ]);
+        let deferred = helpers.launch(vec![shell_job(
+            HelperKind::Math,
+            "exit 0",
+            &["bb"],
+            Duration::from_secs(60),
+        )]);
         assert_eq!(deferred.len(), 1);
         assert_eq!(deferred[0].hashes, ["bb"]);
     }
@@ -717,20 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn should_saturate_the_mermaid_limit_when_the_timeout_is_enormous() {
-        let mut huge = Settings::default();
-        huge.mermaid.timeout_seconds = f64::MAX;
-        let jobs = plan_for(
-            PAGE,
-            &huge,
-            &HashSet::new(),
-            &everything_installed,
-            &nothing_cached,
-        );
-        assert_eq!(jobs[1].time_limit, Duration::MAX);
-    }
-
-    #[test]
     fn should_use_the_math_timeout_setting_when_planning() {
         let jobs = plan_for(
             PAGE,
@@ -740,20 +625,6 @@ mod tests {
             &nothing_cached,
         );
         assert_eq!(jobs[0].time_limit, Duration::from_secs(7));
-    }
-
-    #[test]
-    fn should_find_diagrams_in_agent_mode_when_planning() {
-        let jobs = plan(
-            PAGE,
-            Mode::Agent,
-            Path::new("/n/a.md"),
-            &Settings::default(),
-            &HashSet::new(),
-            &everything_installed,
-            &nothing_cached,
-        );
-        assert_eq!(jobs.len(), 2);
     }
 
     fn wait_for_failures(helpers: &mut Helpers) -> Vec<HelperFailure> {
@@ -786,7 +657,7 @@ mod tests {
     fn should_say_it_failed_without_output_when_a_helper_exits_nonzero_silently() {
         let mut helpers = Helpers::default();
         helpers.launch(vec![shell_job(
-            HelperKind::Mermaid,
+            HelperKind::Math,
             "exit 2",
             &["aa"],
             Duration::from_secs(30),
@@ -837,7 +708,7 @@ mod tests {
     #[test]
     fn should_clip_a_long_message_when_building_the_flash() {
         let failure = HelperFailure {
-            kind: HelperKind::Mermaid,
+            kind: HelperKind::Math,
             message: "x".repeat(500),
         };
         assert_eq!(failure.flash_text().chars().count(), FLASH_LIMIT_CHARS);

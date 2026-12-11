@@ -78,7 +78,6 @@ fn open(markdown_path: &std::path::Path, settings: &Settings) -> Opened {
     let handoff = limpid_core::transport::Handoff {
         path: markdown_path.to_path_buf(),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,

@@ -6,7 +6,7 @@
 //! acknowledged. The target is the listener recorded in the page's own meta,
 //! which belongs to one session: when that session is gone (an exited agent,
 //! or a `/clear` that moved the agent to a new session id) the delivery fails
-//! and no other listener is tried. There is no local clipboard, pane or
+//! and no other listener is tried. There is no local clipboard or
 //! `reply.command` fallback.
 //!
 //! The outcomes are kept apart on purpose. A listener that was never reached
@@ -76,7 +76,6 @@ pub fn submit_feedback(
     let handoff = Handoff {
         path: html.to_path_buf(),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,

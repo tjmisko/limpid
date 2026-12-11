@@ -185,6 +185,10 @@ mod tests {
     fn should_resolve_against_the_session_repository_when_the_page_is_an_agent_page() {
         let root = std::env::temp_dir().join(format!("limpid-gf-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // git reports the repository by its real path, and the macOS
+        // temporary directory is behind a symlink.
+        let root = root.canonicalize().unwrap();
         let repo = root.join("repo");
         let sub = repo.join("crates/app");
         std::fs::create_dir_all(sub.join("src")).unwrap();

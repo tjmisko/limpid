@@ -22,7 +22,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     rc::Rc,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
@@ -797,58 +797,38 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-pub fn open_selected(path: &Path) -> Result<(), String> {
-    let sibling = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .with_file_name("limpid");
-    let executable = if sibling.exists() {
-        sibling
-    } else {
-        PathBuf::from("limpid")
-    };
-    Command::new(executable)
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("could not open {}: {error}", path.display()))
-}
+/// Why an HTML file with no Markdown beside it cannot be opened.
+pub const PLAIN_HTML: &str = "limpid reads Markdown and agent pages; open HTML files in a browser";
 
 /// What opening `path` in this window takes: the handoff `limpid <path>` would
-/// send. `None` for a page only the WebKit host can show (HTML with no
-/// Markdown beside it), which has to open in a window of its own.
-pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String>> {
+/// send. An HTML file that is not an agent page is an error: there is no
+/// Markdown to show.
+pub fn handoff_for(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
     let is_html = path
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
             extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
         });
-    let pane = std::env::var("WEZTERM_PANE").ok();
     let describe = |error: std::io::Error, path: &Path| format!("{}: {error}", path.display());
     if is_html {
         // An agent page: its Markdown sidecar, with replies kept beside it.
         let markdown = path.with_extension("md");
         if !(markdown.is_file() && path.with_extension("meta.json").is_file()) {
-            return None;
+            return Err(format!("{}: {PLAIN_HTML}", path.display()));
         }
-        return Some(
-            markdown
-                .canonicalize()
-                .map(|markdown| Handoff {
-                    path: markdown,
-                    theme: scheme,
-                    pane,
-                    source: None,
-                    source_hash: None,
-                    source_backed: false,
-                    args: Vec::new(),
-                    cwd: None,
-                })
-                .map_err(|error| describe(error, &markdown)),
-        );
+        return markdown
+            .canonicalize()
+            .map(|markdown| Handoff {
+                path: markdown,
+                theme: scheme,
+                source: None,
+                source_hash: None,
+                source_backed: false,
+                args: Vec::new(),
+                cwd: None,
+            })
+            .map_err(|error| describe(error, &markdown));
     }
     // A file is its own source: replies and comments are written into it.
     let opened = std::fs::read(path)
@@ -856,14 +836,13 @@ pub fn handoff_for(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String
         .map(|(bytes, canonical)| Handoff {
             path: canonical.clone(),
             theme: scheme,
-            pane,
             source: Some(canonical),
             source_hash: Some(limpid_core::replies::source_hash(&bytes)),
             source_backed: true,
             args: Vec::new(),
             cwd: None,
         });
-    Some(opened.map_err(|error| describe(error, path)))
+    opened.map_err(|error| describe(error, path))
 }
 
 /// A `done` that only cares about a chosen file.
@@ -2997,7 +2976,6 @@ mod tests {
         let request = Handoff {
             path: markdown,
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -3328,7 +3306,7 @@ mod tests {
         let dir = scratch("markdown");
         let file = dir.join("notes.md");
         std::fs::write(&file, "# Notes\n").unwrap();
-        let handoff = handoff_for(&file, Scheme::Light).unwrap().unwrap();
+        let handoff = handoff_for(&file, Scheme::Light).unwrap();
         let canonical = file.canonicalize().unwrap();
         assert_eq!(handoff.path, canonical);
         assert_eq!(handoff.source, Some(canonical));
@@ -3344,9 +3322,7 @@ mod tests {
         std::fs::write(dir.join("claude-1.html"), "<p>x</p>").unwrap();
         std::fs::write(dir.join("claude-1.md"), "x\n").unwrap();
         std::fs::write(dir.join("claude-1.meta.json"), "{}").unwrap();
-        let handoff = handoff_for(&dir.join("claude-1.html"), Scheme::Dark)
-            .unwrap()
-            .unwrap();
+        let handoff = handoff_for(&dir.join("claude-1.html"), Scheme::Dark).unwrap();
         assert_eq!(
             handoff.path,
             dir.join("claude-1.md").canonicalize().unwrap()
@@ -3357,10 +3333,18 @@ mod tests {
     }
 
     #[test]
-    fn should_leave_html_without_markdown_to_a_window_of_its_own() {
-        let dir = scratch("host");
-        std::fs::write(dir.join("page.html"), "<p>x</p>").unwrap();
-        assert!(handoff_for(&dir.join("page.html"), Scheme::Dark).is_none());
+    fn should_point_at_a_browser_when_html_has_no_markdown_and_meta_beside_it() {
+        let dir = scratch("plain-html");
+        for name in ["page.html", "page.htm", "PAGE.HTML"] {
+            std::fs::write(dir.join(name), "<p>x</p>").unwrap();
+            let error = handoff_for(&dir.join(name), Scheme::Dark).unwrap_err();
+            assert!(error.contains(name), "{error}");
+            assert!(error.ends_with(PLAIN_HTML), "{error}");
+        }
+        // An exported page beside its source has no meta file: still plain HTML.
+        std::fs::write(dir.join("notes.html"), "<p>x</p>").unwrap();
+        std::fs::write(dir.join("notes.md"), "x\n").unwrap();
+        assert!(handoff_for(&dir.join("notes.html"), Scheme::Dark).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3390,9 +3374,7 @@ mod tests {
 
     #[test]
     fn should_report_an_error_when_the_file_cannot_be_read() {
-        let error = handoff_for(Path::new("/no/such/notes.md"), Scheme::Dark)
-            .unwrap()
-            .unwrap_err();
+        let error = handoff_for(Path::new("/no/such/notes.md"), Scheme::Dark).unwrap_err();
         assert!(error.contains("/no/such/notes.md"), "{error}");
     }
 }

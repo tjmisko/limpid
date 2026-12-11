@@ -163,7 +163,6 @@ fn world_from(
     let handoff = Handoff {
         path: file.clone(),
         theme: Scheme::Dark,
-        pane: None,
         source: file_backed.then(|| file.clone()),
         source_hash: None,
         source_backed: false,
@@ -263,7 +262,6 @@ fn edit_only_pages_review_export_and_submit_the_diff_as_an_edit() {
         let handoff = Handoff {
             path: world.file.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: file_backed.then(|| world.file.clone()),
             source_hash: None,
             source_backed: false,
@@ -815,7 +813,7 @@ fn should_close_and_leave_nothing_behind_when_quitting_with_force() {
 #[test]
 fn should_write_the_sidecar_when_the_page_saves_with_w() {
     // Deliver to a file, not the default command, which needs a display
-    // for the clipboard when no agent pane is open.
+    // for the clipboard.
     let delivered = scratch("save-delivered").join("message.txt");
     let settings = format!("[reply]\ncommand = \"cat > '{}'\"\n", delivered.display());
     let mut world = world("save", false, &settings, None);

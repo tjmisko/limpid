@@ -200,15 +200,11 @@ impl TurnPickerPage {
             eprintln!("limpid-view: could not record recent file: {error}");
         }
         match super::handoff_for(&html, self.theme.scheme) {
-            Some(Ok(handoff)) => Ok(Handoff {
+            Ok(handoff) => Ok(Handoff {
                 cwd: Some(self.dir.clone()),
                 ..handoff
             }),
-            Some(Err(error)) => Err(format!("Could not open the page: {error}")),
-            None => Err(format!(
-                "Could not open the page: {} has no Markdown beside it",
-                html.display()
-            )),
+            Err(error) => Err(format!("Could not open the page: {error}")),
         }
     }
 }

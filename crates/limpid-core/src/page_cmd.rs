@@ -492,7 +492,6 @@ fn handoff(path: PathBuf, source: Option<(PathBuf, &str)>) -> Handoff {
     Handoff {
         path,
         theme: Scheme::Dark,
-        pane: None,
         source_backed: source.is_some(),
         source,
         source_hash: hash,
@@ -598,7 +597,9 @@ mod tests {
     };
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        // Under `/tmp`, not `temp_dir()`: a socket path must stay shorter
+        // than `SUN_LEN`, and the macOS temporary directory uses half of it.
+        let dir = Path::new("/tmp").join(format!(
             "limpid-page-cmd-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

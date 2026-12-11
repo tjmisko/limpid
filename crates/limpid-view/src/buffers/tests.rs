@@ -144,7 +144,6 @@ fn handoff(path: &str) -> Handoff {
     Handoff {
         path: PathBuf::from(path),
         theme: Scheme::Dark,
-        pane: None,
         source: None,
         source_hash: None,
         source_backed: false,
@@ -908,7 +907,6 @@ mod sending {
             let handoff = Handoff {
                 path: self.page.clone(),
                 theme: Scheme::Dark,
-                pane: None,
                 source: None,
                 source_hash: None,
                 source_backed: false,
@@ -1023,7 +1021,6 @@ mod sending {
         let saved = limpid_core::replies::saved_replies(&Handoff {
             path: agent.page.clone(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -1167,14 +1164,14 @@ fn should_empty_the_jumplist_on_clearjumps() {
 // The argument list.
 
 /// Opens any path, as `limpid` would for a file it can read.
-fn any_handoff(path: &Path, scheme: Scheme) -> Option<Result<Handoff, String>> {
+fn any_handoff(path: &Path, scheme: Scheme) -> Result<Handoff, String> {
     if path.to_string_lossy().contains("unreadable") {
-        return Some(Err(format!("{}: permission denied", path.display())));
+        return Err(format!("{}: permission denied", path.display()));
     }
-    Some(Ok(Handoff {
+    Ok(Handoff {
         theme: scheme,
         ..handoff(&path.to_string_lossy())
-    }))
+    })
 }
 
 fn with_args(names: &[&str]) -> World {

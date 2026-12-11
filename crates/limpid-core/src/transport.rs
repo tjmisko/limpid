@@ -32,8 +32,6 @@ pub struct Handoff {
     pub path: PathBuf,
     pub theme: Scheme,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pane: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_hash: Option<String>,
@@ -51,11 +49,7 @@ pub struct Handoff {
     pub cwd: Option<PathBuf>,
 }
 
-pub fn socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
-    runtime.join(format!("limpid-{}.sock", scheme.as_str()))
-}
-
-/// The native viewer's socket; the WebKit host keeps [`socket_path`].
+/// The native viewer's handoff socket, one per colour scheme.
 pub fn view_socket_path(runtime: &Path, scheme: Scheme) -> PathBuf {
     runtime.join(format!("limpid-view-{}.sock", scheme.as_str()))
 }
@@ -259,7 +253,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/closed.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -283,7 +276,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/agent.html".into(),
             theme: Scheme::Dark,
-            pane: Some("3".into()),
             source: None,
             source_hash: None,
             source_backed: false,
@@ -293,10 +285,6 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Handoff>(&serde_json::to_vec(&request).unwrap()).unwrap(),
             request
-        );
-        assert_eq!(
-            socket_path(Path::new("/run/user/1000"), Scheme::Light),
-            PathBuf::from("/run/user/1000/limpid-light.sock")
         );
     }
 
@@ -317,7 +305,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/a.md".into(),
             theme: Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -329,17 +316,15 @@ mod tests {
     }
 
     #[test]
-    fn should_name_view_and_host_sockets_apart_when_both_use_one_runtime_directory() {
+    fn should_name_one_view_socket_per_scheme_when_both_use_one_runtime_directory() {
         let runtime = Path::new("/run/user/1000");
-        for scheme in [Scheme::Dark, Scheme::Light] {
-            assert_ne!(
-                view_socket_path(runtime, scheme),
-                socket_path(runtime, scheme)
-            );
-        }
         assert_eq!(
             view_socket_path(runtime, Scheme::Dark),
             PathBuf::from("/run/user/1000/limpid-view-dark.sock")
+        );
+        assert_eq!(
+            view_socket_path(runtime, Scheme::Light),
+            PathBuf::from("/run/user/1000/limpid-view-light.sock")
         );
     }
 
@@ -348,7 +333,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/agent.html".into(),
             theme: Scheme::Dark,
-            pane: Some("3".into()),
             source: None,
             source_hash: None,
             source_backed: false,
@@ -365,7 +349,6 @@ mod tests {
         let handoff = Handoff {
             path: "/tmp/a.html".into(),
             theme: Scheme::Light,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -397,7 +380,7 @@ mod tests {
     #[test]
     fn handoff_limits_payload_size_and_preserves_optional_fields() {
         let request = receive(&b"{\"path\":\"/tmp/a.html\",\"theme\":\"dark\"}\n"[..]).unwrap();
-        assert!(request.pane.is_none());
+        assert!(request.source.is_none());
 
         let oversized = "x".repeat(1 << 20);
         let payload = format!("{{\"path\":\"{oversized}\",\"theme\":\"dark\"}}\n");
@@ -499,7 +482,6 @@ mod tests {
         let request = Handoff {
             path: "/tmp/valid.html".into(),
             theme: Scheme::Light,
-            pane: Some("7".into()),
             source: None,
             source_hash: None,
             source_backed: false,

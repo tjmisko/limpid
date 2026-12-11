@@ -9,9 +9,9 @@ use limpid_core::{
 use serde_json::Value;
 use std::{
     error::Error,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 fn main() {
@@ -89,10 +89,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("page") => page_cmd::run(&args[1..], &paths)?,
         Some("unsent") => unsent(&args[1..], &paths)?,
         Some("undeliver") => undeliver(&args[1..], &paths)?,
+        Some("listen") => listen(&args[1..])?,
+        Some("ack") => ack(&args[1..])?,
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | unsent [--json] [--all] | undeliver PAGE --reason TEXT | clipboard image".into(),
+                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | unsent [--json] [--all] | undeliver PAGE --reason TEXT | listen SOCKET | ack SOCKET ID 0|1 [queued] | clipboard image".into(),
             );
         }
     }
@@ -627,23 +629,6 @@ fn send() -> Result<(), Box<dyn Error>> {
         }
         return Ok(());
     }
-    let pane = std::env::var("LIMPID_PANE")
-        .ok()
-        .filter(|pane| !pane.is_empty());
-    if let Some(pane) = pane {
-        let mut command = Command::new("wezterm");
-        command.args(["cli", "send-text", "--pane-id", &pane]);
-        let mut child = command.stdin(Stdio::piped()).spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("reply command has no stdin")?
-            .write_all(message.as_bytes())?;
-        if !child.wait()?.success() {
-            return Err("reply command failed".into());
-        }
-        return Ok(());
-    }
     // A broken config should not stop the reply; detection still works.
     let _ = load_settings(&paths());
     limpid_platform::copy_to_clipboard(message).map_err(std::io::Error::other)?;
@@ -894,6 +879,53 @@ fn undeliver(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn E
         return Err(USAGE.into());
     };
     limpid_core::delivery_log::record_undelivered(paths, &page, &reason)?;
+    Ok(())
+}
+
+/// `limpid-core listen SOCKET`: the Claude Code plugin's feedback wake
+/// listener. `--ack-wait-ms N` shortens the wait for an acknowledgment; only
+/// the tests pass it.
+fn listen(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: limpid-core listen SOCKET";
+    let mut socket = None;
+    let mut ack_wait = limpid_core::listen::ACK_WAIT;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--ack-wait-ms" {
+            let millis = rest
+                .next()
+                .and_then(|value| value.to_str())
+                .and_then(|value| value.parse().ok())
+                .ok_or("--ack-wait-ms requires a number of milliseconds")?;
+            ack_wait = std::time::Duration::from_millis(millis);
+            continue;
+        }
+        if socket.is_some() {
+            return Err(USAGE.into());
+        }
+        socket = Some(PathBuf::from(arg));
+    }
+    let socket = socket.ok_or(USAGE)?;
+    match limpid_core::listen::listen(&socket, ack_wait)? {}
+}
+
+/// `limpid-core ack SOCKET ID 0|1 [queued]`: tells the listener at SOCKET
+/// whether the prompt in frame ID entered the session (1) or was refused (0),
+/// and whether it is only held queued behind a running turn.
+fn ack(args: &[std::ffi::OsString]) -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: limpid-core ack SOCKET ID 0|1 [queued]";
+    let (socket, id, ok, queued) = match args {
+        [socket, id, ok] => (socket, id, ok, false),
+        [socket, id, ok, queued] if queued == "queued" => (socket, id, ok, true),
+        _ => return Err(USAGE.into()),
+    };
+    let ok = match ok.to_str() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => return Err(USAGE.into()),
+    };
+    let id = id.to_str().ok_or(USAGE)?;
+    limpid_core::listen::ack(Path::new(socket), id, ok, queued)?;
     Ok(())
 }
 

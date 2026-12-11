@@ -75,7 +75,7 @@ pub struct PendingBox {
     pub radius: f32,
     /// Border colour instead of `rule`.
     pub border: Option<crate::theme::Color>,
-    /// The math or Mermaid hash the box waits for.
+    /// The math hash the box waits for.
     pub hash: Option<String>,
     /// Background instead of `surface` (math source uses `code_bg`).
     pub fill: Option<crate::theme::Color>,
@@ -142,7 +142,7 @@ pub enum Content {
     },
     Pending(PendingBox),
     Table(table::TableBox),
-    /// A pixmap: an image, SVG, typeset display math or a Mermaid diagram.
+    /// A pixmap: an image, SVG or typeset display math.
     Media(boxes::MediaBox),
 }
 
@@ -664,7 +664,7 @@ impl Layout {
         self.blocks.get_mut(top)?.scroller_with_src(src)
     }
 
-    /// Math or Mermaid output for `hashes` has reached the cache: forget the
+    /// Math output for `hashes` has reached the cache: forget the
     /// layout from the first block that shows one of them, so that
     /// [`Layout::ensure_to`] draws it again. Returns whether anything changed;
     /// the caller then calls `ensure_to` and repaints.
@@ -969,7 +969,7 @@ pub fn paint_block(paint: &PaintCx, canvas: &mut Canvas, fonts: &mut Fonts, bloc
         Content::Quote { .. } => quote::paint(paint, canvas, fonts, block),
         Content::Pending(pending) => block::paint_pending(paint, canvas, fonts, area, pending),
         Content::Table(_) => table::paint(paint, canvas, fonts, block),
-        Content::Media(media) => boxes::paint_media(paint, canvas, area, media),
+        Content::Media(media) => boxes::paint_media(canvas, area, media),
     }
 }
 

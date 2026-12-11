@@ -825,7 +825,6 @@ mod tests {
         crate::transport::Handoff {
             path: markdown,
             theme: crate::transport::Scheme::Dark,
-            pane: None,
             source: None,
             source_hash: None,
             source_backed: false,
@@ -917,7 +916,7 @@ mod tests {
         replies::record_delivered(&request).unwrap();
         delivery_log::write_last_delivery(
             &request,
-            &last_delivery(replies::DeliveryVia::Pane, None),
+            &last_delivery(replies::DeliveryVia::Command, None),
         )
         .unwrap();
         let mut saved = replies::AgentReplies::default();

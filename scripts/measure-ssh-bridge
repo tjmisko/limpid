@@ -42,12 +42,12 @@ now_ms() { date +%s%3N; }
 
 echo "== cold viewer start (no viewer running)"
 start=$(now_ms)
-limpid --viewer view "$fixture/cold.md"
+limpid "$fixture/cold.md"
 echo "MEASURE cold_viewer_start: $(( $(now_ms) - start ))ms"
 
 echo "== warm open (viewer running)"
 start=$(now_ms)
-limpid --viewer view "$fixture/warm.md"
+limpid "$fixture/warm.md"
 echo "MEASURE warm_viewer_open: $(( $(now_ms) - start ))ms"
 
 echo "Close the two Limpid windows and the viewer when done."

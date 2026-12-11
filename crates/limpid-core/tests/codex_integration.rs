@@ -176,7 +176,6 @@ fn send_targets_page_session_and_reports_queue_and_resume_failures() {
             .arg("send")
             .env("LIMPID_AGENT", "codex")
             .env("LIMPID_SESSION", "page-thread")
-            .env("LIMPID_PANE", "unrelated-pane")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -217,6 +216,42 @@ fn send_targets_page_session_and_reports_queue_and_resume_failures() {
 }
 
 #[test]
+fn should_copy_to_the_clipboard_and_never_run_wezterm_when_sending_for_another_agent() {
+    let h = Harness::new("send-clipboard");
+    h.script("wezterm", "touch \"$LIMPID_TEST_ARGS.wezterm\"");
+    h.script("fake-copy", "cat > \"$LIMPID_TEST_ARGS.clipboard\"");
+    fs::create_dir_all(h.root.join("limpid")).unwrap();
+    fs::write(
+        h.root.join("limpid/config.toml"),
+        "[clipboard]\ncopy = 'fake-copy'\n",
+    )
+    .unwrap();
+    let mut child = h
+        .command()
+        .arg("send")
+        .env("LIMPID_AGENT", "claude")
+        .env("LIMPID_PANE", "3")
+        .env("WEZTERM_PANE", "3")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"q1: yes").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(h.root.join("args.clipboard")).unwrap(),
+        "q1: yes"
+    );
+    assert!(!h.root.join("args.wezterm").exists(), "wezterm was run");
+}
+
+#[test]
 fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
     const CHILD_ROOT: &str = "LIMPID_TEST_DELIVERY_ROOT";
     const MESSAGE: &str = "q1: yes; $(touch SHOULD_NOT_EXIST)\ncomment: café";
@@ -224,7 +259,6 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
         let request = limpid_core::transport::Handoff {
             path: PathBuf::from(root).join("page.html"),
             theme: limpid_core::transport::Scheme::Dark,
-            pane: Some("unrelated-pane".into()),
             source: None,
             source_hash: None,
             source_backed: true,
@@ -253,7 +287,6 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
     fs::write(page.with_extension("replies.json"), saved).unwrap();
     h.script("codex", "printf '%s\\n' \"$@\" > \"$LIMPID_TEST_ARGS\"");
     h.script("wl-copy", "cat > \"$LIMPID_TEST_CLIPBOARD\"");
-    h.script("wezterm", "exit 91");
     let run = |expect_error: bool| {
         let environment = h.command();
         let mut child = Command::new(std::env::current_exe().unwrap());

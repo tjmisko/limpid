@@ -335,15 +335,16 @@ fn should_not_wait_on_the_event_loop_when_the_remote_session_is_slow_to_accept()
     let socket = root.join("s.sock");
     let _launcher = fake_launcher(
         &socket,
-        Duration::from_millis(700),
+        Duration::from_millis(3000),
         submitted(SubmitState::Submitted, None),
     );
     let mut viewer = viewer(&root, Some(&socket), &settings());
     viewer.answer();
     let started = Instant::now();
     viewer.command("wq");
+    // Well under the session's 3 s, with room for a slow CI runner.
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_millis(1500),
         "the event loop waited {:?}",
         started.elapsed()
     );

@@ -17,8 +17,7 @@ pub const ALIGN_MARGIN: f32 = 8.0;
 pub const BLEED_INSET: f32 = 10.0;
 
 /// How far the band and callouts reach past each side of the text column:
-/// to `BLEED_INSET` inside the page edge, as the WebKit page measured from
-/// its padded `<article class="page">`.
+/// to `BLEED_INSET` inside the page edge.
 pub fn band_reach(gutter: f32, scale: f32) -> f32 {
     (gutter - BLEED_INSET * scale).max(0.0)
 }
@@ -146,8 +145,6 @@ impl StopKind {
         match &block.content {
             Content::Heading { .. } => Self::Heading,
             Content::Code { .. } | Content::Table(_) => Self::Special,
-            // Only the framed media is a diagram; images and math get the band.
-            Content::Media(media) if media.framed => Self::Special,
             Content::Pending(pending) => match pending.kind {
                 PendingKind::Field => Self::Question,
                 PendingKind::Table | PendingKind::Mermaid => Self::Special,

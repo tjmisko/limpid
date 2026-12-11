@@ -1,7 +1,7 @@
-//! Tables, images, SVG, math and Mermaid, headless: snapshots against
+//! Tables, images, SVG, math and Mermaid source, headless: snapshots against
 //! committed images and behaviour of the laid-out boxes.
 //!
-//! The math and Mermaid caches are pre-seeded in a private directory that
+//! The math cache is pre-seeded in a private directory that
 //! `XDG_CACHE_HOME` points at, so nothing here reads the user's cache or runs a
 //! helper.
 
@@ -30,7 +30,6 @@ use std::{
 
 const DARK_INK: u32 = 0xe8eeed;
 const LIGHT_INK: u32 = 0x20252a;
-const MERMAID_COLOR: u32 = 0xab1234;
 
 fn cache_root() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("boxes-cache")
@@ -49,13 +48,10 @@ fn walk_inlines(inlines: &[Inline], out: &mut Vec<(String, String, bool)>) {
     }
 }
 
-fn collect(blocks: &[Block], math: &mut Vec<(String, String, bool)>, mermaid: &mut Vec<String>) {
+fn collect(blocks: &[Block], math: &mut Vec<(String, String, bool)>) {
     for block in blocks {
         match &block.kind {
             BlockKind::Math { latex, hash } => math.push((latex.clone(), hash.clone(), true)),
-            BlockKind::Mermaid { source, hash } if source.contains("Seeded") => {
-                mermaid.push(hash.clone())
-            }
             BlockKind::Paragraph(inlines) => walk_inlines(inlines, math),
             _ => {}
         }
@@ -86,16 +82,6 @@ fn seed_math(root: &Path, hash: &str, width: f32, height: f32, baseline: f32) {
     .unwrap();
 }
 
-fn seed_mermaid(root: &Path, hash: &str) {
-    let dir = root.join("limpid").join("mermaid");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{hash}.svg")),
-        svg_of(300.0, 120.0, "#ab1234"),
-    )
-    .unwrap();
-}
-
 fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -105,22 +91,17 @@ fn init() {
         // SAFETY: runs once, before any test of this binary reads the variable.
         unsafe { std::env::set_var(limpid_platform::dirs::CACHE_HOME, &root) };
         let settings = Settings::default();
-        for name in ["math.md", "mermaid.md"] {
-            let doc = parse(&fixture(name), Mode::File, &settings);
-            let (mut math, mut mermaid) = (Vec::new(), Vec::new());
-            collect(&doc.blocks, &mut math, &mut mermaid);
-            for (latex, hash, display) in math {
-                if latex.contains("neverTypeset") {
-                    continue;
-                }
-                if display {
-                    seed_math(&root, &hash, 120.0, 48.0, 30.0);
-                } else {
-                    seed_math(&root, &hash, 40.0, 20.0, 15.0);
-                }
+        let doc = parse(&fixture("math.md"), Mode::File, &settings);
+        let mut math = Vec::new();
+        collect(&doc.blocks, &mut math);
+        for (latex, hash, display) in math {
+            if latex.contains("neverTypeset") {
+                continue;
             }
-            for hash in mermaid {
-                seed_mermaid(&root, &hash);
+            if display {
+                seed_math(&root, &hash, 120.0, 48.0, 30.0);
+            } else {
+                seed_math(&root, &hash, 40.0, 20.0, 15.0);
             }
         }
         boxes::set_default_env(BoxEnv {
@@ -264,23 +245,6 @@ fn should_match_the_committed_image_when_rendering_math_on_the_light_theme() {
     init();
     let mut page = page(&fixture("math.md"), Scheme::Light);
     assert_matches_snapshot(&shot(&mut page, 1000, 520, 1.0), "math-light-1000x520-s1");
-}
-
-#[test]
-fn should_keep_mermaid_colours_when_math_is_masked() {
-    let (_, mut layout, mut fonts) = laid(&fixture("mermaid.md"), 1000.0, 1.0, env());
-    let pixels = paint_all(&mut layout, &mut fonts, 1000, 760, 0.0);
-    assert!(
-        count(&pixels, MERMAID_COLOR) > 1000,
-        "diagram lost its colour"
-    );
-}
-
-#[test]
-fn should_match_the_committed_image_when_rendering_mermaid() {
-    init();
-    let mut page = page(&fixture("mermaid.md"), Scheme::Dark);
-    assert_matches_snapshot(&shot(&mut page, 1000, 760, 1.0), "mermaid-dark-1000x760-s1");
 }
 
 // Tables.
@@ -747,70 +711,50 @@ fn should_refresh_from_the_first_block_when_inline_math_in_the_first_paragraph_a
 // Mermaid.
 
 #[test]
-fn should_frame_the_diagram_and_fit_the_column_when_the_svg_is_cached() {
-    let (_, layout, _) = laid(&fixture("mermaid.md"), 400.0, 1.0, env());
-    let framed = layout
+fn should_show_every_diagram_as_its_source_when_the_page_has_mermaid_fences() {
+    let markdown = fixture("mermaid.md");
+    let fences = markdown.matches("```mermaid").count();
+    assert!(fences > 0);
+    let (_, layout, _) = laid(&markdown, 1000.0, 1.0, env());
+    let sources: Vec<_> = layout
         .blocks
         .iter()
-        .find_map(|block| match &block.content {
-            Content::Media(media) if media.framed => Some((block, media)),
+        .filter_map(|block| match &block.content {
+            Content::Pending(pending) if pending.kind == PendingKind::Mermaid => Some(pending),
             _ => None,
         })
-        .expect("the seeded diagram is drawn");
-    let (block, media) = framed;
-    assert!(media.pixmap.width() as f32 + 2.0 * media.border < block.rect.w);
-    assert!(block.rect.h > media.pixmap.height() as f32);
-    assert!(block.stop);
+        .collect();
+    assert_eq!(sources.len(), fences);
+    assert!(
+        sources.iter().all(|pending| pending.hash.is_none()),
+        "no helper will ever fill these in"
+    );
 }
 
 #[test]
-fn should_show_source_when_the_diagram_is_not_cached() {
-    let (_, layout, _) = laid(&fixture("mermaid.md"), 1000.0, 1.0, env());
-    let sources = layout
-        .blocks
-        .iter()
-        .filter(
-            |block| matches!(&block.content, Content::Pending(p) if p.kind == PendingKind::Mermaid),
-        )
-        .count();
-    assert_eq!(sources, 1);
-}
-
-#[test]
-fn should_show_source_when_mermaid_is_disabled_even_if_the_svg_is_cached() {
-    let disabled = BoxEnv {
-        mermaid_enabled: false,
-        ..env()
-    };
-    let (_, layout, _) = laid(&fixture("mermaid.md"), 1000.0, 1.0, disabled);
-    let drawn = layout
-        .blocks
-        .iter()
-        .filter(|block| matches!(block.content, Content::Media(_)))
-        .count();
-    assert_eq!(drawn, 0);
-}
-
-#[test]
-fn should_show_source_when_the_cached_diagram_is_not_an_svg() {
+fn should_show_source_when_an_older_install_left_the_diagram_in_the_cache() {
     init();
-    let markdown = "```mermaid\ngraph TD; BrokenCacheQ3-->B\n```\n";
+    let markdown = "```mermaid\ngraph TD; LeftoverCacheQ3-->B\n```\n";
     let doc = parsed(markdown);
     let BlockKind::Mermaid { hash, .. } = &doc.blocks[0].kind else {
         panic!("no diagram");
     };
     let dir = cache_root().join("limpid").join("mermaid");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{hash}.svg")), "this is not an svg").unwrap();
-    let (_, layout, _) = laid(markdown, 900.0, 1.0, env());
+    std::fs::write(
+        dir.join(format!("{hash}.svg")),
+        svg_of(300.0, 120.0, "#ab1234"),
+    )
+    .unwrap();
+    let (_, mut layout, mut fonts) = laid(markdown, 900.0, 1.0, env());
     assert!(matches!(layout.blocks[0].content, Content::Pending(_)));
-}
-
-#[test]
-fn should_paint_the_diagram_colours_when_the_diagram_is_on_screen() {
-    let (_, mut layout, mut fonts) = laid(&fixture("mermaid.md"), 1000.0, 1.0, env());
-    let pixels = paint_all(&mut layout, &mut fonts, 1000, 700, 0.0);
-    assert!(count(&pixels, MERMAID_COLOR) > 5000);
+    assert!(!layout.refresh_pending(std::slice::from_ref(hash)));
+    let pixels = paint_all(&mut layout, &mut fonts, 900, 300, 0.0);
+    assert_eq!(
+        count(&pixels, 0xab1234),
+        0,
+        "the cached drawing is not used"
+    );
 }
 
 // Robustness across all of it.

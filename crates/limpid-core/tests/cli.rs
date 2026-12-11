@@ -34,7 +34,6 @@ fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
             source_hash: None,
             source_backed: false,
             theme: Scheme::Dark,
-            pane: None,
             args: Vec::new(),
             cwd: None,
         };

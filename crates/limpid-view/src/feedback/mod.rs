@@ -1152,7 +1152,7 @@ impl Feedback {
 
     /// `:wq` on a page opened from another machine: the local copy is saved
     /// first, and then the launcher saves it on the sender and submits it to
-    /// the page's own agent session. Nothing here reaches a local pane,
+    /// the page's own agent session. Nothing here reaches a local reply command,
     /// clipboard or listener. The page stays open until the session accepts.
     fn send_remote(&mut self) -> ActionResult {
         if self.pushes.submitting {
