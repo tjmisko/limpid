@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A response as three text blocks, the current one lit, lifting off the
+       page behind it. Colours are the viewer's dark theme: bg, ink, teal. -->
+  <clipPath id="page"><rect x="14.75" y="10.5" width="29" height="37" rx="4"/></clipPath>
+  <rect width="64" height="64" rx="14" fill="#0c1015"/>
+  <rect x="14.75" y="10.5" width="29" height="37" rx="4" fill="#e8eeed" opacity=".26"/>
+  <g fill="#7cdec7">
+    <g opacity=".3">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <!-- Brighter where the blocks overlap the page. -->
+    <g opacity=".38" clip-path="url(#page)">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <rect x="20.25" y="23" width="29" height="19.5" rx="2.5"/>
+  </g>
+</svg>
