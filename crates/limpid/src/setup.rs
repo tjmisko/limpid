@@ -1,4 +1,4 @@
-//! `limpid setup claude|codex|pi`: connect limpid to an agent. This file is
+//! `limpid setup claude|codex|pi`: connect Limpid to an agent. This file is
 //! Claude Code's setup and what the three share; Codex and pi have a module
 //! each.
 //!
@@ -36,7 +36,7 @@ const SEPARATOR: char = ':';
 /// The last sentence of every message that leaves limpid connected.
 const NEXT_STEP: &str = "Restart Claude Code, then type /read.";
 
-const USAGE: &str = "Usage: limpid setup AGENT [--check]\n       limpid setup claude          connect limpid to Claude Code\n       limpid setup codex           connect limpid to Codex\n       limpid setup pi              connect limpid to pi\n       limpid setup AGENT --check   say whether it is connected, and change nothing\n       Supported: claude, codex, pi";
+const USAGE: &str = "Usage: limpid setup AGENT [--check]\n       limpid setup claude          connect Limpid to Claude Code\n       limpid setup codex           connect Limpid to Codex\n       limpid setup pi              connect Limpid to pi\n       limpid setup AGENT --check   say whether it is connected, and change nothing\n       Supported: claude, codex, pi";
 
 /// The files Claude Code needs to run the plugin, by their path inside the
 /// plugin directory. The plugin's tests and its `tsconfig.json` are for
@@ -163,7 +163,7 @@ impl Places {
     /// A refusal to touch the settings, with what to add by hand.
     fn settings_problem(&self, problem: &str, directory: &str) -> String {
         format!(
-            "{} {problem}, so limpid changed nothing in it. To connect limpid by hand, put this line inside the \"env\" section of that file:\n    \"{PLUGIN_DIRS}\": {}",
+            "{} {problem}, so Limpid changed nothing in it. To connect Limpid by hand, put this line inside the \"env\" section of that file:\n    \"{PLUGIN_DIRS}\": {}",
             self.settings.display(),
             json_string(directory),
         )
@@ -176,22 +176,22 @@ impl Places {
             Plan::Elsewhere(other) => (
                 true,
                 format!(
-                    "limpid is connected to Claude Code, from {}.",
+                    "Limpid is connected to Claude Code, from {}.",
                     other.display()
                 ),
             ),
             Plan::Write(_) => (
                 false,
-                format!("limpid is not connected to Claude Code. {HOW}"),
+                format!("Limpid is not connected to Claude Code. {HOW}"),
             ),
             Plan::Registered if !plugin_is_current(&self.plugin) => (
                 false,
                 format!(
-                    "limpid is not connected to Claude Code: its plugin files in {} are missing or out of date. {HOW}",
+                    "Limpid is not connected to Claude Code: its plugin files in {} are missing or out of date. {HOW}",
                     self.plugin.display()
                 ),
             ),
-            Plan::Registered => (true, "limpid is connected to Claude Code.".to_owned()),
+            Plan::Registered => (true, "Limpid is connected to Claude Code.".to_owned()),
         })
     }
 
@@ -205,7 +205,7 @@ impl Places {
         );
         if let Ok(Plan::Elsewhere(other)) = &planned {
             return Ok(format!(
-                "limpid is already connected to Claude Code from {}, so nothing was changed. {NEXT_STEP}",
+                "Limpid is already connected to Claude Code from {}, so nothing was changed. {NEXT_STEP}",
                 other.display()
             ));
         }
@@ -216,12 +216,12 @@ impl Places {
             Plan::Write(text) => text,
             Plan::Registered | Plan::Elsewhere(_) if updated => {
                 return Ok(format!(
-                    "limpid's plugin for Claude Code was updated. {NEXT_STEP}"
+                    "Limpid's plugin for Claude Code was updated. {NEXT_STEP}"
                 ));
             }
             Plan::Registered | Plan::Elsewhere(_) => {
                 return Ok(format!(
-                    "limpid is already connected to Claude Code, so nothing was changed. {NEXT_STEP}"
+                    "Limpid is already connected to Claude Code, so nothing was changed. {NEXT_STEP}"
                 ));
             }
         };
@@ -229,10 +229,10 @@ impl Places {
             .map_err(|problem| self.settings_problem(&problem, directory))?;
         Ok(match backup {
             Some(backup) => format!(
-                "limpid is now connected to Claude Code; your settings from before are kept in {}. {NEXT_STEP}",
+                "Limpid is now connected to Claude Code; your settings from before are kept in {}. {NEXT_STEP}",
                 backup.display()
             ),
-            None => format!("limpid is now connected to Claude Code. {NEXT_STEP}"),
+            None => format!("Limpid is now connected to Claude Code. {NEXT_STEP}"),
         })
     }
 }
@@ -298,7 +298,7 @@ fn read_settings(path: &Path) -> Result<Option<String>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if fs::symlink_metadata(path).is_ok() {
                 return Err(format!(
-                    "{shown} is a link to a file that does not exist, so limpid changed nothing"
+                    "{shown} is a link to a file that does not exist, so Limpid changed nothing"
                 ));
             }
             return Ok(None);
@@ -307,11 +307,11 @@ fn read_settings(path: &Path) -> Result<Option<String>, String> {
     };
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|_| format!("{shown} is not valid UTF-8 text, so limpid changed nothing in it"))
+        .map_err(|_| format!("{shown} is not valid UTF-8 text, so Limpid changed nothing in it"))
 }
 
 /// What is said when the settings are not what was read at the start.
-const CHANGED_MEANWHILE: &str = "was changed by another program while limpid was editing it";
+const CHANGED_MEANWHILE: &str = "was changed by another program while Limpid was editing it";
 
 /// Replaces the settings with `text`, through a temporary file renamed into
 /// place. A link is followed: the file it names is replaced and the link

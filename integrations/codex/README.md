@@ -10,7 +10,7 @@ Run `limpid setup codex`. It adds the handler to `~/.codex/hooks.json` (or
 `$CODEX_HOME/hooks.json`) without disturbing the handlers already there,
 keeps a backup, and installs the `read` skill. The handler names the
 `limpid-core` installed beside `limpid` by its full path, so Codex's PATH does
-not matter. It refuses to replace a `read` skill that is not limpid's.
+not matter. It refuses to replace a `read` skill that is not Limpid's.
 `limpid setup codex --check` says whether it is connected. Review and trust the
 handler in Codex's `/hooks` interface; do not disable hook trust globally.
 Restart the app or CLI so it loads the hook.

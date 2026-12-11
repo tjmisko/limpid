@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a prebuilt limpid release into ${PREFIX:-$HOME/.local}/bin.
+# Install a prebuilt Limpid release into ${PREFIX:-$HOME/.local}/bin.
 #
 #   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh -s -- --dry-run
@@ -16,14 +16,14 @@ BINARIES='limpid limpid-core limpid-view'
 
 usage() {
   cat <<'EOF'
-Install limpid: the binaries limpid, limpid-core and limpid-view.
+Install Limpid: the binaries limpid, limpid-core and limpid-view.
 
   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
   curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh -s -- [options]
 
 Options:
   --dry-run    print what would happen, change nothing
-  --no-setup   do not connect limpid to Claude Code, Codex or pi
+  --no-setup   do not connect Limpid to Claude Code, Codex or pi
   --help       show this help
 
 Environment:
@@ -154,7 +154,7 @@ report_failure() {
   failed_found=$(printf '%s\n' "$3" | tail -n 6 | cut -c1-400)
 
   warn ""
-  warn "limpid was not installed correctly. The step that failed: $failed_step"
+  warn "Limpid was not installed correctly. The step that failed: $failed_step"
   warn ""
   warn "  Expected: $failed_expected"
   warn "  Found:    $failed_found"
@@ -167,7 +167,7 @@ report_failure() {
 
   issue_title=$(printf '%s\n' "get.sh failed: $failed_step (${target:-$os $machine})" | scrub)
   issue_body=$(scrub <<EOF
-The limpid installer (get.sh) stopped.
+The Limpid installer (get.sh) stopped.
 
 Step: $failed_step
 Expected: $failed_expected
@@ -460,7 +460,91 @@ check_binaries_start() {
 # fail_cannot_start NAME OUTPUT
 fail_cannot_start() {
   fail "$step" "$1 to start" \
-    "this build of limpid does not run on this system; build from source instead (clone the repository and run ./install.sh). $1 said: ${2:-nothing}"
+    "this build of Limpid does not run on this system; build from source instead (clone the repository and run ./install.sh). $1 said: ${2:-nothing}"
+}
+
+# Launcher entry and icon (Linux).
+
+# The same bytes as assets/limpid.svg; scripts/test-get.sh compares them.
+print_icon() {
+  cat <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A response as three text blocks, the current one lit, lifting off the
+       page behind it. Colours are the viewer's dark theme: bg, ink, teal. -->
+  <clipPath id="page"><rect x="14.75" y="10.5" width="29" height="37" rx="4"/></clipPath>
+  <rect width="64" height="64" rx="14" fill="#0c1015"/>
+  <rect x="14.75" y="10.5" width="29" height="37" rx="4" fill="#e8eeed" opacity=".26"/>
+  <g fill="#7cdec7">
+    <g opacity=".3">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <!-- Brighter where the blocks overlap the page. -->
+    <g opacity=".38" clip-path="url(#page)">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <rect x="20.25" y="23" width="29" height="19.5" rx="2.5"/>
+  </g>
+</svg>
+EOF
+}
+
+# assets/limpid.desktop with the installed program's full path: a launcher may
+# not have the bin folder on its PATH.
+print_launcher_entry() {
+  cat <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Limpid
+Comment=Keyboard-driven reader for Markdown and agent responses
+EOF
+  printf 'Exec="%s" %%F\n' "$bin_dir/limpid"
+  cat <<'EOF'
+Icon=limpid
+Terminal=false
+Categories=Utility;Viewer;
+StartupWMClass=limpid
+MimeType=text/markdown;
+X-Limpid-Installer=true
+EOF
+}
+
+# replace_file PATH: write stdin to PATH by way of a file beside it.
+replace_file() {
+  cat >"$1.limpid-new" && chmod 644 "$1.limpid-new" && mv -f "$1.limpid-new" "$1" && return 0
+  rm -f "$1.limpid-new"
+  return 1
+}
+
+# Limpid works without its launcher entry, so nothing here is a failure.
+install_launcher() {
+  step="add Limpid to the application launcher"
+  [ "$os" = Linux ] || return 0
+  entry="$data_dir/applications/limpid.desktop"
+  icon_dir="$data_dir/icons/hicolor/scalable/apps"
+  if ! { mkdir -p "$data_dir/applications" "$icon_dir" &&
+    print_icon | replace_file "$icon_dir/limpid.svg"; } 2>/dev/null; then
+    warn "Warning: could not write to $data_dir, so Limpid is not in your application launcher."
+    return 0
+  fi
+  # An entry without our mark is the user's own.
+  if [ -e "$entry" ] && ! grep -q '^X-Limpid-Installer=true$' "$entry"; then
+    say "Kept your own launcher entry, $entry"
+    return 0
+  fi
+  # These characters have a meaning of their own in an Exec line.
+  case $bin_dir in
+    *[\"\`\$%\\]*)
+      warn "Warning: $bin_dir has a character a launcher entry cannot hold, so Limpid is not in your application launcher."
+      return 0
+      ;;
+  esac
+  if ! print_launcher_entry | replace_file "$entry" 2>/dev/null; then
+    warn "Warning: could not write $entry, so Limpid is not in your application launcher."
+    return 0
+  fi
+  say "Added Limpid to the application launcher ($entry)"
 }
 
 sync_grammars() {
@@ -474,7 +558,7 @@ sync_grammars() {
   if "$bin_dir/limpid-core" grammars sync; then
     return 0
   fi
-  warn "Warning: limpid-core grammars sync did not finish. limpid still works, and"
+  warn "Warning: limpid-core grammars sync did not finish. Limpid still works, and"
   warn "eight languages are built in. To try again later, run: limpid-core grammars sync"
 }
 
@@ -498,7 +582,7 @@ setup_claude() {
   # has just said what to add by hand. That is not an installer failure.
   if [ "$setup_status" -ne 0 ]; then
     warn ""
-    warn "limpid is installed, but it is not connected to Claude Code yet."
+    warn "Limpid is installed, but it is not connected to Claude Code yet."
     warn "Follow the message above, or fix what it names and run: $bin_dir/limpid setup claude"
     setup_declined=1
     return 0
@@ -507,14 +591,14 @@ setup_claude() {
   say "Claude Code plugin registered"
 }
 
-# setup_other AGENT NAME: connect limpid to Codex or pi when it is installed.
+# setup_other AGENT NAME: connect Limpid to Codex or pi when it is installed.
 # Says nothing about an agent that is not: Claude Code is the one the next
 # steps are written for.
 setup_other() {
-  step="connect limpid to $2"
+  step="connect Limpid to $2"
   [ "$run_setup" = 1 ] || return 0
   "$1_present" || return 0
-  say "Connecting limpid to $2 (limpid setup $1)"
+  say "Connecting Limpid to $2 (limpid setup $1)"
   setup_output=$("$bin_dir/limpid" setup "$1" 2>&1)
   setup_status=$?
   if [ -n "$setup_output" ]; then
@@ -523,7 +607,7 @@ setup_other() {
   # As for Claude Code: a refusal has said what to do, and is not a failure.
   if [ "$setup_status" -ne 0 ]; then
     warn ""
-    warn "limpid is installed, but it is not connected to $2 yet."
+    warn "Limpid is installed, but it is not connected to $2 yet."
     warn "Follow the message above, or fix what it names and run: $bin_dir/limpid setup $1"
   fi
 }
@@ -565,16 +649,16 @@ next_steps() {
   if [ "$claude_registered" = 1 ]; then
     say "1. Restart Claude Code: quit it and open it again."
     say "2. In any conversation, type /read and press Enter."
-    say "3. The latest response opens in a limpid window. Press c to comment, then type :wq to send your comments back."
+    say "3. The latest response opens in a Limpid window. Press c to comment, then type :wq to send your comments back."
     return 0
   fi
   if [ "$setup_declined" = 1 ]; then
-    say "1. Connect limpid to Claude Code: follow the message above, or run: $bin_dir/limpid setup claude"
+    say "1. Connect Limpid to Claude Code: follow the message above, or run: $bin_dir/limpid setup claude"
   else
     say "1. When Claude Code is installed, run: $bin_dir/limpid setup claude"
   fi
   say "2. Restart Claude Code: quit it and open it again."
-  say "3. In any conversation, type /read and press Enter. The latest response opens in a limpid window."
+  say "3. In any conversation, type /read and press Enter. The latest response opens in a Limpid window."
 }
 
 dry_run_report() {
@@ -582,6 +666,9 @@ dry_run_report() {
   say "Would download $base_url/$asset"
   say "Would download $base_url/SHA256SUMS and verify the checksum"
   say "Would install limpid, limpid-core and limpid-view (mode 755) into $bin_dir"
+  if [ "$os" = Linux ]; then
+    say "Would add Limpid and its icon to the application launcher, under $data_dir"
+  fi
   if can_build_grammars; then
     say "Would run $bin_dir/limpid-core grammars sync"
   else
@@ -640,6 +727,7 @@ main() {
   os_release=
   release_label=latest
   bin_dir=
+  data_dir=
   home_dir=${HOME:-}
   home_real=
   if [ -n "$home_dir" ]; then
@@ -674,8 +762,10 @@ main() {
   step="choose the install folder"
   if [ -n "${PREFIX:-}" ]; then
     bin_dir="${PREFIX%/}/bin"
+    data_dir="${PREFIX%/}/share"
   elif [ -n "$home_dir" ]; then
     bin_dir="$home_dir/.local/bin"
+    data_dir=${XDG_DATA_HOME:-"$home_dir/.local/share"}
   else
     fail "$step" "HOME or PREFIX to be set" "neither is set"
   fi
@@ -689,6 +779,7 @@ main() {
   unpack
   install_binaries
   check_binaries_start
+  install_launcher
   sync_grammars
   setup_claude
   setup_other codex Codex

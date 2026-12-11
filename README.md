@@ -32,16 +32,16 @@ Enter:
 curl -fsSL https://raw.githubusercontent.com/tjmisko/limpid/main/get.sh | sh
 ```
 
-It downloads the build of limpid for your machine (Mac or Linux, Intel or
+It downloads the build of Limpid for your machine (Mac or Linux, Intel or
 ARM), puts its three programs (`limpid`, `limpid-core` and `limpid-view`) in
-`~/.local/bin`, and connects limpid to Claude Code, and to Codex and pi when
+`~/.local/bin`, and connects Limpid to Claude Code, and to Codex and pi when
 you have them. You do not need Rust or any other developer tools for this.
 
 ### Use it
 
 1. Quit Claude Code and start it again, so it picks up the new `/read`
    command.
-2. After Claude answers, type `/read`. The answer opens in a limpid window.
+2. After Claude answers, type `/read`. The answer opens in a Limpid window.
 3. In the window:
 
 | Key | What it does |
@@ -64,7 +64,7 @@ If the install finished but your terminal says `limpid: command not found`,
 `~/.local/bin` is not on your `PATH`. Add it in your shell's startup file and
 open a new terminal.
 
-To see whether limpid is connected to Claude Code, run
+To see whether Limpid is connected to Claude Code, run
 `limpid setup claude --check`. It reports the state and changes nothing.
 `limpid setup claude` connects it again. Codex and pi work the same way:
 `limpid setup codex` and `limpid setup pi`.
@@ -78,7 +78,7 @@ tools on Linux). Then, in a copy of this repository:
 ```sh
 ./install.sh                   # build and install the three programs
 ./install.sh --dry-run         # print what would run, change nothing
-limpid setup claude            # connect limpid to Claude Code
+limpid setup claude            # connect Limpid to Claude Code
 limpid setup codex             # ... to Codex
 limpid setup pi                # ... to pi
 ```
@@ -87,6 +87,13 @@ The script installs the binaries into `${PREFIX:-$HOME/.local}/bin` and then
 runs `limpid-core grammars sync`, which downloads and compiles the configured
 tree-sitter grammars; that step is what needs `git` and the compiler. Cargo
 builds never invoke Node or npm.
+
+On Linux both installers also add Limpid and its icon to the application
+launcher: `applications/limpid.desktop` and
+`icons/hicolor/scalable/apps/limpid.svg` under `~/.local/share` (or
+`$XDG_DATA_HOME`, or `$PREFIX/share` when `PREFIX` is set). Running an
+installer again updates them, but leaves a `limpid.desktop` you wrote yourself
+alone.
 
 ### Runtime requirements
 
@@ -97,7 +104,7 @@ builds never invoke Node or npm.
 | Display | nothing to install | a Wayland or X11 session |
 | Clipboard tool | nothing to install (`pbcopy` and `pbpaste` come with macOS) | `wl-clipboard` on Wayland; `xclip` or `xsel` on X11 |
 
-The clipboard tool is what copying from a page uses. On Linux, limpid looks
+The clipboard tool is what copying from a page uses. On Linux, Limpid looks
 for `wl-copy` first in a Wayland session, then `xclip`, then `xsel` when
 `DISPLAY` is set; `[clipboard]` in the config file names a different command.
 
@@ -112,11 +119,11 @@ Everything below is optional on every platform:
 
 | Optional | Why you might want it |
 |---|---|
-| `nvim` | only if you would rather write replies in Neovim (`editor.mode = "nvim"`). The default is the text box built into limpid, which needs nothing |
-| a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | nicer math typesetting. `math.backend = "auto"` tries TeX, then typst, then the MathJax that is built into limpid, so math works with none installed |
+| `nvim` | only if you would rather write replies in Neovim (`editor.mode = "nvim"`). The default is the text box built into Limpid, which needs nothing |
+| a TeX install (with `dvisvgm` or `pdftocairo`) or `typst` | nicer math typesetting. `math.backend = "auto"` tries TeX, then typst, then the MathJax that is built into Limpid, so math works with none installed |
 | `git` and a C and C++ compiler | only for syntax highlighting beyond the eight languages built in (Bash, C#, JavaScript, JSON, PowerShell, Python, TOML and TypeScript). `limpid-core grammars sync` downloads and compiles the grammars listed under `[highlight]`. Code in a language with no grammar shows as plain text |
 
-The installer connects limpid to Claude Code, and to Codex and pi when it
+The installer connects Limpid to Claude Code, and to Codex and pi when it
 finds them. `limpid setup codex` and `limpid setup pi` do the same later; see
 [integrations/codex/README.md](integrations/codex/README.md) for what Codex
 then needs from you. With Codex, the
@@ -136,7 +143,7 @@ limpid --separate notes.md
 
 Markdown files, standard input and agent pages open in the viewer. An HTML
 page that sits beside the `.md` and `.meta.json` that `limpid-core <agent>`
-writes is an agent page: limpid opens its Markdown. Any other `.html` file is
+writes is an agent page: Limpid opens its Markdown. Any other `.html` file is
 refused with a message; open it in a browser.
 
 Open files are watched: save the file and the page reloads in place, keeping
@@ -177,7 +184,7 @@ Formulas show their source at first. After the page opens, the viewer runs
 `limpid-core math FILE` as a child process, and the page redraws when the
 results are cached in `~/.cache/limpid/`. It never blocks the window, and a
 helper that fails or is not installed leaves the source in place. Mermaid
-fences show their source; limpid does not draw diagrams.
+fences show their source; Limpid does not draw diagrams.
 
 Nothing opens automatically. The pi extension adds `/read` and `Ctrl-R`, and
 the Claude Code plugin adds `/read`; both render the current turn with
@@ -242,7 +249,7 @@ to the viewport limit.
 
 To write in your own Neovim instead, set `editor.mode = "nvim"`. The box then
 embeds `nvim` (`editor.init = "user"` loads your config, `"clean"` loads
-limpid's small one): `:w` saves, `:q` cancels, and `:wq` or `Ctrl-Enter` saves
+Limpid's small one): `:w` saves, `:q` cancels, and `:wq` or `Ctrl-Enter` saves
 and closes. `Ctrl-V` and `Ctrl-Shift-V` paste from the system clipboard in
 normal, insert, visual and command-line modes, using Neovim's clipboard
 provider (`wl-paste` on Wayland, `xclip` on X11). Clipboard images are saved
@@ -250,14 +257,14 @@ in a private temporary file and pasted as a Markdown link; the file survives
 closing the editor. Each window with a box open has its own Neovim process,
 reused after the box closes.
 
-Edits stay on the page until you save. `:` on the page opens limpid's command
+Edits stay on the page until you save. `:` on the page opens Limpid's command
 line: `:w` saves, `:q` (and `q`, `Ctrl-q`, `Ctrl-w`) closes the window and
 refuses while this page or a hidden one has unsaved changes, `:wq` saves this
 page and closes, and `:q!` closes and discards what is unsaved. Closing sends
 the saved answers of every page in the window; with no live agent session the
 window closes anyway, keeps them on disk for `limpid recover`, and says they
 were not sent. `:wa` saves every page, and `:qa`, `:qa!` and `:wqa` close every
-limpid window. On the `:` line, Up and Down (or `Ctrl-p` / `Ctrl-n`) step
+Limpid window. On the `:` line, Up and Down (or `Ctrl-p` / `Ctrl-n`) step
 through earlier commands that start with what you typed, as in Vim; the
 history is shared by every window and kept in
 `~/.local/share/limpid/command-history`. `/` searches; `n` and `N` center the current
@@ -295,7 +302,7 @@ fits, and 1% to 99% in between. Narrow windows drop that label, then the icon.
 `F11` toggles fullscreen from any page, list or editor. It cannot be remapped.
 
 Agent pages save replies beside their cached page. Replies to a markdown file
-are stored as HTML comments in that file. limpid refuses to write an annotation
+are stored as HTML comments in that file. Limpid refuses to write an annotation
 if the file changed since it was rendered.
 
 `:export` saves pending feedback and writes the composed message to

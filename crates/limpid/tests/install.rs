@@ -39,8 +39,24 @@ fn should_say_nothing_was_installed_when_dry_running() {
         stdout.contains("Dry run: nothing was installed"),
         "{stdout}"
     );
-    assert!(!stdout.contains("Installed limpid"), "{stdout}");
+    assert!(!stdout.contains("Installed Limpid"), "{stdout}");
     assert!(!PathBuf::from("/nonexistent/prefix").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn should_list_the_launcher_entry_and_icon_when_dry_running_on_linux() {
+    let (ok, stdout, stderr) = dry_run();
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout
+            .contains("write_launcher_entry /nonexistent/prefix/share/applications/limpid.desktop"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("/nonexistent/prefix/share/icons/hicolor/scalable/apps/limpid.svg"),
+        "{stdout}"
+    );
 }
 
 #[test]

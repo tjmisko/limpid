@@ -113,7 +113,7 @@ esac
 case $name in
   limpid)
     if [ "\${FAKE_LIMPID_EXIT:-0}" != 0 ]; then
-      echo "settings.json is not valid JSON, so limpid changed nothing in it." >&2
+      echo "settings.json is not valid JSON, so Limpid changed nothing in it." >&2
     fi
     exit "\${FAKE_LIMPID_EXIT:-0}"
     ;;
@@ -394,6 +394,73 @@ test_prefix_with_spaces() {
   check "PATH line is quoted" contains "$case_err" "export PATH=\"$prefix/bin:\$PATH\""
 }
 
+without_exec() { grep -v '^Exec=' "$1"; }
+
+same_entry_but_exec() { [ "$(without_exec "$1")" = "$(without_exec "$2")" ]; }
+
+test_launcher_entry() {
+  local share="$sandbox/my prefix/share"
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 PREFIX="$sandbox/my prefix" --
+  check "exit status 0" status_is 0
+  check "icon is assets/limpid.svg" \
+    [ "$(cat "$share/icons/hicolor/scalable/apps/limpid.svg")" = "$(cat "$root/assets/limpid.svg")" ]
+  check "entry is assets/limpid.desktop but for Exec" \
+    same_entry_but_exec "$share/applications/limpid.desktop" "$root/assets/limpid.desktop"
+  check "entry runs the installed program" \
+    contains "$share/applications/limpid.desktop" "Exec=\"$sandbox/my prefix/bin/limpid\" %F"
+  check "no temporary files left" [ "$(ls -A "$share/applications")" = limpid.desktop ]
+}
+
+test_launcher_data_home() {
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 XDG_DATA_HOME="$sandbox/data" --
+  check "exit status 0" status_is 0
+  check "entry under XDG_DATA_HOME" contains "$sandbox/data/applications/limpid.desktop" "Name=Limpid"
+  check "nothing under HOME/.local/share" absent "$case_home/.local/share"
+}
+
+test_launcher_keeps_own_entry() {
+  local entry="$sandbox/prefix/share/applications/limpid.desktop"
+  mkdir -p "$sandbox/prefix/share/applications"
+  printf '[Desktop Entry]\nName=mine\n' >"$entry"
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 PREFIX="$sandbox/prefix" --
+  check "exit status 0" status_is 0
+  check "entry untouched" [ "$(cat "$entry")" = "$(printf '[Desktop Entry]\nName=mine')" ]
+  check "says so" contains "$case_out" "Kept your own launcher entry"
+}
+
+test_launcher_updates_its_entry() {
+  local entry="$sandbox/prefix/share/applications/limpid.desktop"
+  mkdir -p "$sandbox/prefix/share/applications"
+  printf 'Name=stale\nX-Limpid-Installer=true\n' >"$entry"
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 PREFIX="$sandbox/prefix" --
+  check "exit status 0" status_is 0
+  check "stale entry replaced" lacks "$entry" "stale"
+  check "entry written" contains "$entry" "Name=Limpid"
+}
+
+test_launcher_cannot_write() {
+  mkdir -p "$sandbox/prefix"
+  echo "not a folder" >"$sandbox/prefix/share"
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 PREFIX="$sandbox/prefix" --
+  check "exit status 0" status_is 0
+  check "programs installed" three_installed "$sandbox/prefix/bin"
+  check "warns" contains "$case_err" "Limpid is not in your application launcher"
+  check "no issue link" lacks "$case_err" "issues/new"
+}
+
+test_launcher_odd_prefix() {
+  run_get LIMPID_TEST_UNAME_S=Linux LIMPID_TEST_UNAME_M=x86_64 PREFIX="$sandbox/100%" --
+  check "exit status 0" status_is 0
+  check "no entry" absent "$sandbox/100%/share/applications/limpid.desktop"
+  check "warns" contains "$case_err" "a launcher entry cannot hold"
+}
+
+test_launcher_not_on_macos() {
+  run_get LIMPID_TEST_UNAME_S=Darwin LIMPID_TEST_UNAME_M=arm64 PREFIX="$sandbox/prefix" --
+  check "exit status 0" status_is 0
+  check "no share folder" absent "$sandbox/prefix/share"
+}
+
 test_rerun() {
   local prefix="$sandbox/prefix"
   run_get PREFIX="$prefix" --
@@ -442,8 +509,8 @@ test_setup_runs_for_codex_and_pi() {
   check "ran limpid setup codex" contains "$case_log" "limpid setup codex"
   check "ran limpid setup pi" contains "$case_log" "limpid setup pi"
   check "did not run limpid setup claude" lacks "$case_log" "setup claude"
-  check "says it is connecting Codex" contains "$case_out" "Connecting limpid to Codex"
-  check "says it is connecting pi" contains "$case_out" "Connecting limpid to pi"
+  check "says it is connecting Codex" contains "$case_out" "Connecting Limpid to Codex"
+  check "says it is connecting pi" contains "$case_out" "Connecting Limpid to pi"
   check "codex folder untouched" empty_dir "$case_home/.codex"
   check "pi folder untouched" empty_dir "$case_home/.pi"
 }
@@ -477,7 +544,7 @@ test_other_setup_declined() {
   check "exit status 0" status_is 0
   check "three executables installed" three_installed "$sandbox/prefix/bin"
   check "says it is installed but not connected" contains "$case_err" \
-    "limpid is installed, but it is not connected to Codex yet."
+    "Limpid is installed, but it is not connected to Codex yet."
   check "says how to try again" contains "$case_err" "$sandbox/prefix/bin/limpid setup codex"
   check "no failure reported" lacks "$case_err" "The step that failed"
   check "no issue link" lacks "$case_err" "issues/new"
@@ -513,7 +580,7 @@ test_setup_declined() {
   check "three executables installed" three_installed "$sandbox/prefix/bin"
   check "prints what setup said" contains "$case_out" "settings.json is not valid JSON"
   check "says it is installed but not connected" contains "$case_err" \
-    "limpid is installed, but it is not connected to Claude Code yet."
+    "Limpid is installed, but it is not connected to Claude Code yet."
   check "does not claim the plugin is registered" lacks "$case_out" "Claude Code plugin registered"
   check "no failure reported" lacks "$case_err" "The step that failed"
   check "no issue link" lacks "$case_err" "issues/new"
@@ -521,7 +588,7 @@ test_setup_declined() {
   check "gh not called" absent "$gh_log"
   check "still prints the PATH hint" contains "$case_err" "is not on your PATH"
   check "next steps start with connecting" contains "$case_out" \
-    "1. Connect limpid to Claude Code: follow the message above, or run: $sandbox/prefix/bin/limpid setup claude"
+    "1. Connect Limpid to Claude Code: follow the message above, or run: $sandbox/prefix/bin/limpid setup claude"
   check "next steps end with /read" contains <(tail -n 1 "$case_out") "type /read"
   check "temporary folder cleaned up" empty_dir "$case_tmp"
 }
@@ -548,7 +615,7 @@ cannot_start() {
   check "names the start step" failed_at "start the installed programs"
   check "says which program" contains "$case_err" "Expected: $1 to start"
   check "says the build does not run here" contains "$case_err" \
-    "this build of limpid does not run on this system"
+    "this build of Limpid does not run on this system"
   check "says to build from source" contains "$case_err" "build from source"
   check "shows what the program said" contains "$case_err" "GLIBC_2.35"
   check "says the programs are in place" contains "$case_err" "The three programs are in $sandbox/prefix/bin"
@@ -851,6 +918,13 @@ run_all() {
   run_test "should fail saying the build does not run here when limpid cannot start" test_limpid_cannot_start
   run_test "should fail saying the build does not run here when limpid-core cannot start" test_core_cannot_start
   run_test "should start limpid and limpid-core when they are installed" test_binaries_started
+  run_test "should add the launcher entry and icon from assets/ when installing on Linux" test_launcher_entry
+  run_test "should put the launcher entry under XDG_DATA_HOME when it is set and PREFIX is not" test_launcher_data_home
+  run_test "should keep a launcher entry when the installer did not write it" test_launcher_keeps_own_entry
+  run_test "should replace the launcher entry when the installer wrote it" test_launcher_updates_its_entry
+  run_test "should finish with a warning when the launcher entry cannot be written" test_launcher_cannot_write
+  run_test "should skip the launcher entry when PREFIX has a character Exec cannot hold" test_launcher_odd_prefix
+  run_test "should not add a launcher entry when installing on macOS" test_launcher_not_on_macos
   run_test "should install when tar prints warnings while listing the archive" test_tar_warnings_ignored
   run_test "should fail naming the unpack step when the download is not an archive" test_unreadable_archive
   run_test "should refuse without an issue link when run as root in another user's home" test_root_in_another_home

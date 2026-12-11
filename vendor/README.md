@@ -23,7 +23,7 @@ NODE_PATH=/tmp/limpid-vendor/node_modules \
 ```
 
 The licenses for packages included in the bundle are copied into
-`THIRD_PARTY_NOTICES.md`. No package manager is invoked by Cargo or by limpid
+`THIRD_PARTY_NOTICES.md`. No package manager is invoked by Cargo or by Limpid
 at runtime.
 
 ## Mermaid

@@ -301,7 +301,7 @@ fn should_report_connected_and_write_nothing_when_checking_after_setup() {
     let before = home.snapshot();
     let run = home.run(&["claude", "--check"]);
     assert!(run.ok, "{}{}", run.stdout, run.stderr);
-    assert_eq!(run.stdout.trim(), "limpid is connected to Claude Code.");
+    assert_eq!(run.stdout.trim(), "Limpid is connected to Claude Code.");
     assert_eq!(home.snapshot(), before);
 }
 

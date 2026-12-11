@@ -277,7 +277,7 @@ export const register: Register = on => {
     if (!opened) return { text: 'limpid was not found' }
     const openFailure = runFailure('limpid', opened)
     if (openFailure) return { text: openFailure }
-    const note = `The user opened limpid page ${path}. Answers and comments arrive complete; only run \`limpid-core feedback ${path}\` if something is unclear.`
+    const note = `The user opened Limpid page ${path}. Answers and comments arrive complete; only run \`limpid-core feedback ${path}\` if something is unclear.`
     return { context: [note] }
   })
 }

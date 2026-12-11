@@ -9,7 +9,7 @@ keystroke.
 
 ## Guiding Principles
 
-- **Fast.** With a limpid process already running, under 150 ms
+- **Fast.** With a Limpid process already running, under 150 ms
   from command to visible window for a 2,000-line file. Cold start under
   300 ms.
 - **Small.** One Rust workspace and one native viewer process shared by all
@@ -20,11 +20,11 @@ keystroke.
   but supported.
 - **Transparent.** Agents write ordinary markdown, and receive plaintext
   responses keyed to the text. Agents have to do almost nothing to use
-  limpid effectively.
+  Limpid effectively.
 
 ## Non-goals
 
-- Limpid is not a web browser. The native viewer lays out limpid's
+- Limpid is not a web browser. The native viewer lays out Limpid's
   own document model (`limpid_core::doc`).
 - Remote URLs for markdown and general browsing.
 
@@ -84,7 +84,7 @@ limpid --turns INDEX               pick a response from a turn index
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
 limpid --out FILE <target>         write a self-contained page, don't open
-limpid setup AGENT [--check]       connect limpid to an agent / say whether it is
+limpid setup AGENT [--check]       connect Limpid to an agent / say whether it is
 
 limpid-core render FILE.md         render to the cache, print the page path
 limpid-core math FILE.md [--json]  typeset the formulas that are not cached
@@ -195,7 +195,7 @@ Unknown keys are an error with the key's name, so typos don't fail silently.
 ## Rendering
 
 This section describes the HTML pages that `limpid-core` emits for `--out`
-and for agent pages' `.html` files. limpid itself never shows them: they are
+and for agent pages' `.html` files. Limpid itself never shows them: they are
 for a browser. The native viewer parses the same Markdown into the shared
 `Doc` model (`limpid_core::doc`) and lays that out itself: tables, code,
 quotes and question fields as described here, but math as cached SVG
@@ -240,7 +240,7 @@ way.
   compile on first use.
 - **Queries come from Helix** (`highlights.scm`, `injections.scm`), not
   nvim-treesitter, whose queries use nvim-only predicates such as
-  `#lua-match?`. limpid can ship its own override for a language when Helix's
+  `#lua-match?`. Limpid can ship its own override for a language when Helix's
   queries fall short.
 - **The catalog** is generated from Helix's `languages.toml`, which pins a
   source repository and commit for about 200 grammars, and is committed to the
@@ -362,7 +362,7 @@ Replies never go into agent transcripts.
   -->
   ```
 
-  limpid writes the file atomically (temporary file and rename) and refuses to
+  Limpid writes the file atomically (temporary file and rename) and refuses to
   save if the file changed on disk since it was rendered. A `-->` inside a reply
   is escaped so it cannot end the comment early.
 
@@ -402,7 +402,7 @@ variables:
 The default command, `limpid-core send`, queues Codex feedback to the page's
 session ID with `codex queue --thread ID --message TEXT --resume`. Queue or
 resume errors are reported without retrying a possibly queued message.
-For other pages it copies the message to the clipboard. limpid never types
+For other pages it copies the message to the clipboard. Limpid never types
 into a terminal: an agent without a listener gets its feedback by paste, or
 by `limpid-core feedback`.
 
@@ -471,7 +471,7 @@ command line at the bottom of the page:
 | `:q` | quit; fails with unsaved changes and points to `:wq` or `:q!` |
 | `:w` | save progress to the sidecar |
 | `:wq` | save, send the composed feedback, then quit |
-| `:q!`, `:qa` | quit and discard unsaved changes (`:qa` closes every limpid window) |
+| `:q!`, `:qa` | quit and discard unsaved changes (`:qa` closes every Limpid window) |
 
 Edits do not go to disk as they are made; the page holds them until `:w`.
 `:q` refuses while that buffer is non-empty, leaving a one-line message
@@ -519,12 +519,12 @@ limpid-view ── connect, one JSON line ──▶ $XDG_RUNTIME_DIR/limpid/<ses
 lost when the wake fails. The socket exists only to auto-send and start a turn.
 Codex has no socket; `reply.command` queues its feedback with `codex queue`
 (see Delivery). When nothing reaches the agent (it has exited, or the queue
-failed), the user says the feedback is in limpid and the agent pulls it with
+failed), the user says the feedback is in Limpid and the agent pulls it with
 `limpid-core feedback <page>`. Delivery is a convenience, not the record.
 
 ### Waiting without burning turns
 
-Feedback is optional. The agent never blocks, never polls, and limpid never
+Feedback is optional. The agent never blocks, never polls, and Limpid never
 pushes saved-but-unsent feedback on its own.
 
 - **Pull on request.** Saved feedback stays in the sidecar. The `/read` note
@@ -546,7 +546,7 @@ than its pixels. The viewer quits when its last window closes. Tests set
 `LIMPID_WINDOW_CLASS=limpid-test` so a compositor rule can keep their windows
 off your desktop.
 
-limpid does not try to control keyboard focus. A window that opens takes focus
+Limpid does not try to control keyboard focus. A window that opens takes focus
 like any other; what has focus is the compositor's decision, not the app's.
 There is no automatic opening: `/read` (or running `limpid`) is the only thing
 that opens a page.
@@ -557,7 +557,7 @@ The viewer polls the file it shows every `view.watch_interval_ms` (300 by
 default; `0` turns watching off). When the file changes it parses and lays the
 page out again and keeps the viewport anchored to the block that was at the
 top, found by its text and position rather than by a pixel offset, so
-annotations appear after an external edit and after limpid saves a comment. A
+annotations appear after an external edit and after Limpid saves a comment. A
 file that is briefly missing (an editor saving by rename) is ignored until it
 returns. `limpid --watch` is accepted and does nothing; watching is always on.
 
@@ -587,7 +587,7 @@ source: nothing renders diagrams.
   no TeX or typst is installed, and, for the HTML pages only,
   `mermaid.min.js` and a CodeMirror 6 bundle with `@replit/codemirror-vim`.
   Each is built once outside the normal build and committed, with its
-  version, licenses and rebuild steps in `vendor/README.md`. Building limpid
+  version, licenses and rebuild steps in `vendor/README.md`. Building Limpid
   never needs npm.
 
 ## Testing
@@ -617,6 +617,6 @@ source: nothing renders diagrams.
 - How long do the larger Helix queries take to compile on first use? If that is
   too slow, first paint shows plain code and the highlighted version swaps in.
 - Do Helix's Rust injections parse macro bodies as Rust, like nvim's? If not,
-  limpid ships its own `injections.scm` override for Rust.
+  Limpid ships its own `injections.scm` override for Rust.
 - Is MathML output from `pulldown-latex` good enough, or does KaTeX need to load
   lazily as a fallback?

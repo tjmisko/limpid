@@ -84,7 +84,7 @@ pub fn bind_fresh(path: &Path) -> Result<UnixListener, String> {
         Err(error) if error.kind() == ErrorKind::AddrInUse => {
             if UnixStream::connect(path).is_ok() {
                 return Err(format!(
-                    "{shown}: another limpid bridge is already serving here"
+                    "{shown}: another Limpid bridge is already serving here"
                 ));
             }
             let is_socket = std::fs::symlink_metadata(path)

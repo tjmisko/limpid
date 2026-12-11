@@ -24,7 +24,7 @@ default send buffer).
 | 5  | 1 | kind (below) |
 | 6  | 2 | flags = 0 (receivers ignore unknown bits) |
 | 8  | 4 | pid (u32, the `limpid-view` process) |
-| 12 | 4 | window (u32, limpid's own counter, starts at 1, never reused in a process; 0 for `exit`) |
+| 12 | 4 | window (u32, Limpid's own counter, starts at 1, never reused in a process; 0 for `exit`) |
 | 16 | 8 | at (i64, unix ms) |
 | 24 | .. | body, only for `show` |
 
@@ -36,14 +36,14 @@ means unknown. `agent` and `session` come from the page's `.meta.json`
 (`agent`, `session_id`). Limits: page up to 1024 bytes (longer is sent empty),
 title 256, agent 64, session 256 (longer is truncated at a char boundary).
 
-## When limpid sends
+## When Limpid sends
 
 - `open` when a window is created, `close` when it closes, `exit` when the
   process exits normally.
 - `show` when a window's current buffer changes, including the first page.
 - `focus` and `blur` when the window gains or loses OS focus.
 - A heartbeat every 60 s: `show` for every open window, then `focus` for the
-  focused window if limpid has focus. A receiver that restarts has the full
+  focused window if Limpid has focus. A receiver that restarts has the full
   state within 60 s.
 
 ## Receiving

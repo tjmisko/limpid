@@ -358,7 +358,7 @@ fn should_refuse_plain_html_and_point_at_a_browser_when_it_has_no_markdown_besid
             assert_eq!(output.status.code(), Some(1), "{name} {flags:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                "limpid: limpid reads Markdown and agent pages; open HTML files in a browser\n",
+                "limpid: Limpid reads Markdown and agent pages; open HTML files in a browser\n",
                 "{name} {flags:?}"
             );
         }

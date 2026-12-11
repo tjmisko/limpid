@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Limpid
+Comment=Keyboard-driven reader for Markdown and agent responses
+Exec=limpid %F
+Icon=limpid
+Terminal=false
+Categories=Utility;Viewer;
+StartupWMClass=limpid
+MimeType=text/markdown;
+X-Limpid-Installer=true
