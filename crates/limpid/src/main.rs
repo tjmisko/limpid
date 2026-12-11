@@ -1,5 +1,5 @@
 use limpid_core::transport::{Handoff, Pick, Scheme, view_socket_path};
-use limpid_core::{page_meta::is_agent_page, paths::Paths, render, settings::Settings};
+use limpid_core::{page_meta::is_agent_page, paths::Paths};
 use limpid_platform::ipc;
 use std::{
     error::Error,
@@ -126,7 +126,7 @@ fn open_through_bridge(
     let Target::AgentPage(path) = target else {
         return Err(format!(
             "this login has a bridge to another machine through {}, which opens agent pages \
-             only; {target:?} is not one. Use --out FILE to render it here instead",
+             only; {target:?} is not one. Copy it to this machine to read it",
             route.socket.display()
         )
         .into());
@@ -161,7 +161,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         _ => {}
     }
     let mut args = arguments.into_iter();
-    let mut out = None;
     let mut target = None;
     let mut extra_targets = Vec::new();
     let mut turn_spec = None;
@@ -171,7 +170,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut turns = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--out") => out = Some(args.next().ok_or("--out requires a file path")?),
             Some("--watch") => {}
             Some("--turns") if turns.is_some() => {
                 return Err("--turns takes one turn index".into());
@@ -185,7 +183,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             Some("--light") => scheme = Scheme::Light,
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--out FILE] [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude|codex|pi [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
+                    "Usage: limpid bridge serve [--dark|--light]\n       limpid recover [--cache DIR] [--text NAME]\n       limpid [--watch] [--separate] [--source-backed] [--dark|--light] [<file.md | ->...]\n       limpid --turns INDEX [--dark|--light]\n       limpid setup claude|codex|pi [--check]\n       limpid with no target opens the recent-file picker; limpid DIR opens the picker over DIR alone; several targets open the first and fill the argument list (:args, :n, :N); --turns opens the picker over the responses in a turn index (limpid-core claude-index)"
                 );
                 return Ok(());
             }
@@ -213,14 +211,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         if separate {
             return Err("--turns cannot be combined with --separate; use --help for usage".into());
         }
-        if out.is_some() {
-            return Err("--turns cannot be combined with --out; use --help for usage".into());
-        }
         return open_turn_picker(scheme, Path::new(&index));
     }
     let mut target = match target {
         Some(target) => target,
-        None if out.is_some() => return Err("missing target; use --help for usage".into()),
         // One window that shows the picker and becomes the page chosen.
         None if !separate && !bridged()? => {
             return open_picker(
@@ -239,9 +233,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     // `limpid DIR`: the picker over that directory and nothing else.
     if target != "codex" && Path::new(&target).is_dir() {
-        if out.is_some() {
-            return Err("--out takes a file, not a directory".into());
-        }
         if !extra_targets.is_empty() {
             return Err("a directory cannot be one of several targets".into());
         }
@@ -291,13 +282,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     } else {
         Vec::new()
     };
-    if several && out.is_some() {
-        return Err("--out takes one target".into());
-    }
     let classified = Target::classify(Path::new(&target));
-    if let Some(out) = out {
-        return export(&classified, Path::new(&out));
-    }
     if matches!(classified, Target::Html(_)) {
         return Err(PLAIN_HTML.into());
     }
@@ -337,38 +322,6 @@ fn argument_list(
             Ok(absolute.canonicalize().unwrap_or(absolute))
         })
         .collect()
-}
-
-/// `--out`: write the rendered HTML page and open nothing.
-fn export(target: &Target, out: &Path) -> Result<(), Box<dyn Error>> {
-    let html = match target {
-        Target::Html(path) => std::fs::read_to_string(path)?,
-        Target::Stdin => {
-            let mut source = String::new();
-            std::io::stdin().read_to_string(&mut source)?;
-            render_markdown(&source)?
-        }
-        Target::Markdown(path) | Target::AgentPage(path) => {
-            render_markdown(&std::fs::read_to_string(path)?)?
-        }
-    };
-    std::fs::write(out, html)?;
-    Ok(())
-}
-
-fn render_markdown(source: &str) -> Result<String, Box<dyn Error>> {
-    let paths = paths();
-    let settings = match paths.config_dir() {
-        Some(dir) => Settings::load_from(&dir)?,
-        None => Settings::default(),
-    };
-    let rendered = render::render_with_paths(
-        source,
-        render::RenderMode::File,
-        &settings.questions.headings,
-        &paths,
-    );
-    Ok(render::page_with_paths(&rendered, "", &paths))
 }
 
 struct Opening {

@@ -5,7 +5,6 @@ use limpid_core::{
     agent_page::{self, PageMeta},
     page_meta::is_agent_page,
     paths::Paths,
-    render,
 };
 use serde_json::Value;
 use std::{
@@ -45,30 +44,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     let paths = paths();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("instructions") if args.len() == 1 => println!("{AGENT_INSTRUCTIONS}"),
-        Some("render") if args.len() == 2 => {
-            let path = Path::new(&args[1]);
-            let source = std::fs::read_to_string(path)?;
-            let settings = load_settings(&paths)?;
-            let rendered = render::render_with_paths(
-                &source,
-                render::RenderMode::File,
-                &settings.questions.headings,
-                &paths,
-            );
-            let html = render::page_with_paths(&rendered, "", &paths);
-            let cache = cache_dir(&paths)?;
-            std::fs::create_dir_all(&cache)?;
-            let name = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("page");
-            let destination = cache.join(format!("{name}-{}.html", std::process::id()));
-            std::fs::write(
-                &destination,
-                render::externalize_assets(&html, &cache, &paths)?,
-            )?;
-            println!("{}", destination.display());
-        }
         Some("send") if args.len() == 1 => send()?,
         Some("feedback") => feedback(&args[1..], &paths)?,
         Some("codex") => codex(&args[1..], &paths)?,
@@ -95,7 +70,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Some("clipboard") if args.len() == 2 && args[1] == "image" => clipboard_image()?,
         _ => {
             return Err(
-                "usage: limpid-core render FILE.md | math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | unsent [--json] [--all] | undeliver PAGE --reason TEXT | listen SOCKET | ack SOCKET ID 0|1 [queued] | clipboard image".into(),
+                "usage: limpid-core math FILE.md [--json] | claude [spec] | claude-index | codex [spec] [--session ID] [--transcript PATH] | codex-hook | pi [spec] | transcript AGENT PATH|- [spec] [--feedback-sock PATH] | feedback [--json] [--session ID [--spec S]] [PAGE] | grammars list|sync | instructions | send | page blocks|save|edit-block|review|deliver|send|close|export PAGE [FILE] | unsent [--json] [--all] | undeliver PAGE --reason TEXT | listen SOCKET | ack SOCKET ID 0|1 [queued] | clipboard image".into(),
             );
         }
     }

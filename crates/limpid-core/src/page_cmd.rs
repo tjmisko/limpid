@@ -30,7 +30,7 @@ pub fn run(args: &[std::ffi::OsString], paths: &Paths) -> Result<(), Box<dyn Err
             no_file(rest)?;
             println!("{}", serde_json::to_string(&page.blocks()?)?);
         }
-        // Pending edits, as page.js sends them: {replies, comments, deletions}.
+        // Pending edits: {replies, comments, deletions}.
         "save" => {
             let value: Value = serde_json::from_str(&read_file(rest)?)?;
             println!("{}", serde_json::to_string(&save(&mut page, &value)?)?);

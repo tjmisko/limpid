@@ -453,13 +453,13 @@ fn feedback_resolves_sessions_and_reports_empty_and_unknown() {
 }
 
 #[test]
-fn invalid_utf8_file_is_rejected_before_rendering() {
+fn should_refuse_a_file_that_is_not_utf8_when_reading_its_blocks() {
     let temp = std::env::temp_dir().join(format!("limpid-utf8-cli-{}", std::process::id()));
     fs::create_dir_all(&temp).unwrap();
     let source = temp.join("invalid.md");
     fs::write(&source, b"# Title\n\xff").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
-        .arg("render")
+        .args(["page", "blocks"])
         .arg(&source)
         .env(limpid_platform::dirs::CACHE_HOME, &temp)
         .output()
@@ -470,33 +470,15 @@ fn invalid_utf8_file_is_rejected_before_rendering() {
 }
 
 #[test]
-fn render_command_writes_cached_page_with_shared_assets() {
-    let temp = std::env::temp_dir().join(format!("limpid-render-cli-{}", std::process::id()));
-    fs::create_dir_all(&temp).unwrap();
-    let source = temp.join("notes.md");
-    fs::write(
-        &source,
-        "# Notes\n\n## Questions\n\n1. Which?\n   - SQLite\n",
-    )
-    .unwrap();
+fn should_print_a_usage_line_without_render_when_render_is_asked_for() {
     let output = Command::new(env!("CARGO_BIN_EXE_limpid-core"))
-        .arg("render")
-        .arg(&source)
-        .env(limpid_platform::dirs::CACHE_HOME, &temp)
-        .env(limpid_platform::dirs::CONFIG_HOME, &temp)
+        .args(["render", "a.md"])
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let page = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let html = fs::read_to_string(page).unwrap();
-    assert!(html.contains("class=\"question-field\""));
-    assert!(html.contains("rel=\"stylesheet\" href=\"assets/"));
-    assert!(temp.join("limpid/assets").is_dir());
-    fs::remove_dir_all(temp).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("usage: limpid-core"), "{stderr}");
+    assert!(!stderr.contains("render"), "{stderr}");
 }
 
 #[test]

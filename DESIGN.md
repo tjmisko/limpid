@@ -64,7 +64,7 @@ the other three link it.
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `limpid-core` | lib + bin | Settings; reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; rendering pages to HTML; highlighting and the grammar catalog; the math helper; finding question fields; reply storage and formatting; agent instructions; `send`. No GUI toolkit. |
+| `limpid-core` | lib + bin | Settings; reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; highlighting and the grammar catalog; the math helper; finding question fields; reply storage and formatting; agent instructions; `send`. No GUI toolkit. |
 | `limpid` | bin | The command you type. Starts the viewer when its socket is absent, and hands it the page. |
 | `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the text box for replies and comments (built in, or an embedded Neovim), delivery, file watching and the math helper process. |
 | `limpid-platform` | lib | What differs between macOS and Linux: the home, config, cache, data and runtime directories, the local sockets, private files, detached child processes and the clipboard commands. No GUI toolkit. |
@@ -83,10 +83,8 @@ limpid DIR                         pick a page under DIR
 limpid --turns INDEX               pick a response from a turn index
 limpid --dark | --light <target>   theme (separate viewer per scheme)
 limpid --separate <target>         own process, no shared viewer
-limpid --out FILE <target>         write a self-contained page, don't open
 limpid setup AGENT [--check]       connect Limpid to an agent / say whether it is
 
-limpid-core render FILE.md         render to the cache, print the page path
 limpid-core math FILE.md [--json]  typeset the formulas that are not cached
 limpid-core AGENT [spec]           the agent's newest turn(s) -> page path
 limpid-core grammars sync | list   install the configured grammars / show catalog
@@ -116,7 +114,6 @@ hook that answers `$read` and `limpid-read`.
 | `~/.cache/limpid/<page>.meta.json` | Agent, session id, turn spec, source path | `limpid-core` |
 | `~/.cache/limpid/<page>.replies.json` | Replies and comments on agent pages, keyed by the page stem | viewer |
 | `$XDG_RUNTIME_DIR/limpid/<session>.sock` | Feedback wake socket, one per agent session | pi extension, Claude Code plugin |
-| `~/.cache/limpid/assets/<hash>.js` | Shared page scripts and styles | `limpid` |
 | `~/.cache/limpid/math/<hash>.svg`, `.json` | Typeset formulas and their size and baseline | `limpid-core math` |
 | `~/.local/share/limpid/grammars/` | Compiled grammars (`<lang>.so`) and their queries | `limpid-core grammars sync` |
 | `~/.local/share/limpid/integrations/claude-code` | The Claude Code plugin, as `settings.json` names it in `CLAUDE_CODE_PLUGIN_DIRS` | `limpid setup claude` |
@@ -162,7 +159,7 @@ zoom = "remember"              # "remember" reopens each file at its own last zo
 # bg surface raised rule ink muted faint teal blue amber = "#rrggbb"
 # focus_alpha = 0.06           # 0 to 1, the focus band (teal)
 # selection_alpha = 0.12       # 0 to 1, the visual-mode band
-# css applies to rendered HTML pages only; the native viewer ignores it.
+# css is accepted and unused; it styled the HTML pages Limpid no longer writes
 
 [view.keys]                    # remaps by action name: next_block = "n"
 
@@ -193,37 +190,25 @@ Unknown keys are an error with the key's name, so typos don't fail silently.
 
 ## Rendering
 
-This section describes the HTML pages that `limpid-core` emits for `--out`
-and `limpid-core render`. Limpid itself never shows them: they are
-for a browser. The native viewer parses the same Markdown into the shared
-`Doc` model (`limpid_core::doc`) and lays that out itself: tables, code,
-quotes and question fields as described here, but math as cached SVG
-pictures, drawn from the helper's output, instead of MathML, and a Mermaid
-fence as its source.
+`limpid_core::doc` parses the Markdown once into a `Doc`: blocks and inlines,
+each with its byte range in the source. The viewer lays that out. Limpid
+writes no HTML.
 
 The parser is `pulldown-cmark` with tables, task lists, strikethrough,
 footnotes, YAML front matter and math enabled.
 
-| Feature | How it renders | Cost at first paint |
+| Feature | How it is shown | Cost at first paint |
 |---|---|---|
-| Headings, TOC | `id`s with slug deduplication; with the rail and, on narrow screens, a `<details>` outline | none |
-| Code | tree-sitter with injections (see Highlighting); plain escaped text for languages with no grammar installed | one query compile per language per page, measured in phase 0 |
-| Math | LaTeX turned into MathML when the page renders (`pulldown-latex`); browsers draw MathML natively | microseconds |
-| Mermaid | `<pre class="mermaid">` source first, then `mermaid.js` loads after first paint | none; the diagram appears later |
+| Headings, TOC | `id`s with slug deduplication; a rail and an outline | none |
+| Code | tree-sitter with injections (see Highlighting); plain text for languages with no grammar installed | none; colours arrive when the block is highlighted |
+| Math | The source first, then cached SVG pictures from the math helper (see Helpers) | none; the picture appears later |
+| Mermaid | The fence's source | none |
 | Front matter | `title` becomes the window and page title; the block is otherwise hidden | none |
-| Raw HTML | Escaped in agent transcripts. Sanitized with `ammonia` (allowlist, no scripts) in files you open yourself | small |
+| Raw HTML | Shown as text in agent pages. Sanitized with `ammonia` (allowlist, no scripts) in files you open yourself | small |
 | Questions | Fields with numbered options and a reply area (see Questions) | none |
 | Saved replies | Shown as annotations under the block they belong to | none |
 
-Every block element carries `data-src="start-end"`, its byte range in the
-markdown source. Comments, saved replies and the watch scroll anchor all use
-these ranges.
-
-Page scripts (rail, scroll-spy, search, fields, the Mermaid loader) and styles
-are compiled in with `include_str!` and written once to
-`~/.cache/limpid/assets/<hash>.js`, so pages refer to shared files instead of
-inlining them. `--out` inlines everything except lazy bundles, and the page
-stays readable without them.
+Comments, saved replies and the watch scroll anchor all use the byte ranges.
 
 ### Highlighting
 
@@ -249,10 +234,9 @@ way.
   `limpid-core grammars sync` fetches and compiles exactly that list (it needs
   `git` and a C compiler). `grammars list` shows the catalog and what is
   installed.
-- **Themes are CSS.** Highlight names become classes (`hl-keyword`,
-  `hl-function-macro`), and a theme is a stylesheet with light and dark
-  variants, so switching scheme needs no re-render. The page keeps its own
-  palette; only the code token colours use Catppuccin Mocha.
+- **Colours come from the viewer's theme.** Highlight names become classes
+  (`keyword`, `function-macro`), which the theme maps to Catppuccin Mocha in
+  the dark scheme and to the page's own colours in the light one.
 
 ## Questions
 
@@ -346,7 +330,7 @@ and `r`, `+`, `-`, `0` reload and zoom.
 Replies never go into agent transcripts.
 
 - **Agent pages:** `~/.cache/limpid/<page>.replies.json`, keyed by field id or
-  `data-src` range.
+  source range.
 - **Markdown files you opened:** written into the file itself as an HTML comment
   right after the block, so they stay with the document and are invisible in
   other renderers:
@@ -362,7 +346,7 @@ Replies never go into agent transcripts.
   ```
 
   Limpid writes the file atomically (temporary file and rename) and refuses to
-  save if the file changed on disk since it was rendered. A `-->` inside a reply
+  save if the file changed on disk since it was read. A `-->` inside a reply
   is escaped so it cannot end the comment early.
 
 Either way, the next render shows saved replies as annotations.
@@ -578,22 +562,20 @@ source: nothing renders diagrams.
   `[clipboard]` commands); macOS needs none. `nvim` only with
   `editor.mode = "nvim"`.
 - **Installing grammars:** `git` and a C compiler.
-- **Rust crates:** `pulldown-cmark`, `pulldown-latex`, `ammonia`, `tree-sitter`,
+- **Rust crates:** `pulldown-cmark`, `ammonia`, `tree-sitter`,
   `tree-sitter-highlight`, `libloading`, `toml`, `serde`, `serde_json`; in
   the viewer `winit`, `softbuffer`, `cosmic-text`, `tiny-skia`, `resvg` and
   `image`. Every new crate needs a reason written in its PR.
 - **Vendored JavaScript:** `mathjax.min.js`, which the math helper runs when
-  no TeX or typst is installed, and, for the HTML pages only,
-  `mermaid.min.js` and a CodeMirror 6 bundle with `@replit/codemirror-vim`.
-  Each is built once outside the normal build and committed, with its
-  version, licenses and rebuild steps in `vendor/README.md`. Building Limpid
-  never needs npm.
+  no TeX or typst is installed. It is built once outside the normal build and
+  committed, with its version, licenses and rebuild steps in
+  `vendor/README.md`. Building Limpid never needs npm.
 
 ## Testing
 
-- **Golden pages:** fixed `.md` inputs and the expected HTML for headings, TOC,
-  tables, code (including Rust macro bodies), math, question fields, saved
-  replies, escaping and sanitizing. Changes are reviewed as diffs.
+- **Golden documents:** fixed `.md` inputs and the expected `Doc` as text, for
+  headings, TOC, tables, code, math, question fields, saved replies and
+  sanitizing. Changes are reviewed as diffs.
 - **Adversarial input:**
   - **Headings:** duplicate, empty, emoji and very long headings, and a
     document with no headings.
@@ -617,5 +599,3 @@ source: nothing renders diagrams.
   too slow, first paint shows plain code and the highlighted version swaps in.
 - Do Helix's Rust injections parse macro bodies as Rust, like nvim's? If not,
   Limpid ships its own `injections.scm` override for Rust.
-- Is MathML output from `pulldown-latex` good enough, or does KaTeX need to load
-  lazily as a fallback?

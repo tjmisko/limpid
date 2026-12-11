@@ -768,116 +768,6 @@ use crate::transport::{
 };
 use std::error::Error;
 
-pub fn save_reply(
-    paths: &Paths,
-    request: &mut Handoff,
-    field: &str,
-    text: &str,
-    source_range: &str,
-) -> Result<bool, Box<dyn Error>> {
-    if !valid_question_id(field) {
-        return Err("invalid question id".into());
-    }
-    if let (Some(source), Some(hash)) = (&request.source, &request.source_hash) {
-        let end = source_range
-            .split_once('-')
-            .ok_or("invalid source range")?
-            .1
-            .parse::<usize>()?;
-        let revision = FileRevision::open_checked(source, hash)?;
-        revision.upsert_reply(end, field, text)?;
-        let updated = fs::read_to_string(source)?;
-        let config_dir = paths.config_dir();
-        let settings = config_dir
-            .as_deref()
-            .map(crate::settings::Settings::load_from)
-            .transpose()?
-            .unwrap_or_default();
-        let rendered = crate::render::render_with_paths(
-            &updated,
-            crate::render::RenderMode::File,
-            &settings.questions.headings,
-            paths,
-        );
-        let html = crate::render::page_with_paths(&rendered, "", paths);
-        let cache = request
-            .path
-            .parent()
-            .ok_or("page has no parent directory")?;
-        fs::write(
-            &request.path,
-            crate::render::externalize_assets(&html, cache, paths)?,
-        )?;
-        request.source_hash = Some(source_hash(updated.as_bytes()));
-        return Ok(true);
-    } else {
-        let mut replies = read_annotations_file(&request.path)?;
-        replies.replies.insert(field.to_owned(), text.to_owned());
-        write_annotations_file(&request.path, &replies)?;
-    }
-    Ok(false)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn save_comment(
-    paths: &Paths,
-    request: &mut Handoff,
-    range: &str,
-    turn: &str,
-    quote: &str,
-    text: &str,
-    line_start: usize,
-    line_end: usize,
-) -> Result<bool, Box<dyn Error>> {
-    let (_, end) = range.split_once('-').ok_or("invalid source range")?;
-    let end = end.parse::<usize>()?;
-    if let (Some(source), Some(hash)) = (&request.source, &request.source_hash) {
-        let revision = FileRevision::open_checked(source, hash)?;
-        revision.insert_after(end, FileAnnotation::Comment { text })?;
-        let updated = fs::read_to_string(source)?;
-        let config_dir = paths.config_dir();
-        let settings = config_dir
-            .as_deref()
-            .map(crate::settings::Settings::load_from)
-            .transpose()?
-            .unwrap_or_default();
-        let rendered = crate::render::render_with_paths(
-            &updated,
-            crate::render::RenderMode::File,
-            &settings.questions.headings,
-            paths,
-        );
-        let html = crate::render::page_with_paths(&rendered, "", paths);
-        let cache = request
-            .path
-            .parent()
-            .ok_or("page has no parent directory")?;
-        fs::write(
-            &request.path,
-            crate::render::externalize_assets(&html, cache, paths)?,
-        )?;
-        request.source_hash = Some(source_hash(updated.as_bytes()));
-        return Ok(true);
-    }
-    let mut replies = read_annotations_file(&request.path)?;
-    let key = if turn.is_empty() {
-        range.to_owned()
-    } else {
-        format!("{turn}:{range}")
-    };
-    replies.comments.insert(
-        key,
-        Comment {
-            text: text.to_owned(),
-            quote: quote.to_owned(),
-            start_line: line_start,
-            end_line: line_end,
-        },
-    );
-    write_annotations_file(&request.path, &replies)?;
-    Ok(false)
-}
-
 pub fn has_feedback(request: &Handoff) -> Result<bool, Box<dyn Error>> {
     Ok(saved_replies(request)?.has_feedback())
 }
@@ -923,32 +813,6 @@ pub fn record_delivered(request: &Handoff) -> Result<(), Box<dyn Error>> {
     );
     atomic_write(&path, &serde_json::to_vec_pretty(&meta)?)?;
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Delivery {
-    NoFeedback,
-    Unchanged,
-    Sent,
-}
-
-/// Sends the page's feedback when it changed since the last delivery. A thin
-/// wrapper over [`deliver_changed_checked`] for callers that only need to
-/// know whether it worked.
-pub fn deliver_changed_with(
-    request: &Handoff,
-    title: &str,
-    command: &str,
-) -> Result<Delivery, Box<dyn Error>> {
-    match deliver_changed_checked(request, title, command, crate::transport::FEEDBACK_TIMEOUT)? {
-        CheckedDelivery::NoFeedback => Ok(Delivery::NoFeedback),
-        CheckedDelivery::Unchanged => Ok(Delivery::Unchanged),
-        CheckedDelivery::Attempted(report) if report.delivered() => Ok(Delivery::Sent),
-        CheckedDelivery::Attempted(report) => Err(report
-            .error
-            .unwrap_or_else(|| "feedback was not delivered".into())
-            .into()),
-    }
 }
 
 /// Which route carried a delivery attempt to the agent.
@@ -1323,14 +1187,6 @@ pub fn replies_from_value(value: &serde_json::Value) -> Result<AgentReplies, Box
         }
     }
     Ok(replies)
-}
-
-pub fn compose_pending(
-    request: &Handoff,
-    title: &str,
-    value: &serde_json::Value,
-) -> Result<String, Box<dyn Error>> {
-    compose_for_page(request, title, &replies_from_value(value)?)
 }
 
 pub fn save_pending(
@@ -2165,20 +2021,14 @@ mod tests {
             cwd: None,
         };
 
-        assert!(!save_reply(&Paths::default(), &mut request, "q1", "Use SQLite", "10-20").unwrap());
-        assert!(
-            !save_comment(
-                &Paths::default(),
-                &mut request,
-                "30-40",
-                "t0",
-                "quoted",
-                "Check size",
-                3,
-                4
-            )
-            .unwrap()
-        );
+        let value = serde_json::json!({
+            "replies": {"q1": "Use SQLite"},
+            "comments": [{
+                "src": "30-40", "turn": "t0", "quote": "quoted", "text": "Check size",
+                "lineStart": 3, "lineEnd": 4,
+            }],
+        });
+        assert!(!save_pending(&mut request, &value).unwrap());
         let stored = read_annotations_file(&page).unwrap();
         assert_eq!(stored.replies["q1"], "Use SQLite");
         assert_eq!(stored.comments["t0:30-40"].text, "Check size");
@@ -2476,7 +2326,6 @@ mod tests {
         assert!(error.contains("no agent is listening"), "{error}");
         assert!(error.contains("command failed"), "{error}");
         assert!(feedback_changed(&fixture.request).unwrap());
-        assert!(deliver_changed_with(&fixture.request, "Answer", "exit 3").is_err());
     }
 
     #[cfg(unix)]
@@ -2751,11 +2600,10 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let source = directory.join("questions.md");
-        let page = directory.join("rendered");
         let markdown = "## Questions\n\n1. Pick?\n   - SQLite\n   - Postgres\n";
         fs::write(&source, markdown).unwrap();
         let mut request = Handoff {
-            path: page.clone(),
+            path: source.clone(),
             theme: Scheme::Dark,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
@@ -2763,32 +2611,21 @@ mod tests {
             args: Vec::new(),
             cwd: None,
         };
-        assert!(
-            save_reply(
-                &Paths::default(),
-                &mut request,
-                "q1",
-                "SQLite",
-                &format!("0-{}", markdown.len())
-            )
-            .unwrap()
-        );
-        assert!(
-            fs::read_to_string(&page)
-                .unwrap()
-                .contains("class=\"question-reply\" aria-label=\"Reply\">SQLite</div>")
-        );
-        assert!(save_reply(&Paths::default(), &mut request, "q1", "Postgres", "0-0").unwrap());
+        let mut save =
+            |text: &str| save_pending(&mut request, &serde_json::json!({"replies": {"q1": text}}));
+        assert!(save("SQLite").unwrap());
+        assert!(save("Postgres").unwrap());
         let saved = fs::read_to_string(&source).unwrap();
         assert_eq!(saved.matches("<!-- limpid reply q1").count(), 1);
         assert_eq!(from_file_annotations(&saved).replies["q1"], "Postgres");
+        fs::write(&source, format!("{saved}\nExternal edit\n")).unwrap();
+        assert!(save("stale").is_err());
+        fs::write(&source, &saved).unwrap();
         assert!(
             compose_review(&request, "Questions")
                 .unwrap()
                 .contains("q1: Postgres")
         );
-        fs::write(&source, format!("{saved}\nExternal edit\n")).unwrap();
-        assert!(save_reply(&Paths::default(), &mut request, "q1", "stale", "0-0").is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 

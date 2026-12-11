@@ -131,7 +131,8 @@ fn path_label_of(path: &Path) -> PathLabel {
 }
 
 /// How the page named by `handoff` is parsed. An agent page (see
-/// [`page_meta::is_agent_page`]) has no source file of its own, and its raw HTML is the agent's output, shown as text. Anything
+/// [`page_meta::is_agent_page`]) has no source file
+/// of its own, and its raw HTML is the agent's output, shown as text. Anything
 /// else is a user's file.
 pub fn mode_for(handoff: &Handoff) -> Mode {
     if handoff.source.is_some() {

@@ -1,10 +1,9 @@
 //! The sender's half of saving: persist a page's feedback on the machine that
 //! owns the canonical page, and acknowledge the revision.
 //!
-//! Feedback lives where `limpid-core feedback` reads it: embedded in the agent
-//! page's HTML and in its `<page>.replies.json` sidecar, which are merged on
-//! read. A save replaces both with the same set, so deleted comments stay
-//! deleted. Revisions live in `<page>.revision`. Saves to one page are
+//! Feedback lives where `limpid-core feedback` reads it: in the agent page's
+//! `<page>.replies.json` sidecar. A save replaces the whole set, so deleted
+//! comments stay deleted. Revisions live in `<page>.revision`. Saves to one page are
 //! serialised by a lock on the page's Markdown, which also covers two logins
 //! that opened the same page. Nothing here wakes or messages the agent.
 //!
