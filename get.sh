@@ -463,6 +463,90 @@ fail_cannot_start() {
     "this build of Limpid does not run on this system; build from source instead (clone the repository and run ./install.sh). $1 said: ${2:-nothing}"
 }
 
+# Launcher entry and icon (Linux).
+
+# The same bytes as assets/limpid.svg; scripts/test-get.sh compares them.
+print_icon() {
+  cat <<'EOF'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A response as three text blocks, the current one lit, lifting off the
+       page behind it. Colours are the viewer's dark theme: bg, ink, teal. -->
+  <clipPath id="page"><rect x="14.75" y="10.5" width="29" height="37" rx="4"/></clipPath>
+  <rect width="64" height="64" rx="14" fill="#0c1015"/>
+  <rect x="14.75" y="10.5" width="29" height="37" rx="4" fill="#e8eeed" opacity=".26"/>
+  <g fill="#7cdec7">
+    <g opacity=".3">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <!-- Brighter where the blocks overlap the page. -->
+    <g opacity=".38" clip-path="url(#page)">
+      <rect x="20.25" y="16.5" width="29" height="5" rx="2.5"/>
+      <rect x="20.25" y="44" width="29" height="9.5" rx="2.5"/>
+    </g>
+    <rect x="20.25" y="23" width="29" height="19.5" rx="2.5"/>
+  </g>
+</svg>
+EOF
+}
+
+# assets/limpid.desktop with the installed program's full path: a launcher may
+# not have the bin folder on its PATH.
+print_launcher_entry() {
+  cat <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Limpid
+Comment=Keyboard-driven reader for Markdown and agent responses
+EOF
+  printf 'Exec="%s" %%F\n' "$bin_dir/limpid"
+  cat <<'EOF'
+Icon=limpid
+Terminal=false
+Categories=Utility;Viewer;
+StartupWMClass=limpid
+MimeType=text/markdown;
+X-Limpid-Installer=true
+EOF
+}
+
+# replace_file PATH: write stdin to PATH by way of a file beside it.
+replace_file() {
+  cat >"$1.limpid-new" && chmod 644 "$1.limpid-new" && mv -f "$1.limpid-new" "$1" && return 0
+  rm -f "$1.limpid-new"
+  return 1
+}
+
+# Limpid works without its launcher entry, so nothing here is a failure.
+install_launcher() {
+  step="add Limpid to the application launcher"
+  [ "$os" = Linux ] || return 0
+  entry="$data_dir/applications/limpid.desktop"
+  icon_dir="$data_dir/icons/hicolor/scalable/apps"
+  if ! { mkdir -p "$data_dir/applications" "$icon_dir" &&
+    print_icon | replace_file "$icon_dir/limpid.svg"; } 2>/dev/null; then
+    warn "Warning: could not write to $data_dir, so Limpid is not in your application launcher."
+    return 0
+  fi
+  # An entry without our mark is the user's own.
+  if [ -e "$entry" ] && ! grep -q '^X-Limpid-Installer=true$' "$entry"; then
+    say "Kept your own launcher entry, $entry"
+    return 0
+  fi
+  # These characters have a meaning of their own in an Exec line.
+  case $bin_dir in
+    *[\"\`\$%\\]*)
+      warn "Warning: $bin_dir has a character a launcher entry cannot hold, so Limpid is not in your application launcher."
+      return 0
+      ;;
+  esac
+  if ! print_launcher_entry | replace_file "$entry" 2>/dev/null; then
+    warn "Warning: could not write $entry, so Limpid is not in your application launcher."
+    return 0
+  fi
+  say "Added Limpid to the application launcher ($entry)"
+}
+
 sync_grammars() {
   step="build the syntax highlighting grammars"
   if ! can_build_grammars; then
@@ -582,6 +666,9 @@ dry_run_report() {
   say "Would download $base_url/$asset"
   say "Would download $base_url/SHA256SUMS and verify the checksum"
   say "Would install limpid, limpid-core and limpid-view (mode 755) into $bin_dir"
+  if [ "$os" = Linux ]; then
+    say "Would add Limpid and its icon to the application launcher, under $data_dir"
+  fi
   if can_build_grammars; then
     say "Would run $bin_dir/limpid-core grammars sync"
   else
@@ -640,6 +727,7 @@ main() {
   os_release=
   release_label=latest
   bin_dir=
+  data_dir=
   home_dir=${HOME:-}
   home_real=
   if [ -n "$home_dir" ]; then
@@ -674,8 +762,10 @@ main() {
   step="choose the install folder"
   if [ -n "${PREFIX:-}" ]; then
     bin_dir="${PREFIX%/}/bin"
+    data_dir="${PREFIX%/}/share"
   elif [ -n "$home_dir" ]; then
     bin_dir="$home_dir/.local/bin"
+    data_dir=${XDG_DATA_HOME:-"$home_dir/.local/share"}
   else
     fail "$step" "HOME or PREFIX to be set" "neither is set"
   fi
@@ -689,6 +779,7 @@ main() {
   unpack
   install_binaries
   check_binaries_start
+  install_launcher
   sync_grammars
   setup_claude
   setup_other codex Codex

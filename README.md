@@ -88,6 +88,13 @@ runs `limpid-core grammars sync`, which downloads and compiles the configured
 tree-sitter grammars; that step is what needs `git` and the compiler. Cargo
 builds never invoke Node or npm.
 
+On Linux both installers also add Limpid and its icon to the application
+launcher: `applications/limpid.desktop` and
+`icons/hicolor/scalable/apps/limpid.svg` under `~/.local/share` (or
+`$XDG_DATA_HOME`, or `$PREFIX/share` when `PREFIX` is set). Running an
+installer again updates them, but leaves a `limpid.desktop` you wrote yourself
+alone.
+
 ### Runtime requirements
 
 | | macOS | Linux |
