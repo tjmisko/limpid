@@ -15,7 +15,7 @@ use limpid_bridge::{
     bridge_save::{page_id_of, read_feedback, read_revision},
     bridge_submit::LISTENER_WAIT,
 };
-use limpid_core::{
+use limpid_shared::{
     replies::AgentReplies,
     transport::{FeedbackSignal, Scheme},
 };

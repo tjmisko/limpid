@@ -24,7 +24,7 @@ use crate::{
     bridge::ErrorCode,
     bridge_save::{SaveError, page_id_of, read_feedback, read_revision},
 };
-use limpid_core::{
+use limpid_shared::{
     replies::{FeedbackPage, compose_for_page, wake_message},
     transport::{FeedbackOutcome, FeedbackSignal, send_feedback_checked},
 };
@@ -73,7 +73,7 @@ pub fn submit_feedback(
         ));
     }
     let feedback_page = FeedbackPage::with_sidecar(page.to_path_buf());
-    let meta = limpid_core::replies::page_meta(&feedback_page)
+    let meta = limpid_shared::replies::page_meta(&feedback_page)
         .map_err(|error| unavailable(format!("{}: {error}", page.display())))?;
     let meta_text = |key: &str| {
         meta.get(key)

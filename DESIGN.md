@@ -59,19 +59,24 @@ print it, `limpid` opens it, and comments and replies are stored beside it in
 page (`page_meta::is_agent_page`): without it, comments and replies are
 written into the file itself. HTML is refused.
 
-One Cargo workspace of four crates. `limpid-platform` is not in the diagram:
-the other three link it.
+One Cargo workspace of six crates. The diagram shows the three programs; the
+libraries under them are `limpid-platform`, `limpid-shared` and, on Unix,
+`limpid-bridge`.
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `limpid-core` | lib + bin | Settings; reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; highlighting and the grammar catalog; the math helper; finding question fields; reply storage and formatting; agent instructions; `send`. No GUI toolkit. |
+| `limpid-core` | lib + bin | Reading sources (markdown files, stdin, Claude Code, Codex and pi transcripts with turn specs); the document model; highlighting and the grammar catalog; the math helper; finding question fields; feedback written into a Markdown file; sending feedback and its delivery log; agent instructions; `send`. No GUI toolkit. |
 | `limpid` | bin | The command you type. Starts the viewer when its socket is absent, and hands it the page. |
 | `limpid-view` | lib + bin | The native viewer: layout and paint, the block cursor and keys, search and the command line, the text box for replies and comments (built in, or an embedded Neovim), delivery, file watching and the math helper process. |
+| `limpid-shared` | lib | What the programs and the bridge have in common: settings and paths; the messages on the viewer's socket; agent pages on disk, their metadata and turn index; the sidecar feedback is kept in and the message an agent reads. No GUI toolkit, parser, highlighting or math. `limpid-core` re-exports it. |
+| `limpid-bridge` | lib | The SSH bridge: pages from another machine, and feedback sent back to it. Unix only. |
 | `limpid-platform` | lib | What differs between macOS and Linux: the home, config, cache, data and runtime directories, the local sockets, private files, detached child processes and the clipboard commands. No GUI toolkit. |
 
-`limpid` does not link a GUI toolkit. The dynamic linker maps every linked
-library at startup; keeping winit out of `limpid` keeps the handoff path to
-a few milliseconds.
+`limpid` links neither a GUI toolkit nor `limpid-core`, so it has no parser,
+grammars or math engine either. It only passes a path to the viewer, and the
+dynamic linker maps every linked library at startup; staying small keeps the
+handoff path to a few milliseconds. What it or the bridge needs goes in
+`limpid-shared`. CI runs `scripts/check-launcher-deps` to keep it so.
 
 ### Commands
 

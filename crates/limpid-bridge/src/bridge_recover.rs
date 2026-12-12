@@ -13,7 +13,7 @@
 //! reopened under a new login is a new import with its own copy.
 
 use crate::bridge_import::{SyncState, replies_digest};
-use limpid_core::replies::{AgentReplies, compose_message, sidecar_path};
+use limpid_shared::replies::{AgentReplies, compose_message, sidecar_path};
 use std::path::{Path, PathBuf};
 
 /// One imported page whose local feedback the sender does not hold.

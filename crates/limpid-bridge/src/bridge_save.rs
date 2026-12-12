@@ -15,7 +15,7 @@
 //! - anything else is stale and is refused without touching the page.
 
 use crate::{bridge::ErrorCode, bridge_import::parse_annotations};
-use limpid_core::replies::{
+use limpid_shared::replies::{
     AgentReplies, read_annotations_file, source_hash, write_annotations_file, write_atomic,
 };
 use serde::{Deserialize, Serialize};

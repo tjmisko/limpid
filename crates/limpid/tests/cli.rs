@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use limpid_core::transport::{Handoff, Scheme, view_socket_path};
+use limpid_shared::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
     io::{Read, Write},
@@ -83,7 +83,7 @@ fn markdown_open_hands_the_file_to_the_view() {
     assert_eq!(request.path, source.canonicalize().unwrap());
     assert_eq!(
         request.source_hash.as_deref(),
-        Some(limpid_core::replies::source_hash(&fs::read(&source).unwrap()).as_str())
+        Some(limpid_shared::replies::source_hash(&fs::read(&source).unwrap()).as_str())
     );
 
     fs::remove_dir_all(directory).unwrap();
@@ -548,7 +548,7 @@ fn should_prune_old_stdin_pages_when_more_than_fifty_exist() {
 
 /// A one-turn index as `limpid-core claude-index` writes it.
 fn write_turn_index(path: &Path) {
-    let index = limpid_core::turn_index::TurnIndex {
+    let index = limpid_shared::turn_index::TurnIndex {
         agent: "claude".into(),
         session_id: Some("session-1".into()),
         model: None,
@@ -556,7 +556,7 @@ fn write_turn_index(path: &Path) {
         cwd: None,
         source: None,
         created_at: "2026-11-28T21:04:11Z".into(),
-        turns: vec![limpid_core::turn_index::IndexedTurn {
+        turns: vec![limpid_shared::turn_index::IndexedTurn {
             rel: 0,
             ordinal: 1,
             at: None,

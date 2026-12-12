@@ -1,8 +1,8 @@
 use crate::{
-    codex::Turn,
     page_meta::is_agent_page,
     paths::Paths,
     spec::{self, ResolvedTurnSpec},
+    turn::Turn,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -495,7 +495,7 @@ mod tests {
     fn written_meta(cache: &Path, spec: &str) -> PageMeta {
         let turns = ["## First answer", "Second *answer*", "", "Third answer"]
             .iter()
-            .map(|response| crate::codex::Turn {
+            .map(|response| crate::turn::Turn {
                 prompt: "question".into(),
                 response: (*response).into(),
                 at: None,

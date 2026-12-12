@@ -5,8 +5,8 @@
 
 use crate::{
     agent_page::{self, PageSession},
-    codex::Turn,
     paths::Paths,
+    turn::Turn,
 };
 use serde::{Deserialize, Serialize};
 use std::{

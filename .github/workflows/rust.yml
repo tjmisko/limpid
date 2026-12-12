@@ -11,6 +11,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+        # The launcher stays free of the parser, the grammars and the math engine.
+      - run: scripts/check-launcher-deps
       - run: cargo build --workspace
         # No display on the runners: window tests skip themselves.
       - run: cargo test --workspace

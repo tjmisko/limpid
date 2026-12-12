@@ -15,8 +15,8 @@ use limpid_bridge::{
     bridge_relay::{RouteEnv, page_from_agent_files, serve},
     bridge_save::{apply_save, read_feedback, read_revision},
 };
-use limpid_core::{
-    replies::AgentReplies,
+use limpid_shared::{
+    replies::{AgentReplies, BlockEdit, write_annotations_file},
     transport::{FeedbackOutcome, FeedbackSignal, Scheme, send_feedback_checked},
 };
 use serde_json::json;
@@ -289,11 +289,22 @@ fn edit_only_feedback_reaches_the_originating_remote_agent_as_a_diff() {
     // document and receives an explicit edit through the feedback channel.
     let handoff = limpid_bridge::bridge_import::handoff_for(&imported, Scheme::Dark);
     let start = page.markdown.find("Which store?").unwrap();
-    limpid_core::replies::replace_block_with_feedback(
-        &handoff.into(),
+    let edit = BlockEdit::from_replacement(
         &page.markdown,
         start..start + "Which store?".len(),
         "Which database should we use?",
+    );
+    fs::write(
+        &handoff.path,
+        page.markdown.replacen(&edit.before, &edit.after, 1),
+    )
+    .unwrap();
+    write_annotations_file(
+        &handoff.path,
+        &AgentReplies {
+            edits: vec![edit],
+            ..AgentReplies::default()
+        },
     )
     .unwrap();
     let reply = login.submit(&page);

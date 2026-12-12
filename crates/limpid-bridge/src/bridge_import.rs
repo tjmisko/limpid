@@ -12,7 +12,7 @@
 //! `remote` object, which makes delivery refuse to run.
 
 use crate::bridge::{OpenPage, PageSink};
-use limpid_core::{
+use limpid_shared::{
     agent_page,
     replies::{AgentReplies, sidecar_path, valid_question_id},
     transport::{Handoff, Scheme},
@@ -132,7 +132,7 @@ pub fn sync_path(imported: &Imported) -> PathBuf {
 /// A stable digest of a feedback set.
 pub fn replies_digest(replies: &AgentReplies) -> String {
     let bytes = serde_json::to_vec(replies).unwrap_or_default();
-    limpid_core::replies::source_hash(&bytes)
+    limpid_shared::replies::source_hash(&bytes)
 }
 
 impl SyncState {
@@ -145,7 +145,7 @@ impl SyncState {
     pub fn store(&self, imported: &Imported) -> Result<(), String> {
         let path = sync_path(imported);
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        limpid_core::replies::write_atomic(&path, &bytes)
+        limpid_shared::replies::write_atomic(&path, &bytes)
             .map_err(|error| format!("{}: {error}", path.display()))
     }
 }

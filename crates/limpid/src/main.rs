@@ -1,6 +1,6 @@
-use limpid_core::transport::{Handoff, Pick, Scheme, view_socket_path};
-use limpid_core::{page_meta::is_agent_page, paths::Paths};
 use limpid_platform::ipc;
+use limpid_shared::transport::{Handoff, Pick, Scheme, view_socket_path};
+use limpid_shared::{page_meta::is_agent_page, paths::Paths};
 use std::{
     error::Error,
     ffi::OsStr,
@@ -354,7 +354,7 @@ fn open(opening: &Opening) -> Result<(), Box<dyn Error>> {
     let socket = view_socket_path(&runtime, opening.scheme);
     let mut child = launch_viewer(&socket, opening.scheme)?;
     wait_socket(&socket, &mut child)?;
-    limpid_core::transport::send(&socket, &handoff)?;
+    limpid_shared::transport::send(&socket, &handoff)?;
     Ok(())
 }
 
@@ -373,7 +373,7 @@ fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
     let socket = view_socket_path(&runtime, scheme);
     let mut child = launch_viewer(&socket, scheme)?;
     wait_socket(&socket, &mut child)?;
-    limpid_core::transport::send_pick(&socket, request)?;
+    limpid_shared::transport::send_pick(&socket, request)?;
     Ok(())
 }
 
@@ -381,7 +381,7 @@ fn open_picker(scheme: Scheme, request: &Pick) -> Result<(), Box<dyn Error>> {
 /// index. The index is read here first, so a missing or malformed file fails
 /// before any viewer is started.
 fn open_turn_picker(scheme: Scheme, index: &Path) -> Result<(), Box<dyn Error>> {
-    limpid_core::turn_index::TurnIndex::load(index)?;
+    limpid_shared::turn_index::TurnIndex::load(index)?;
     if bridged()? {
         return Err("--turns cannot open over the bridge to another machine".into());
     }
@@ -446,7 +446,7 @@ fn view_handoff(opening: &Opening) -> Result<Handoff, Box<dyn Error>> {
             (
                 path.clone(),
                 Some(path),
-                Some(limpid_core::replies::source_hash(&bytes)),
+                Some(limpid_shared::replies::source_hash(&bytes)),
             )
         }
         Target::AgentPage(path) => (path.canonicalize()?, None, None),

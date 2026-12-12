@@ -418,9 +418,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 The Rust workspace is in `crates/`: `limpid-core` (parsing, the document
 model, math, replies), `limpid-view` (the native viewer), `limpid` (the
-command) and `limpid-platform` (directories, sockets and the clipboard on
-macOS and Linux). Tests that
-open a window set `LIMPID_WINDOW_CLASS=limpid-test`, so a compositor rule can
+command), `limpid-shared` (what these three and the bridge have in common),
+`limpid-bridge` (pages over SSH) and `limpid-platform` (directories, sockets
+and the clipboard on macOS and Linux). Tests that open a window set `LIMPID_WINDOW_CLASS=limpid-test`, so a compositor rule can
 keep them off your desktop, and skip themselves without a display.
 `limpid-view --snapshot WxH --out FILE.png FILE.md` paints a page to a PNG
 without a display. `catalog.toml` pins grammar sources, and `vendor/` holds the

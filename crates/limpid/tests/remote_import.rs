@@ -7,7 +7,7 @@ use limpid_bridge::{
     bridge::{Delivery, OpenPage},
     bridge_import::{Importer, LauncherOpener, import_page},
 };
-use limpid_core::transport::{Handoff, Scheme, view_socket_path};
+use limpid_shared::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
     io::Read,

@@ -12,7 +12,7 @@
 #![cfg(target_os = "linux")]
 #![cfg(unix)]
 
-use limpid_core::transport::{Handoff, Scheme, view_socket_path};
+use limpid_shared::transport::{Handoff, Scheme, view_socket_path};
 use std::{
     fs,
     io::{Read, Write},
@@ -686,12 +686,12 @@ fn should_save_feedback_to_the_remote_page_when_the_local_copy_is_pushed_over_ss
             .unwrap();
     let origin = &meta["remote"];
     // What the viewer's :w does: save the local copy, then ask to push it.
-    let mut replies = limpid_core::replies::AgentReplies::default();
+    let mut replies = limpid_shared::replies::AgentReplies::default();
     replies
         .replies
         .insert("q1".into(), "A, naïve 日本語".into());
     replies
-        .save(&limpid_core::replies::sidecar_path(
+        .save(&limpid_shared::replies::sidecar_path(
             &handoff.path.with_extension("agent_file"),
         ))
         .unwrap();
@@ -733,7 +733,7 @@ fn should_save_feedback_to_the_remote_page_when_the_local_copy_is_pushed_over_ss
 // ---- stage 6: concurrency, failures, recovery and measurement --------------
 
 use limpid_bridge::bridge_push::{PushReply, PushRequest, PushState, request_push};
-use limpid_core::replies::{AgentReplies, sidecar_path};
+use limpid_shared::replies::{AgentReplies, sidecar_path};
 
 /// One desktop: its own runtime and cache directories, viewer and launcher.
 struct Client {
