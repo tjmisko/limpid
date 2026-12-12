@@ -20,6 +20,16 @@ jobs:
         # The one-line installer, against fake releases: no network.
       - run: scripts/test-get.sh
 
+  release-size:
+    name: release size
+    # The same machine as the Linux build in release.yml.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked -p limpid -p limpid-core -p limpid-view
+      - run: scripts/check-release-size
+
   macos:
     runs-on: macos-latest
     steps:
