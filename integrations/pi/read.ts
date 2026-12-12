@@ -188,14 +188,14 @@ export default function readExtension(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => bindFeedback(pi, ctx));
 	pi.on("session_shutdown", () => releaseFeedback());
 	pi.registerCommand("read", {
-		description: "Open a response, or a Rust-style range of turns, as a styled HTML page",
+		description: "Open a response, or a Rust-style range of turns, in the Limpid viewer",
 		handler: async (args, ctx) => {
 			try { await ctx.waitForIdle(); } catch { /* not streaming */ }
 			await openTurns(pi, args.trim() || "0", ctx);
 		},
 	});
 	pi.registerShortcut("ctrl+r", {
-		description: "Open the latest response as a styled HTML page",
+		description: "Open the latest response in the Limpid viewer",
 		handler: ctx => openTurns(pi, "0", ctx),
 	});
 }
