@@ -2,8 +2,7 @@ use limpid_core::{
     doc::{self, Block, BlockKind},
     page_meta::is_agent_page,
     paths::Paths,
-    replies::{self, CheckedDelivery},
-    transport::{Handoff, Scheme},
+    replies::{self, CheckedDelivery, FeedbackPage},
 };
 use limpid_platform::ipc;
 use serde::{Deserialize, Serialize};
@@ -311,7 +310,7 @@ fn close(page: &mut Page) -> Result<(), Box<dyn Error>> {
 
 struct Page {
     paths: Paths,
-    request: Handoff,
+    request: FeedbackPage,
     markdown: PathBuf,
     mode: doc::Mode,
     title: String,
@@ -338,7 +337,7 @@ impl Page {
                 .unwrap_or_else(|| stem(path));
             return Ok(Self {
                 paths: paths.clone(),
-                request: handoff(path.to_path_buf(), None),
+                request: FeedbackPage::with_sidecar(path.to_path_buf()),
                 markdown: path.to_path_buf(),
                 mode: doc::Mode::Agent,
                 title,
@@ -350,7 +349,7 @@ impl Page {
         }
         let source = std::fs::canonicalize(path)?;
         let text = std::fs::read_to_string(&source)?;
-        let request = handoff(source.clone(), Some((source.clone(), &text)));
+        let request = file_page(source.clone(), &text);
         Ok(Self {
             paths: paths.clone(),
             request,
@@ -484,19 +483,11 @@ fn anchor_lines(blocks: &[Value], stops: &[usize], start: usize, end: usize) -> 
     inside.unwrap_or(before)
 }
 
-fn handoff(path: PathBuf, source: Option<(PathBuf, &str)>) -> Handoff {
-    let (source, hash) = match source {
-        Some((path, text)) => (Some(path), Some(replies::source_hash(text.as_bytes()))),
-        None => (None, None),
-    };
-    Handoff {
+fn file_page(path: PathBuf, text: &str) -> FeedbackPage {
+    FeedbackPage {
+        source: Some(path.clone()),
+        source_hash: Some(replies::source_hash(text.as_bytes())),
         path,
-        theme: Scheme::Dark,
-        source_backed: source.is_some(),
-        source,
-        source_hash: hash,
-        args: Vec::new(),
-        cwd: None,
     }
 }
 

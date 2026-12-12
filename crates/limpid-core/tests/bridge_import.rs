@@ -490,12 +490,15 @@ fn should_refuse_delivery_when_the_page_is_a_remote_preview() {
     let marker = w.root.join("delivered");
     let command = format!("touch {}", marker.display());
     let handoff = handoff_for(&imported, theme);
-    let error = limpid_core::replies::deliver_or_wake_with(&handoff, "msg", &command).unwrap_err();
+    let error =
+        limpid_core::replies::deliver_or_wake_with(&handoff.clone().into(), "msg", &command)
+            .unwrap_err();
     assert!(
         error.to_string().contains("submission is unavailable"),
         "{error}"
     );
-    let error = limpid_core::replies::deliver_with_command(&handoff, "msg", &command).unwrap_err();
+    let error =
+        limpid_core::replies::deliver_with_command(&handoff.into(), "msg", &command).unwrap_err();
     assert!(
         error.to_string().contains("submission is unavailable"),
         "{error}"

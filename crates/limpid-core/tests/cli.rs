@@ -22,10 +22,7 @@ fn assert_no_html(cache_home: &Path) {
 
 #[test]
 fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
-    use limpid_core::{
-        replies::replace_block_with_feedback,
-        transport::{Handoff, Scheme},
-    };
+    use limpid_core::replies::{FeedbackPage, replace_block_with_feedback};
     let root = std::env::temp_dir().join(format!("limpid-edits-cli-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     for agent in [false, true] {
@@ -38,14 +35,10 @@ fn feedback_reads_edit_only_journals_for_files_and_cached_agent_pages() {
                 "agent": "codex", "session_id": "test", "turn_spec": "0", "source": null, "title": "Plan"
             }).to_string()).unwrap();
         }
-        let request = Handoff {
+        let request = FeedbackPage {
             path: markdown.clone(),
             source: (!agent).then(|| markdown.clone()),
             source_hash: None,
-            source_backed: false,
-            theme: Scheme::Dark,
-            args: Vec::new(),
-            cwd: None,
         };
         replace_block_with_feedback(&request, "old wording\n", 0..12, "new wording\n").unwrap();
         let run = |json: bool| {

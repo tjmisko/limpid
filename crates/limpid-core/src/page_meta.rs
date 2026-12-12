@@ -812,7 +812,7 @@ mod tests {
     }
 
     /// An agent page `stem` in `dir`, with `feedback` saved beside it.
-    fn agent_page(dir: &Path, stem: &str, feedback: Option<&str>) -> crate::transport::Handoff {
+    fn agent_page(dir: &Path, stem: &str, feedback: Option<&str>) -> replies::FeedbackPage {
         let markdown = dir.join(format!("{stem}.md"));
         fs::write(&markdown, "# Answer\n").unwrap();
         fs::write(
@@ -825,14 +825,10 @@ mod tests {
             saved.replies.insert("q1".into(), text.into());
             saved.save(&replies::sidecar_path(&markdown)).unwrap();
         }
-        crate::transport::Handoff {
+        replies::FeedbackPage {
             path: markdown,
-            theme: crate::transport::Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         }
     }
 

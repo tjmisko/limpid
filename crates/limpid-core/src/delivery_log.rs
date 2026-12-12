@@ -5,8 +5,8 @@
 use crate::{
     page_meta::is_agent_page,
     paths::Paths,
-    replies::{self, DeliveryReport, DeliveryVia},
-    transport::{FeedbackOutcome, Handoff, Scheme},
+    replies::{self, DeliveryReport, DeliveryVia, FeedbackPage},
+    transport::FeedbackOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -118,7 +118,7 @@ pub fn socket_label(outcome: Option<&FeedbackOutcome>) -> &'static str {
 /// Logs one attempt and stores it as the page's `last_delivery`.
 pub fn record_attempt(
     paths: &Paths,
-    request: &Handoff,
+    request: &FeedbackPage,
     report: &DeliveryReport,
 ) -> Result<(), String> {
     if let Err(error) = recording_since(paths) {
@@ -155,7 +155,7 @@ pub fn record_attempt(
 
 /// Sets `last_delivery` in the page's meta. A page without a meta has nowhere
 /// to keep it, and is left alone.
-pub fn write_last_delivery(request: &Handoff, last: &LastDelivery) -> Result<(), String> {
+pub fn write_last_delivery(request: &FeedbackPage, last: &LastDelivery) -> Result<(), String> {
     let meta_path = request.path.with_extension("meta.json");
     let bytes = match fs::read(&meta_path) {
         Ok(bytes) => bytes,
@@ -192,7 +192,7 @@ pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<()
             meta_path.display()
         ));
     }
-    let request = agent_page_request(page);
+    let request = FeedbackPage::with_sidecar(page.to_path_buf());
     let saved = replies::saved_replies(&request).map_err(|error| error.to_string())?;
     let report = DeliveryReport {
         via: DeliveryVia::None,
@@ -202,20 +202,6 @@ pub fn record_undelivered(paths: &Paths, page: &Path, reason: &str) -> Result<()
     };
     clear_delivered_hash(&meta_path)?;
     record_attempt(paths, &request, &report)
-}
-
-/// The handoff the native viewer opens an agent page with, so the hashes
-/// agree with the ones it records.
-fn agent_page_request(page: &Path) -> Handoff {
-    Handoff {
-        path: page.to_path_buf(),
-        theme: Scheme::Dark,
-        source: None,
-        source_hash: None,
-        source_backed: false,
-        args: Vec::new(),
-        cwd: None,
-    }
 }
 
 /// Removes `delivered_hash` from the meta at `meta_path`.
@@ -352,7 +338,7 @@ pub fn unsent_pages(cache: &Path, since: Option<SystemTime>) -> io::Result<Vec<U
 }
 
 fn unsent_page(meta_path: &Path, page: &Path) -> Option<(SystemTime, UnsentPage)> {
-    if !replies::feedback_changed(&agent_page_request(page)).ok()? {
+    if !replies::feedback_changed(&FeedbackPage::with_sidecar(page.to_path_buf())).ok()? {
         return None;
     }
     let meta: serde_json::Value = serde_json::from_slice(&fs::read(meta_path).ok()?).ok()?;
@@ -513,7 +499,7 @@ mod tests {
         }
     }
 
-    fn agent_page(cache: &Path, stem: &str, feedback: Option<&str>) -> Handoff {
+    fn agent_page(cache: &Path, stem: &str, feedback: Option<&str>) -> FeedbackPage {
         let markdown = cache.join(format!("{stem}.md"));
         fs::write(&markdown, "# Answer\n").unwrap();
         fs::write(
@@ -530,19 +516,15 @@ mod tests {
             saved.replies.insert("q1".into(), text.into());
             saved.save(&replies::sidecar_path(&markdown)).unwrap();
         }
-        Handoff {
+        FeedbackPage {
             path: markdown,
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         }
     }
 
     #[cfg(unix)]
-    fn send(request: &Handoff, command: &str) -> CheckedDelivery {
+    fn send(request: &FeedbackPage, command: &str) -> CheckedDelivery {
         replies::deliver_changed_checked(
             request,
             "Answer",
@@ -561,7 +543,7 @@ mod tests {
     }
 
     /// Moves the page's saved feedback back to `at`, as if saved then.
-    fn age_feedback(request: &Handoff, at: SystemTime) {
+    fn age_feedback(request: &FeedbackPage, at: SystemTime) {
         fs::File::options()
             .write(true)
             .open(replies::sidecar_path(&request.path))
@@ -897,7 +879,7 @@ mod tests {
         assert_eq!(unsent[0].page, directory.0.join("claude-a.md"));
     }
 
-    fn delivered_page(directory: &TestDir) -> (Handoff, Paths) {
+    fn delivered_page(directory: &TestDir) -> (FeedbackPage, Paths) {
         let request = agent_page(&directory.0, "claude-a", Some("yes"));
         replies::record_delivered(&request).unwrap();
         assert!(replies::delivered_hash(&request).unwrap().is_some());

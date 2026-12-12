@@ -25,8 +25,8 @@ use crate::{
     bridge_save::{SaveError, page_id_of, read_feedback, read_revision},
 };
 use limpid_core::{
-    replies::{compose_for_page, wake_message},
-    transport::{FeedbackOutcome, FeedbackSignal, Handoff, Scheme, send_feedback_checked},
+    replies::{FeedbackPage, compose_for_page, wake_message},
+    transport::{FeedbackOutcome, FeedbackSignal, send_feedback_checked},
 };
 use std::{fs::File, path::Path, time::Duration};
 
@@ -72,16 +72,8 @@ pub fn submit_feedback(
             ),
         ));
     }
-    let handoff = Handoff {
-        path: page.to_path_buf(),
-        theme: Scheme::Dark,
-        source: None,
-        source_hash: None,
-        source_backed: false,
-        args: Vec::new(),
-        cwd: None,
-    };
-    let meta = limpid_core::replies::page_meta(&handoff)
+    let feedback_page = FeedbackPage::with_sidecar(page.to_path_buf());
+    let meta = limpid_core::replies::page_meta(&feedback_page)
         .map_err(|error| unavailable(format!("{}: {error}", page.display())))?;
     let meta_text = |key: &str| {
         meta.get(key)
@@ -104,7 +96,7 @@ pub fn submit_feedback(
              the feedback is saved and can be pulled with `limpid-core feedback`",
         ));
     };
-    let message = compose_for_page(&handoff, meta_text("title").unwrap_or(""), &replies)
+    let message = compose_for_page(&feedback_page, meta_text("title").unwrap_or(""), &replies)
         .map_err(|error| unavailable(format!("could not compose the feedback: {error}")))?;
     let signal = FeedbackSignal {
         page: page.to_path_buf(),

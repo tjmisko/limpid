@@ -157,7 +157,7 @@ fn line_diff<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(char, &'a str)> {
 /// Journal a source replacement before writing it, so an edit-only page is
 /// feedback even when the user closes and reopens the viewer before submitting.
 pub fn replace_block_with_feedback(
-    request: &crate::transport::Handoff,
+    request: &super::FeedbackPage,
     source: &str,
     range: Range<usize>,
     text: &str,
@@ -208,7 +208,6 @@ pub fn replace_block_with_feedback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::Scheme;
     use std::{
         process::Command,
         sync::atomic::{AtomicUsize, Ordering},
@@ -225,15 +224,11 @@ mod tests {
         dir
     }
 
-    fn handoff(path: &Path) -> Handoff {
-        Handoff {
+    fn feedback_page(path: &Path) -> FeedbackPage {
+        FeedbackPage {
             path: path.into(),
             source: Some(path.into()),
             source_hash: None,
-            source_backed: false,
-            theme: Scheme::Dark,
-            args: Vec::new(),
-            cwd: None,
         }
     }
 
@@ -241,7 +236,7 @@ mod tests {
     fn edits_are_saved_reopened_coalesced_and_removed_when_reverted() {
         let dir = scratch();
         let path = dir.join("page.md");
-        let request = handoff(&path);
+        let request = feedback_page(&path);
         fs::write(&path, "before\n").unwrap();
         let (next, count) =
             replace_block_with_feedback(&request, "before\n", 0..7, "middle\n").unwrap();
@@ -272,7 +267,7 @@ mod tests {
     fn noops_and_stale_files_do_not_create_edit_feedback() {
         let dir = scratch();
         let path = dir.join("page.md");
-        let request = handoff(&path);
+        let request = feedback_page(&path);
         fs::write(&path, "before\n").unwrap();
         assert_eq!(
             replace_block_with_feedback(&request, "before\n", 0..7, "before\n")
@@ -292,7 +287,7 @@ mod tests {
     fn an_unwritable_journal_prevents_the_source_edit() {
         let dir = scratch();
         let path = dir.join("page.md");
-        let request = handoff(&path);
+        let request = feedback_page(&path);
         fs::write(&path, "before\n").unwrap();
         fs::create_dir(sidecar_path(&path)).unwrap();
         assert!(replace_block_with_feedback(&request, "before\n", 0..7, "after\n").is_err());

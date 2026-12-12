@@ -2371,6 +2371,7 @@ impl PickerPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use limpid_core::replies::FeedbackPage;
 
     #[test]
     fn should_match_a_query_as_a_subsequence() {
@@ -2948,8 +2949,8 @@ mod tests {
     }
 
     /// An agent page `stem` in the cache, with `feedback` saved beside it.
-    /// Returns its path and the handoff the viewer opens it with.
-    fn cached_page(paths: &Paths, stem: &str, feedback: Option<&str>) -> (PathBuf, Handoff) {
+    /// Returns its path and the page its feedback is for.
+    fn cached_page(paths: &Paths, stem: &str, feedback: Option<&str>) -> (PathBuf, FeedbackPage) {
         let cache = paths.cache_dir().unwrap();
         std::fs::create_dir_all(&cache).unwrap();
         let markdown = cache.join(format!("{stem}.md"));
@@ -2966,19 +2967,11 @@ mod tests {
                 .save(&limpid_core::replies::sidecar_path(&markdown))
                 .unwrap();
         }
-        let request = Handoff {
-            path: markdown.clone(),
-            theme: Scheme::Dark,
-            source: None,
-            source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
-        };
+        let request = FeedbackPage::with_sidecar(markdown.clone());
         (markdown, request)
     }
 
-    fn age_feedback(request: &Handoff, days: u64) {
+    fn age_feedback(request: &FeedbackPage, days: u64) {
         std::fs::File::options()
             .write(true)
             .open(limpid_core::replies::sidecar_path(&request.path))
@@ -2987,7 +2980,7 @@ mod tests {
             .unwrap();
     }
 
-    fn record_attempt(request: &Handoff, via: limpid_core::replies::DeliveryVia, ago: u64) {
+    fn record_attempt(request: &FeedbackPage, via: limpid_core::replies::DeliveryVia, ago: u64) {
         let at = std::time::SystemTime::now() - Duration::from_secs(ago);
         delivery_log::write_last_delivery(
             request,

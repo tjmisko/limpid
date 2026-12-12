@@ -761,14 +761,37 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     ))
 }
 
-// Pending-state helpers shared by every viewer. They take a `Handoff` (the page
-// being viewed) and a JSON value of the shape the page's pending buffer has.
-use crate::transport::{
-    FeedbackOutcome, FeedbackSignal, Handoff, send_feedback, send_feedback_checked,
-};
+/// The page feedback is about: all that saving and sending it needs, however
+/// the page came to be shown. A [`crate::transport`] frame that opens a
+/// window converts into one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackPage {
+    pub path: PathBuf,
+    /// The file that replies and comments are written into. Without one they
+    /// go to the sidecar beside `path`.
+    pub source: Option<PathBuf>,
+    /// The hash of `source` when it was read; a save refuses a file that has
+    /// changed since.
+    pub source_hash: Option<String>,
+}
+
+impl FeedbackPage {
+    /// A page that keeps its feedback in the sidecar beside it.
+    pub fn with_sidecar(path: PathBuf) -> Self {
+        Self {
+            path,
+            source: None,
+            source_hash: None,
+        }
+    }
+}
+
+// Pending-state helpers shared by every viewer. They take the [`FeedbackPage`]
+// being viewed and a JSON value of the shape the page's pending buffer has.
+use crate::transport::{FeedbackOutcome, FeedbackSignal, send_feedback, send_feedback_checked};
 use std::error::Error;
 
-pub fn has_feedback(request: &Handoff) -> Result<bool, Box<dyn Error>> {
+pub fn has_feedback(request: &FeedbackPage) -> Result<bool, Box<dyn Error>> {
     Ok(saved_replies(request)?.has_feedback())
 }
 
@@ -778,14 +801,14 @@ pub fn feedback_hash(replies: &AgentReplies) -> String {
     source_hash(&serde_json::to_vec(replies).unwrap_or_default())
 }
 
-pub fn delivered_hash(request: &Handoff) -> Result<Option<String>, Box<dyn Error>> {
+pub fn delivered_hash(request: &FeedbackPage) -> Result<Option<String>, Box<dyn Error>> {
     Ok(page_meta(request)?
         .get(DELIVERED_HASH)
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned))
 }
 
-pub fn feedback_changed(request: &Handoff) -> Result<bool, Box<dyn Error>> {
+pub fn feedback_changed(request: &FeedbackPage) -> Result<bool, Box<dyn Error>> {
     let saved = saved_replies(request)?;
     if !saved.has_feedback() {
         return Ok(false);
@@ -793,7 +816,7 @@ pub fn feedback_changed(request: &Handoff) -> Result<bool, Box<dyn Error>> {
     Ok(delivered_hash(request)?.as_deref() != Some(feedback_hash(&saved).as_str()))
 }
 
-pub fn record_delivered(request: &Handoff) -> Result<(), Box<dyn Error>> {
+pub fn record_delivered(request: &FeedbackPage) -> Result<(), Box<dyn Error>> {
     let saved = saved_replies(request)?;
     if !saved.has_feedback() {
         return Ok(());
@@ -863,7 +886,7 @@ pub enum CheckedDelivery {
 /// `Err` means nothing was attempted (the feedback could not be read, or the
 /// page is a remote preview). Safe to call from a worker thread.
 pub fn deliver_changed_checked(
-    request: &Handoff,
+    request: &FeedbackPage,
     title: &str,
     command: &str,
     wait: std::time::Duration,
@@ -896,7 +919,7 @@ pub fn deliver_changed_checked(
 /// never returned: they must not hide whether the agent got the feedback.
 pub fn deliver_changed_logged(
     paths: &Paths,
-    request: &Handoff,
+    request: &FeedbackPage,
     title: &str,
     command: &str,
     wait: std::time::Duration,
@@ -913,7 +936,7 @@ pub fn deliver_changed_logged(
 /// The socket → reply command chain of [`deliver_or_wake_with`], reporting
 /// each step instead of folding them into one error.
 fn deliver_or_wake_checked(
-    request: &Handoff,
+    request: &FeedbackPage,
     message: &str,
     command: &str,
     wait: std::time::Duration,
@@ -981,7 +1004,7 @@ pub struct RemoteTarget {
     pub page_id: String,
 }
 
-pub fn remote_target(request: &Handoff) -> Result<Option<RemoteTarget>, Box<dyn Error>> {
+pub fn remote_target(request: &FeedbackPage) -> Result<Option<RemoteTarget>, Box<dyn Error>> {
     let meta = page_meta(request)?;
     let Some(remote) = meta.get("remote").filter(|remote| !remote.is_null()) else {
         return Ok(None);
@@ -997,7 +1020,7 @@ pub fn remote_target(request: &Handoff) -> Result<Option<RemoteTarget>, Box<dyn 
     }))
 }
 
-pub fn page_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
+pub fn page_meta(request: &FeedbackPage) -> Result<serde_json::Value, Box<dyn Error>> {
     let mut path = request.path.clone();
     path.set_extension("meta.json");
     match fs::read(&path) {
@@ -1012,7 +1035,7 @@ pub fn page_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>>
 /// names the response by its position in the session, so it still points at
 /// the right response after later turns or a `/clear`.
 pub fn compose_for_page(
-    request: &Handoff,
+    request: &FeedbackPage,
     title: &str,
     replies: &AgentReplies,
 ) -> Result<String, Box<dyn Error>> {
@@ -1038,7 +1061,7 @@ pub fn compose_for_page(
 
 /// The feedback saved for the page: in-file annotations of a Markdown file,
 /// else the page's sidecar.
-pub fn saved_replies(request: &Handoff) -> Result<AgentReplies, Box<dyn Error>> {
+pub fn saved_replies(request: &FeedbackPage) -> Result<AgentReplies, Box<dyn Error>> {
     if let Some(source) = &request.source {
         return read_file_feedback(source, &request.path);
     }
@@ -1052,14 +1075,14 @@ pub fn read_file_feedback(source: &Path, page: &Path) -> Result<AgentReplies, Bo
     Ok(saved)
 }
 
-pub fn compose_review(request: &Handoff, title: &str) -> Result<String, Box<dyn Error>> {
+pub fn compose_review(request: &FeedbackPage, title: &str) -> Result<String, Box<dyn Error>> {
     compose_for_page(request, title, &saved_replies(request)?)
 }
 
 /// Export saved feedback beside its source (or cached page). The file is
 /// replaced atomically before the optional hook runs; hook failure retains it.
 pub fn export_feedback(
-    request: &Handoff,
+    request: &FeedbackPage,
     title: &str,
     hook: &str,
 ) -> Result<PathBuf, Box<dyn Error>> {
@@ -1090,7 +1113,7 @@ pub fn export_feedback(
 
 /// Saved feedback for the clipboard: a Markdown link to the original file,
 /// then the composed feedback. Nothing is written to disk and no hook runs.
-pub fn copy_feedback_text(request: &Handoff, title: &str) -> Result<String, Box<dyn Error>> {
+pub fn copy_feedback_text(request: &FeedbackPage, title: &str) -> Result<String, Box<dyn Error>> {
     let saved = saved_replies(request)?;
     if !saved.has_feedback() {
         return Err("no feedback to copy".into());
@@ -1102,7 +1125,7 @@ pub fn copy_feedback_text(request: &Handoff, title: &str) -> Result<String, Box<
 /// An agent page's message already leads with a link to the response, so it
 /// gets no second one.
 fn copied_feedback(
-    request: &Handoff,
+    request: &FeedbackPage,
     title: &str,
     replies: &AgentReplies,
 ) -> Result<String, Box<dyn Error>> {
@@ -1115,7 +1138,7 @@ fn copied_feedback(
     Ok(format!("{}\n\n{composed}", file_link(base)))
 }
 
-fn is_agent_page(request: &Handoff) -> Result<bool, Box<dyn Error>> {
+fn is_agent_page(request: &FeedbackPage) -> Result<bool, Box<dyn Error>> {
     let meta = page_meta(request)?;
     let agent = meta
         .get("agent")
@@ -1190,7 +1213,7 @@ pub fn replies_from_value(value: &serde_json::Value) -> Result<AgentReplies, Box
 }
 
 pub fn save_pending(
-    request: &mut Handoff,
+    request: &mut FeedbackPage,
     value: &serde_json::Value,
 ) -> Result<bool, Box<dyn Error>> {
     let replies = replies_from_value(value)?;
@@ -1284,7 +1307,7 @@ pub fn wake_message(page: &Path, message: &str) -> String {
 
 pub fn deliver_or_wake(
     paths: &Paths,
-    request: &Handoff,
+    request: &FeedbackPage,
     message: &str,
 ) -> Result<(), Box<dyn Error>> {
     let settings = load_settings(paths)?;
@@ -1301,7 +1324,7 @@ fn load_settings(paths: &Paths) -> Result<crate::settings::Settings, Box<dyn Err
 /// A page imported over the bridge is a read-only preview until the return
 /// path exists; it must never reach a local reply command, clipboard or
 /// listener.
-fn delivery_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>> {
+fn delivery_meta(request: &FeedbackPage) -> Result<serde_json::Value, Box<dyn Error>> {
     let meta = page_meta(request)?;
     if meta.get("remote").is_some_and(|remote| !remote.is_null()) {
         return Err("remote page preview: submission is unavailable".into());
@@ -1310,7 +1333,7 @@ fn delivery_meta(request: &Handoff) -> Result<serde_json::Value, Box<dyn Error>>
 }
 
 pub fn deliver_or_wake_with(
-    request: &Handoff,
+    request: &FeedbackPage,
     message: &str,
     command: &str,
 ) -> Result<(), Box<dyn Error>> {
@@ -1334,13 +1357,13 @@ pub fn deliver_or_wake_with(
     deliver_with_command(request, message, command)
 }
 
-pub fn deliver(paths: &Paths, request: &Handoff, message: &str) -> Result<(), Box<dyn Error>> {
+pub fn deliver(paths: &Paths, request: &FeedbackPage, message: &str) -> Result<(), Box<dyn Error>> {
     let settings = load_settings(paths)?;
     deliver_with_command(request, message, &settings.reply.command)
 }
 
 pub fn deliver_with_command(
-    request: &Handoff,
+    request: &FeedbackPage,
     message: &str,
     command: &str,
 ) -> Result<(), Box<dyn Error>> {
@@ -1364,7 +1387,6 @@ pub fn deliver_with_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::Scheme;
     #[cfg(unix)]
     use std::os::unix::net::UnixListener;
 
@@ -1760,15 +1782,11 @@ mod tests {
         );
     }
 
-    fn compose_handoff(page: &Path) -> Handoff {
-        Handoff {
+    fn compose_handoff(page: &Path) -> FeedbackPage {
+        FeedbackPage {
             path: page.to_path_buf(),
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         }
     }
 
@@ -1987,7 +2005,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_handoff_saves_fields_and_comments_for_review() {
+    fn should_save_and_send_feedback_when_given_only_the_page_it_is_for() {
         let directory = std::env::temp_dir().join(format!(
             "limpid-core-replies-{}-{:?}",
             std::process::id(),
@@ -2011,14 +2029,10 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
 
         let value = serde_json::json!({
@@ -2082,14 +2096,10 @@ mod tests {
         let meta = directory.join("agent.meta.json");
         let delivered = directory.join("delivered.txt");
         let command = format!("cat > '{}'", delivered.display());
-        let request = Handoff {
+        let request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
 
         let socket = directory.join("wake.sock");
@@ -2143,7 +2153,7 @@ mod tests {
     #[cfg(unix)]
     struct DeliveryFixture {
         directory: PathBuf,
-        request: Handoff,
+        request: FeedbackPage,
         delivered: PathBuf,
     }
 
@@ -2175,14 +2185,10 @@ mod tests {
             saved.save(&sidecar_path(&page)).unwrap();
             Self {
                 delivered: directory.join("delivered.txt"),
-                request: Handoff {
+                request: FeedbackPage {
                     path: page,
-                    theme: Scheme::Dark,
                     source: None,
                     source_hash: None,
-                    source_backed: false,
-                    args: Vec::new(),
-                    cwd: None,
                 },
                 directory,
             }
@@ -2434,14 +2440,10 @@ mod tests {
             r#"{"replies":{"q9":"old"},"comments":{}}"#,
         )
         .unwrap();
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         let value = serde_json::json!({
             "replies": {"q1": "SQLite", "q9": "new"},
@@ -2464,14 +2466,10 @@ mod tests {
         ));
         fs::create_dir_all(&directory).unwrap();
         let page = directory.join("agent.md");
-        let request = Handoff {
+        let request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         assert!(!has_feedback(&request).unwrap());
         fs::write(
@@ -2501,14 +2499,10 @@ mod tests {
         let markdown = "## Questions\n\n1. Pick?\n   - SQLite\n   - Postgres\n\nTail.\n";
         fs::write(&source, markdown).unwrap();
         let page = directory.join("questions.md");
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         let pick = markdown.find("SQLite").unwrap() + "SQLite".len();
         let value = serde_json::json!({
@@ -2549,14 +2543,10 @@ mod tests {
         let markdown = "## Heading\n\nBody.\n\n<!-- limpid comment\nFirst\n-->\n";
         fs::write(&source, markdown).unwrap();
         let page = directory.join("notes.md");
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         let start = markdown.find("<!-- limpid comment").unwrap();
         let end = markdown[start..].find("-->").unwrap() + start + "-->".len();
@@ -2592,7 +2582,7 @@ mod tests {
     }
 
     #[test]
-    fn file_handoff_restores_edited_reply_and_rejects_stale_source() {
+    fn should_replace_an_edited_reply_and_refuse_a_stale_source_when_saving() {
         let directory = std::env::temp_dir().join(format!(
             "limpid-core-file-reply-{}-{:?}",
             std::process::id(),
@@ -2602,14 +2592,10 @@ mod tests {
         let source = directory.join("questions.md");
         let markdown = "## Questions\n\n1. Pick?\n   - SQLite\n   - Postgres\n";
         fs::write(&source, markdown).unwrap();
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: source.clone(),
-            theme: Scheme::Dark,
             source: Some(source.clone()),
             source_hash: Some(source_hash(markdown.as_bytes())),
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         let mut save =
             |text: &str| save_pending(&mut request, &serde_json::json!({"replies": {"q1": text}}));
@@ -2674,14 +2660,10 @@ mod tests {
         let page = directory.join("notes.md");
         fs::write(&page, "## Questions\n\n1. Pick?\n").unwrap();
         let hash = source_hash(&fs::read(&page).unwrap());
-        let mut request = Handoff {
+        let mut request = FeedbackPage {
             path: page.clone(),
-            theme: Scheme::Dark,
             source: Some(page.clone()),
             source_hash: Some(hash),
-            source_backed: false,
-            args: Vec::new(),
-            cwd: None,
         };
         let value = serde_json::json!({"replies": {"q1": "yes"}});
         assert!(save_pending(&mut request, &value).unwrap());

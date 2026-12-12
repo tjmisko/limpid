@@ -256,14 +256,10 @@ fn default_delivery_reaches_codex_and_preserves_explicit_clipboard_override() {
     const CHILD_ROOT: &str = "LIMPID_TEST_DELIVERY_ROOT";
     const MESSAGE: &str = "q1: yes; $(touch SHOULD_NOT_EXIST)\ncomment: café";
     if let Some(root) = std::env::var_os(CHILD_ROOT) {
-        let request = limpid_core::transport::Handoff {
+        let request = limpid_core::replies::FeedbackPage {
             path: PathBuf::from(root).join("page.md"),
-            theme: limpid_core::transport::Scheme::Dark,
             source: None,
             source_hash: None,
-            source_backed: true,
-            args: Vec::new(),
-            cwd: None,
         };
         let result = limpid_core::replies::deliver_or_wake(&paths(), &request, MESSAGE);
         if std::env::var_os("LIMPID_TEST_DELIVERY_ERROR").is_some() {

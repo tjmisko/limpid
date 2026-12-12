@@ -290,7 +290,7 @@ fn edit_only_feedback_reaches_the_originating_remote_agent_as_a_diff() {
     let handoff = limpid_bridge::bridge_import::handoff_for(&imported, Scheme::Dark);
     let start = page.markdown.find("Which store?").unwrap();
     limpid_core::replies::replace_block_with_feedback(
-        &handoff,
+        &handoff.into(),
         &page.markdown,
         start..start + "Which store?".len(),
         "Which database should we use?",
