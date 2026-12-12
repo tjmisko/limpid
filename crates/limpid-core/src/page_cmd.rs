@@ -705,6 +705,8 @@ mod tests {
             while !done.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // macOS hands the listener's mode to the stream.
+                        stream.set_nonblocking(false).unwrap();
                         let mut line = String::new();
                         BufReader::new(stream.try_clone().unwrap())
                             .read_line(&mut line)
